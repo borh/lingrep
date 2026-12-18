@@ -1,15 +1,4 @@
-// Exempt test/bench/example code from the workspace panic deny-floor (see docs/lint-policy.md).
-#![allow(
-    clippy::string_slice,
-    clippy::panic,
-    clippy::panic_in_result_fn,
-    clippy::todo,
-    clippy::unimplemented,
-    clippy::unreachable,
-    clippy::exit,
-    clippy::unchecked_time_subtraction,
-    clippy::unwrap_used
-)]
+#![allow(clippy::panic)]
 use axum::{body::Body, http::Request};
 use http_body_util::BodyExt;
 use lingrep_web::{RequestStore, handlers::editor_assets};

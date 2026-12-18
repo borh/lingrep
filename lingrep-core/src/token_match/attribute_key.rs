@@ -11,12 +11,17 @@ use std::{fmt, str::FromStr};
 pub struct AttributeKey(CompactString);
 
 /// Why a symbolic attribute key is not structurally valid.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum AttributeKeyError {
+    #[error("attribute keys must not be empty")]
     Empty,
+    #[error("attribute key exceeds 255 UTF-8 bytes")]
     TooLong,
+    #[error("attribute key contains an empty path segment")]
     EmptySegment,
+    #[error("attribute key contains an unsupported character")]
     InvalidCharacter,
+    #[error("attribute key is not a canonical portable, feature, or provider key")]
     InvalidNamespace,
 }
 
@@ -92,22 +97,6 @@ impl FromStr for AttributeKey {
         Self::new(value)
     }
 }
-
-impl fmt::Display for AttributeKeyError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(match self {
-            Self::Empty => "attribute keys must not be empty",
-            Self::TooLong => "attribute key exceeds 255 UTF-8 bytes",
-            Self::EmptySegment => "attribute key contains an empty path segment",
-            Self::InvalidCharacter => "attribute key contains an unsupported character",
-            Self::InvalidNamespace => {
-                "attribute key is not a canonical portable, feature, or provider key"
-            }
-        })
-    }
-}
-
-impl std::error::Error for AttributeKeyError {}
 
 const PORTABLE_KEYS: [&str; 6] = ["text", "surface", "lemma", "norm", "upos", "xpos"];
 

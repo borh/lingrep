@@ -1,44 +1,12 @@
-// Exempt test/bench/example code from the workspace panic deny-floor (see docs/lint-policy.md).
-#![allow(
-    clippy::string_slice,
-    clippy::panic,
-    clippy::panic_in_result_fn,
-    clippy::todo,
-    clippy::unimplemented,
-    clippy::unreachable,
-    clippy::exit,
-    clippy::unchecked_time_subtraction,
-    clippy::unwrap_used
-)]
-use std::{fs, path::PathBuf, time::Duration};
+#![allow(clippy::unwrap_used)]
+use std::{fs, path::PathBuf};
 
-use crate::support::test_context;
+use crate::support::{test_context, wait_ready};
 use lingrep_core::testing::MiniDictionary;
 use lingrep_core::{corpus::SentenceId, token_match::TokenAttributeIndex};
-use lingrep_web::{
-    corpus_runtime::{CacheReadiness, CorpusRuntime, ReadyCorpus},
-    provenance_view::HitProvenance,
-};
+use lingrep_web::{corpus_runtime::CorpusRuntime, provenance_view::HitProvenance};
 use sha2::{Digest, Sha256};
 use tempfile::tempdir;
-
-async fn wait_ready(runtime: &CorpusRuntime) -> ReadyCorpus {
-    let mut readiness = runtime.readiness();
-    tokio::time::timeout(Duration::from_mins(3), async {
-        loop {
-            let state = readiness.borrow_and_update().clone();
-            match state {
-                CacheReadiness::Ready { .. } => return runtime.ready().await.unwrap(),
-                CacheReadiness::Failed { category } => {
-                    panic!("corpus preparation failed: {category:?}")
-                }
-                _ => readiness.changed().await.unwrap(),
-            }
-        }
-    })
-    .await
-    .expect("corpus preparation timed out")
-}
 
 fn percentiles(values: &mut [u128]) -> (u128, u128) {
     values.sort_unstable();

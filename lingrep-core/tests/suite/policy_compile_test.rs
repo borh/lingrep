@@ -1,15 +1,4 @@
-// Exempt test/bench/example code from the workspace panic deny-floor (see docs/lint-policy.md).
-#![allow(
-    clippy::string_slice,
-    clippy::panic,
-    clippy::panic_in_result_fn,
-    clippy::todo,
-    clippy::unimplemented,
-    clippy::unreachable,
-    clippy::exit,
-    clippy::unchecked_time_subtraction,
-    clippy::unwrap_used
-)]
+#![allow(clippy::string_slice, clippy::panic)]
 
 use crate::policy_helpers::{
     PUNCT_ANCHOR, catalog_policy_for, compile_errors, compile_warnings, matcher_for,

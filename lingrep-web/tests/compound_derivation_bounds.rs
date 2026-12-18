@@ -1,15 +1,4 @@
-// Exempt test/bench/example code from the workspace panic deny-floor (see docs/lint-policy.md).
-#![allow(
-    clippy::string_slice,
-    clippy::panic,
-    clippy::panic_in_result_fn,
-    clippy::todo,
-    clippy::unimplemented,
-    clippy::unreachable,
-    clippy::exit,
-    clippy::unchecked_time_subtraction,
-    clippy::unwrap_used
-)]
+#![allow(clippy::panic, clippy::unwrap_used)]
 //! An Analysis tools search deriving compounds stops at the per-sentence chain-byte
 //! limit and at the per-search compound limit at 1×, 10× and 100× one
 //! fixture.

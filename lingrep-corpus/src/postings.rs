@@ -1030,6 +1030,35 @@ mod tests {
         assert!(intersect(&[], &dense).is_empty());
     }
 
+    fn finish_postings(
+        root: &std::path::Path,
+        writer: TokenWriter,
+        analysis: AnalysisIdentity,
+        schema_id: TokenSchemaIdentity,
+    ) -> String {
+        let path = root.join("tokens");
+        let (postings, pool) = writer.finish(analysis).unwrap();
+        let postings = postings.unwrap();
+        let reader = TokenReader::open(&path, &analysis, &schema_id).unwrap();
+        let hash = blake3::hash(&std::fs::read(path).unwrap())
+            .to_hex()
+            .to_string();
+        assert!(
+            postings
+                .finish(
+                    root,
+                    &reader,
+                    &analysis,
+                    &schema_id,
+                    &hash,
+                    Some(&pool),
+                    &mut || true
+                )
+                .unwrap()
+        );
+        hash
+    }
+
     #[test]
     fn postings_bytes_cover_empty_sentences_spilled_runs_and_chunk_boundaries() {
         let root = tempfile::tempdir().unwrap();
@@ -1066,25 +1095,7 @@ mod tests {
                 )
                 .unwrap();
         }
-        let (postings, pool) = writer.finish(analysis).unwrap();
-        let postings = postings.unwrap();
-        let reader = TokenReader::open(&path, &analysis, &schema_id).unwrap();
-        let hash = blake3::hash(&std::fs::read(&path).unwrap())
-            .to_hex()
-            .to_string();
-        assert!(
-            postings
-                .finish(
-                    root.path(),
-                    &reader,
-                    &analysis,
-                    &schema_id,
-                    &hash,
-                    Some(&pool),
-                    &mut || true
-                )
-                .unwrap()
-        );
+        let hash = finish_postings(root.path(), writer, analysis, schema_id);
         assert!(budget.peak_used_bytes() > 0);
         assert_eq!(budget.used_bytes(), 0);
         let index = PostingIndex::open(
@@ -1142,25 +1153,7 @@ mod tests {
                 )
                 .unwrap();
         }
-        let (postings, pool) = writer.finish(analysis).unwrap();
-        let reader = TokenReader::open(&path, &analysis, &schema_id).unwrap();
-        let hash = blake3::hash(&std::fs::read(&path).unwrap())
-            .to_hex()
-            .to_string();
-        assert!(
-            postings
-                .unwrap()
-                .finish(
-                    root.path(),
-                    &reader,
-                    &analysis,
-                    &schema_id,
-                    &hash,
-                    Some(&pool),
-                    &mut || true
-                )
-                .unwrap()
-        );
+        let hash = finish_postings(root.path(), writer, analysis, schema_id);
         let index =
             PostingIndex::open(&root.path().join(NAME), &analysis, &schema_id, &hash, 3).unwrap();
         index.verify().unwrap();
@@ -1198,25 +1191,7 @@ mod tests {
                     BoundTokenSentence::from_projected_values(&projection, 1, values).unwrap(),
                 )
                 .unwrap();
-            let (postings, pool) = writer.finish(analysis).unwrap();
-            let postings = postings.unwrap();
-            let reader = TokenReader::open(&path, &analysis, &schema_id).unwrap();
-            let hash = blake3::hash(&std::fs::read(&path).unwrap())
-                .to_hex()
-                .to_string();
-            assert!(
-                postings
-                    .finish(
-                        root.path(),
-                        &reader,
-                        &analysis,
-                        &schema_id,
-                        &hash,
-                        Some(&pool),
-                        &mut || true
-                    )
-                    .unwrap()
-            );
+            let hash = finish_postings(root.path(), writer, analysis, schema_id);
             let index =
                 PostingIndex::open(&root.path().join(NAME), &analysis, &schema_id, &hash, 1)
                     .unwrap();
@@ -1256,25 +1231,7 @@ mod tests {
                 )
                 .unwrap();
         }
-        let (postings, pool) = writer.finish(analysis).unwrap();
-        let postings = postings.unwrap();
-        let reader = TokenReader::open(&path, &analysis, &schema_id).unwrap();
-        let hash = blake3::hash(&std::fs::read(&path).unwrap())
-            .to_hex()
-            .to_string();
-        assert!(
-            postings
-                .finish(
-                    root.path(),
-                    &reader,
-                    &analysis,
-                    &schema_id,
-                    &hash,
-                    Some(&pool),
-                    &mut || true
-                )
-                .unwrap()
-        );
+        let hash = finish_postings(root.path(), writer, analysis, schema_id);
         let index = Arc::new(
             PostingIndex::open(&root.path().join(NAME), &analysis, &schema_id, &hash, 2048)
                 .unwrap(),

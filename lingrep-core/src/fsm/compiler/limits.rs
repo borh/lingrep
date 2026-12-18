@@ -1,8 +1,6 @@
-use std::error::Error;
-use std::fmt::{self, Display, Formatter};
-
 /// The reason a caller's requested limits cannot be applied safely.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("{budget} budget cannot be raised above {maximum} (requested {requested})")]
 pub struct CompileLimitError {
     budget: &'static str,
     requested: usize,
@@ -33,18 +31,6 @@ impl CompileLimitError {
         self.maximum
     }
 }
-
-impl Display for CompileLimitError {
-    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
-        write!(
-            formatter,
-            "{} budget cannot be raised above {} (requested {})",
-            self.budget, self.maximum, self.requested
-        )
-    }
-}
-
-impl Error for CompileLimitError {}
 
 // Supported untrusted-input policy. The closest
 // stress probes retain 1.33x depth, 4x expansion-work, 7.94x generated-owned-

@@ -1,15 +1,4 @@
-// Exempt test/bench/example code from the workspace panic deny-floor (see docs/lint-policy.md).
-#![allow(
-    clippy::string_slice,
-    clippy::panic,
-    clippy::panic_in_result_fn,
-    clippy::todo,
-    clippy::unimplemented,
-    clippy::unreachable,
-    clippy::exit,
-    clippy::unchecked_time_subtraction,
-    clippy::unwrap_used
-)]
+#![allow(clippy::unwrap_used)]
 use crate::v6_support::RevisionTestExt;
 use std::fs;
 use std::sync::Arc;
@@ -22,7 +11,7 @@ use lingrep_web::coordinator::CoordinatorRegistry;
 use lingrep_web::corpus_runtime::CorpusRuntime;
 use lingrep_web::corpus_set::{CorpusName, CorpusSlot};
 use lingrep_web::revision::{AttemptPhase, WorkbenchId};
-use lingrep_web::state::{Config, DetailLimits, RequestStore};
+use lingrep_web::state::RequestStore;
 use tempfile::tempdir;
 use tower::ServiceExt;
 
@@ -312,19 +301,8 @@ async fn kwic_views_surface_section_and_document_provenance() {
         Arc::new(lingrep_web::server_context::ServerContext::new(dictionary.path()).unwrap());
     let runtime = Arc::new(CorpusRuntime::new(context, &corpus).unwrap());
     runtime.start_or_observe().await;
-    let store = RequestStore::with_runtime(
-        Config {
-            dict_path: None,
-            corpora: Vec::new(),
-            input_format: None,
-            markdown: lingrep_core::corpus::MarkdownReaderConfig::new(
-                lingrep_core::corpus::SectionPolicy::default(),
-            ),
-            max_record_bytes: lingrep_core::execution::DEFAULT_MAX_INPUT_RECORD_BYTES,
-            detail_limits: DetailLimits { max_kwic: 10 },
-        },
-        Arc::clone(&runtime),
-    );
+    let store =
+        RequestStore::with_runtime(crate::v6_support::runtime_config(10), Arc::clone(&runtime));
     let workbench = WorkbenchId::new("prov-e2e");
     let slot = store
         .corpora

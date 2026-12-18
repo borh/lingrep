@@ -1,15 +1,4 @@
-// Exempt test/bench/example code from the workspace panic deny-floor (see docs/lint-policy.md).
-#![allow(
-    clippy::string_slice,
-    clippy::panic,
-    clippy::panic_in_result_fn,
-    clippy::todo,
-    clippy::unimplemented,
-    clippy::unreachable,
-    clippy::exit,
-    clippy::unchecked_time_subtraction,
-    clippy::unwrap_used
-)]
+#![allow(clippy::unwrap_used)]
 
 use std::io::{BufRead, BufReader, Read};
 use std::process::{Child, Output, Stdio};
@@ -702,12 +691,7 @@ fn conllu_export_round_trips_sentence_analysis_in_direct_and_prepared_modes() {
         .output()
         .unwrap();
     crate::support::assert_success(&direct);
-    lingrep()
-        .args(["corpus", "build", "--output"])
-        .arg(&artifact)
-        .arg(&input)
-        .assert()
-        .success();
+    crate::support::build_corpus(&input, &artifact);
     let prepared = lingrep()
         .args(["tokenize", "--output-format", "conllu", "--corpus"])
         .arg(&artifact)

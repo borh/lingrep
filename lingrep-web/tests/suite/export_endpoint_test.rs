@@ -1,15 +1,4 @@
-// Exempt test/bench/example code from the workspace panic deny-floor (see docs/lint-policy.md).
-#![allow(
-    clippy::string_slice,
-    clippy::panic,
-    clippy::panic_in_result_fn,
-    clippy::todo,
-    clippy::unimplemented,
-    clippy::unreachable,
-    clippy::exit,
-    clippy::unchecked_time_subtraction,
-    clippy::unwrap_used
-)]
+#![allow(clippy::unwrap_used)]
 //! End-to-end coverage for `GET /api/export/{workbench}/{revision}`.
 //!
 //! This harness is dictionary-free: it mirrors `detail_revision_test.rs`, driving
@@ -571,19 +560,7 @@ async fn export_localizes_corruption_and_reports_the_subsequent_unavailable_corp
             ]],
         );
         let cache_path = fixture.path.join("tokens.v1.zst");
-        let store = RequestStore::with_runtime(
-            Config {
-                dict_path: None,
-                corpora: Vec::new(),
-                input_format: None,
-                markdown: lingrep_core::corpus::MarkdownReaderConfig::new(
-                    lingrep_core::corpus::SectionPolicy::default(),
-                ),
-                max_record_bytes: lingrep_core::execution::DEFAULT_MAX_INPUT_RECORD_BYTES,
-                detail_limits: DetailLimits { max_kwic: 10 },
-            },
-            runtime,
-        );
+        let store = RequestStore::with_runtime(crate::v6_support::runtime_config(10), runtime);
         let workbench = WorkbenchId::new("export-corrupt");
         let revision = complete(&store, &workbench, "verb := [upos=VERB].").await;
         crate::v6_support::corrupt_first_token_block(&cache_path);

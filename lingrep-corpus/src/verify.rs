@@ -6,6 +6,7 @@ use sqlx::{Connection, Row, SqliteConnection, sqlite::SqliteConnectOptions};
 
 use crate::{
     CorpusArtifact, CorpusError,
+    artifact::component_name,
     enhanced::ENHANCED_NAME,
     locations::MappedLocations,
     manifest::{
@@ -139,7 +140,7 @@ impl CorpusArtifact {
             max_target_multiplicity: groups.values().copied().max().unwrap_or(0),
             external_targets,
         };
-        if actual != self.manifest.admitted_inventory()
+        if actual != self.manifest.admitted_inventory
             || digest.finish() != self.manifest.admitted_inventory_digest()?
         {
             return Err(CorpusError::DiscoveryReportMismatch);
@@ -230,16 +231,5 @@ fn database(error: sqlx::Error) -> CorpusError {
     CorpusError::InvalidFormat {
         component: PROVENANCE_NAME,
         message: error.to_string(),
-    }
-}
-
-fn component_name(name: &str) -> &'static str {
-    match name {
-        TOKENS_NAME => TOKENS_NAME,
-        LOCATIONS_NAME => LOCATIONS_NAME,
-        PROVENANCE_NAME => PROVENANCE_NAME,
-        ENHANCED_NAME => ENHANCED_NAME,
-        crate::postings::NAME => crate::postings::NAME,
-        _ => "artifact",
     }
 }

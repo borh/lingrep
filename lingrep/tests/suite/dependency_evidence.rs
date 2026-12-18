@@ -77,7 +77,7 @@ fn head_first() -> String {
     )
 }
 
-fn two_verbs() -> String {
+pub(crate) fn two_verbs() -> String {
     conllu_sentence(
         "two-verbs",
         &[
@@ -121,16 +121,6 @@ fn run(args: &[&str], catalog: &Path, input: &Path) -> Output {
         .unwrap();
     assert_success(&output);
     output
-}
-
-fn build(input: &Path, artifact: &Path) {
-    let output = lingrep()
-        .args(["corpus", "build", "--output"])
-        .arg(artifact)
-        .arg(input)
-        .output()
-        .unwrap();
-    assert_success(&output);
 }
 
 fn matches(output: &Output) -> Vec<Value> {
@@ -232,7 +222,7 @@ fn evidence_names_graph_bound_words_outside_the_span_direct_and_prepared() {
     let corpus = [nonadjacent(), adjacent(), head_first(), two_verbs(), long()].concat();
     let input = write(directory.path(), "class6.conllu", &corpus);
     let artifact = directory.path().join("class6.lingcorpus");
-    build(&input, &artifact);
+    crate::support::build_corpus(&input, &artifact);
 
     let direct = matches(&run(
         &["--json", "matches", "--evidence", "--limit", "all"],
@@ -377,7 +367,7 @@ fn evidence_is_additive_to_the_default_json_records() {
         &[nonadjacent(), two_verbs()].concat(),
     );
     let artifact = directory.path().join("class6.lingcorpus");
-    build(&input, &artifact);
+    crate::support::build_corpus(&input, &artifact);
     let records = |extra: &[&str], corpus: &[&str]| {
         let output = lingrep()
             .args(["--json", "matches", "--context", "2"])

@@ -1,16 +1,5 @@
-// Exempt test/bench/example code from the workspace panic deny-floor (see
-// docs/lint-policy.md).
-#![allow(
-    clippy::string_slice,
-    clippy::panic,
-    clippy::panic_in_result_fn,
-    clippy::todo,
-    clippy::unimplemented,
-    clippy::unreachable,
-    clippy::exit,
-    clippy::unchecked_time_subtraction,
-    clippy::unwrap_used
-)]
+#![allow(clippy::panic, clippy::unwrap_used)]
+
 use std::ffi::OsString;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -35,6 +24,17 @@ use lingrep_corpus::{
 #[allow(dead_code)]
 pub fn lingrep() -> assert_cmd::Command {
     assert_cmd::Command::from_std(lingrep_std())
+}
+
+#[track_caller]
+pub fn build_corpus(input: &Path, artifact: &Path) {
+    let output = lingrep()
+        .args(["corpus", "build", "--output"])
+        .arg(artifact)
+        .arg(input)
+        .output()
+        .unwrap();
+    assert_success(&output);
 }
 
 pub fn corpus_build_command(dictionary: &Path) -> assert_cmd::Command {
@@ -697,4 +697,45 @@ pub fn full_sentence_source(artifact: &CorpusArtifact) -> PreparedSentenceSource
         .bind_projection(schema.keys().iter().cloned())
         .unwrap();
     artifact.bound_sentence_source(&projection).unwrap()
+}
+
+pub fn copy_tree(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+pub fn bccwj_scope(
+    clause: &str,
+    root: &Path,
+    artifact: &Path,
+    dictionary: &lingrep_core::testing::MiniDictionary,
+    prepared: bool,
+) -> serde_json::Value {
+    let mut command = lingrep();
+    command.args(["--json", "matches", "--pattern", "[]."]);
+    if prepared {
+        command.arg("--corpus").arg(artifact);
+    } else {
+        command
+            .arg("--dict-path")
+            .arg(dictionary.path())
+            .args(["--input-format", "bccwj"])
+            .arg(root);
+    }
+    command.args(["--where", clause]);
+    let output = command.output().unwrap();
+    assert_success(&output);
+    parse_jsonl(&output.stdout)
+        .into_iter()
+        .find(|record| record["type"] == "complete")
+        .expect("a completion record")["data"]["scope"]
+        .clone()
 }

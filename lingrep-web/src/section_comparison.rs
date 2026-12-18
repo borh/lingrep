@@ -264,18 +264,7 @@ pub(crate) fn scale(value: u64, total: u64, factor: u64) -> u64 {
 mod tests {
     use super::*;
     use crate::section_tally::{SpanEvent, SpanEvents, build};
-    use crate::snapshot::{PatternKey, PatternOrigin};
-
-    fn descriptor(index: usize, name: &str) -> PatternDescriptor {
-        PatternDescriptor {
-            key: PatternKey::new(index).unwrap(),
-            name: name.into(),
-            exact_total: 0,
-            metadata_conflicts: Box::default(),
-            metadata: Box::default(),
-            origin: PatternOrigin::Authored { chained_total: 0 },
-        }
-    }
+    use crate::snapshot::{PatternKey, test_catalog};
 
     /// `spans` are `(slot, sentence_count)` laid end to end; `matches` gives
     /// the patterns that matched in each sentence, by ordinal.
@@ -318,9 +307,8 @@ mod tests {
             &[(0, 2), (1, 2)],
             &[&[0], &[0], &[0, 1], &[]],
         );
-        let comparison =
-            SectionComparison::new(&sections, &[descriptor(0, "a"), descriptor(1, "b")])
-                .expect("two patterns with labelled counts");
+        let comparison = SectionComparison::new(&sections, &test_catalog(&["a", "b"]))
+            .expect("two patterns with labelled counts");
 
         assert_eq!(comparison.max_count, 2);
         let a = &comparison.rows[0];
@@ -340,9 +328,8 @@ mod tests {
             &[(0, 4), (1, 2)],
             &[&[0], &[0], &[], &[], &[0], &[1]],
         );
-        let comparison =
-            SectionComparison::new(&sections, &[descriptor(0, "a"), descriptor(1, "b")])
-                .expect("two patterns with labelled counts");
+        let comparison = SectionComparison::new(&sections, &test_catalog(&["a", "b"]))
+            .expect("two patterns with labelled counts");
         let a = &comparison.rows[0];
         assert_eq!(a.cells[0].count, 2, "two of four methods sentences");
         assert_eq!(a.cells[0].rate_tenths, 500, "50.0% of methods");
@@ -363,9 +350,8 @@ mod tests {
         let sentences = spans.iter().map(|(_, count)| count).sum::<u64>() as usize;
         let matches = vec![&[0usize, 1usize][..]; sentences];
         let sections = tally(&borrowed, &spans, &matches);
-        let comparison =
-            SectionComparison::new(&sections, &[descriptor(0, "a"), descriptor(1, "b")])
-                .expect("two patterns with labelled counts");
+        let comparison = SectionComparison::new(&sections, &test_catalog(&["a", "b"]))
+            .expect("two patterns with labelled counts");
 
         assert_eq!(comparison.columns.len(), COMPARISON_SECTION_LIMIT);
         assert_eq!(comparison.hidden_sections, 2);
@@ -386,7 +372,7 @@ mod tests {
     fn one_comparable_pattern_is_not_a_comparison() {
         let sections = tally(&["methods"], &[(0, 2)], &[&[0], &[0]]);
         assert!(
-            SectionComparison::new(&sections, &[descriptor(0, "a"), descriptor(1, "b")]).is_none(),
+            SectionComparison::new(&sections, &test_catalog(&["a", "b"])).is_none(),
             "`b` has no labelled count, so there is one row and nothing to compare"
         );
     }
@@ -398,6 +384,6 @@ mod tests {
                 labels: 100,
                 patterns: 100,
             });
-        assert!(SectionComparison::new(&refused, &[descriptor(0, "a")]).is_none());
+        assert!(SectionComparison::new(&refused, &test_catalog(&["a"])).is_none());
     }
 }

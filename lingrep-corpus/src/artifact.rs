@@ -2354,7 +2354,7 @@ fn map_open_error(error: CorpusError) -> CorpusError {
     }
 }
 
-fn component_name(name: &str) -> &'static str {
+pub(crate) fn component_name(name: &str) -> &'static str {
     match name {
         TOKENS_NAME => TOKENS_NAME,
         LOCATIONS_NAME => LOCATIONS_NAME,

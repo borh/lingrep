@@ -113,11 +113,14 @@ pub(crate) struct Manifest {
     pub document_count: u64,
     pub sentence_count: u64,
     pub token_count: u64,
-    pub inventory: ManifestInventory,
-    #[serde(default)]
-    pub admitted_inventory: ManifestInventory,
-    pub configured_limits: ManifestLimits,
-    pub observed: ManifestHighWater,
+    #[serde(with = "ManifestInventory")]
+    pub inventory: InventoryStats,
+    #[serde(default, with = "ManifestInventory")]
+    pub admitted_inventory: InventoryStats,
+    #[serde(with = "ManifestLimits")]
+    pub configured_limits: TraversalLimits,
+    #[serde(with = "ManifestHighWater")]
+    pub observed: TraversalHighWater,
     /// Records sentence truncation and its limit; absent in artifacts that truncated no sentences.
     #[serde(default)]
     pub sentence_truncation: Option<SentenceTruncation>,
@@ -151,8 +154,9 @@ pub(crate) struct EnhancedGraphManifest {
     normalization_identity: String,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub(crate) struct ManifestInventory {
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "InventoryStats")]
+struct ManifestInventory {
     documents: u64,
     distinct_targets: u64,
     alias_documents: u64,
@@ -160,8 +164,9 @@ pub(crate) struct ManifestInventory {
     external_targets: u64,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub(crate) struct ManifestLimits {
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "TraversalLimits")]
+struct ManifestLimits {
     max_depth: usize,
     max_source_entries: u64,
     max_directory_entries: usize,
@@ -169,8 +174,9 @@ pub(crate) struct ManifestLimits {
     max_index_bytes: usize,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub(crate) struct ManifestHighWater {
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "TraversalHighWater")]
+struct ManifestHighWater {
     max_depth: usize,
     examined_entries: u64,
     max_directory_entries: usize,
@@ -239,10 +245,10 @@ impl Manifest {
             document_count: inputs.document_count,
             sentence_count: inputs.sentence_count,
             token_count: inputs.token_count,
-            inventory: (&inputs.discovery.inventory).into(),
-            admitted_inventory: inputs.admitted_inventory.into(),
-            configured_limits: (&inputs.discovery.configured_limits).into(),
-            observed: (&inputs.discovery.observed).into(),
+            inventory: inputs.discovery.inventory,
+            admitted_inventory: *inputs.admitted_inventory,
+            configured_limits: inputs.discovery.configured_limits.clone(),
+            observed: inputs.discovery.observed,
             ordered_inventory_digest: encode_digest(&inputs.discovery.ordered_inventory_digest),
             admitted_inventory_digest: encode_digest(&inputs.admitted_inventory_digest),
             provenance_schema_version: PROVENANCE_SCHEMA_VERSION,
@@ -432,18 +438,14 @@ impl Manifest {
 
     pub(crate) fn discovery_report(&self) -> Result<DiscoveryReport, CorpusError> {
         Ok(DiscoveryReport {
-            inventory: (&self.inventory).into(),
-            configured_limits: (&self.configured_limits).into(),
-            observed: (&self.observed).into(),
+            inventory: self.inventory,
+            configured_limits: self.configured_limits.clone(),
+            observed: self.observed,
             ordered_inventory_digest: decode_digest(
                 &self.ordered_inventory_digest,
                 "ordered inventory digest",
             )?,
         })
-    }
-
-    pub(crate) fn admitted_inventory(&self) -> InventoryStats {
-        (&self.admitted_inventory).into()
     }
 
     pub(crate) fn admitted_inventory_digest(&self) -> Result<[u8; 32], CorpusError> {
@@ -494,10 +496,10 @@ impl Manifest {
     }
 
     fn validate_inventories(&self) -> Result<(), CorpusError> {
-        let discovered: InventoryStats = (&self.inventory).into();
-        let admitted: InventoryStats = (&self.admitted_inventory).into();
-        Self::validate_inventory(&discovered)?;
-        Self::validate_inventory(&admitted)?;
+        let discovered = &self.inventory;
+        let admitted = &self.admitted_inventory;
+        Self::validate_inventory(discovered)?;
+        Self::validate_inventory(admitted)?;
         decode_digest(&self.admitted_inventory_digest, "admitted inventory digest")?;
         let limits_are_positive = self.configured_limits.max_depth > 0
             && self.configured_limits.max_source_entries > 0
@@ -550,76 +552,6 @@ impl Manifest {
             return Err(CorpusError::DiscoveryReportMismatch);
         }
         Ok(())
-    }
-}
-
-impl From<&InventoryStats> for ManifestInventory {
-    fn from(value: &InventoryStats) -> Self {
-        Self {
-            documents: value.documents,
-            distinct_targets: value.distinct_targets,
-            alias_documents: value.alias_documents,
-            max_target_multiplicity: value.max_target_multiplicity,
-            external_targets: value.external_targets,
-        }
-    }
-}
-
-impl From<&ManifestInventory> for InventoryStats {
-    fn from(value: &ManifestInventory) -> Self {
-        Self {
-            documents: value.documents,
-            distinct_targets: value.distinct_targets,
-            alias_documents: value.alias_documents,
-            max_target_multiplicity: value.max_target_multiplicity,
-            external_targets: value.external_targets,
-        }
-    }
-}
-
-impl From<&TraversalLimits> for ManifestLimits {
-    fn from(value: &TraversalLimits) -> Self {
-        Self {
-            max_depth: value.max_depth,
-            max_source_entries: value.max_source_entries,
-            max_directory_entries: value.max_directory_entries,
-            max_documents: value.max_documents,
-            max_index_bytes: value.max_index_bytes,
-        }
-    }
-}
-
-impl From<&ManifestLimits> for TraversalLimits {
-    fn from(value: &ManifestLimits) -> Self {
-        Self {
-            max_depth: value.max_depth,
-            max_source_entries: value.max_source_entries,
-            max_directory_entries: value.max_directory_entries,
-            max_documents: value.max_documents,
-            max_index_bytes: value.max_index_bytes,
-        }
-    }
-}
-
-impl From<&TraversalHighWater> for ManifestHighWater {
-    fn from(value: &TraversalHighWater) -> Self {
-        Self {
-            max_depth: value.max_depth,
-            examined_entries: value.examined_entries,
-            max_directory_entries: value.max_directory_entries,
-            index_bytes: value.index_bytes,
-        }
-    }
-}
-
-impl From<&ManifestHighWater> for TraversalHighWater {
-    fn from(value: &ManifestHighWater) -> Self {
-        Self {
-            max_depth: value.max_depth,
-            examined_entries: value.examined_entries,
-            max_directory_entries: value.max_directory_entries,
-            index_bytes: value.index_bytes,
-        }
     }
 }
 

@@ -27,7 +27,7 @@ use lingrep_corpus::{
 use lingrep_web::{
     corpus_runtime::{CorpusIdentity, CorpusRuntime},
     revision::{RevisionId, WorkbenchId},
-    state::{Config, DetailLimits, RequestStore},
+    state::RequestStore,
 };
 use std::{ops::Range, path::PathBuf, sync::Arc};
 use tower::ServiceExt;
@@ -218,19 +218,7 @@ async fn fixture(words: Vec<String>, paragraphs: Vec<Range<usize>>) -> Fixture {
 }
 
 async fn bind_runtime(runtime: Arc<CorpusRuntime>, source: &str) -> (RequestStore, Router) {
-    let store = RequestStore::with_runtime(
-        Config {
-            dict_path: None,
-            corpora: Vec::new(),
-            input_format: None,
-            markdown: lingrep_core::corpus::MarkdownReaderConfig::new(
-                lingrep_core::corpus::SectionPolicy::default(),
-            ),
-            max_record_bytes: lingrep_core::execution::DEFAULT_MAX_INPUT_RECORD_BYTES,
-            detail_limits: DetailLimits { max_kwic: 10 },
-        },
-        runtime,
-    );
+    let store = RequestStore::with_runtime(crate::v6_support::runtime_config(10), runtime);
     complete(&store, source).await;
     let router = Router::new()
         .merge(lingrep_web::handlers::pattern_detail::routes())

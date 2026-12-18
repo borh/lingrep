@@ -1,21 +1,10 @@
-// Exempt test/bench/example code from the workspace panic deny-floor (see docs/lint-policy.md).
-#![allow(
-    clippy::string_slice,
-    clippy::panic,
-    clippy::panic_in_result_fn,
-    clippy::todo,
-    clippy::unimplemented,
-    clippy::unreachable,
-    clippy::exit,
-    clippy::unchecked_time_subtraction,
-    clippy::unwrap_used
-)]
+#![allow(clippy::unwrap_used)]
 use crate::v6_support::RevisionTestExt;
 use axum::{Router, body::Body, http::Request};
 use http_body_util::BodyExt;
 use lingrep_core::token_match::TokenInfo;
 use lingrep_web::revision::{RevisionId, WorkbenchId};
-use lingrep_web::state::{Config, DetailLimits, RequestStore};
+use lingrep_web::state::RequestStore;
 use tower::ServiceExt;
 
 use crate::v6_support::runtime_fixture;
@@ -74,19 +63,7 @@ async fn stale_detail_revision_never_reinterprets_pattern_key() {
         ]],
     );
     let ready = runtime.ready().await.unwrap();
-    let store = RequestStore::with_runtime(
-        Config {
-            dict_path: None,
-            corpora: Vec::new(),
-            input_format: None,
-            markdown: lingrep_core::corpus::MarkdownReaderConfig::new(
-                lingrep_core::corpus::SectionPolicy::default(),
-            ),
-            max_record_bytes: lingrep_core::execution::DEFAULT_MAX_INPUT_RECORD_BYTES,
-            detail_limits: DetailLimits { max_kwic: 10 },
-        },
-        runtime,
-    );
+    let store = RequestStore::with_runtime(crate::v6_support::runtime_config(10), runtime);
     let workbench = WorkbenchId::new("detail-revision");
     let first = complete(&store, &workbench, "old := [text=食べる].").await;
     complete(&store, &workbench, "new := [upos=VERB].").await;
@@ -159,19 +136,7 @@ fn store_over(
     runtime: std::sync::Arc<lingrep_web::corpus_runtime::CorpusRuntime>,
     max_kwic: usize,
 ) -> RequestStore {
-    RequestStore::with_runtime(
-        Config {
-            dict_path: None,
-            corpora: Vec::new(),
-            input_format: None,
-            markdown: lingrep_core::corpus::MarkdownReaderConfig::new(
-                lingrep_core::corpus::SectionPolicy::default(),
-            ),
-            max_record_bytes: lingrep_core::execution::DEFAULT_MAX_INPUT_RECORD_BYTES,
-            detail_limits: DetailLimits { max_kwic },
-        },
-        runtime,
-    )
+    RequestStore::with_runtime(crate::v6_support::runtime_config(max_kwic), runtime)
 }
 
 async fn get(app: &Router, uri: String) -> String {

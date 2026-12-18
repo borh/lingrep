@@ -215,7 +215,7 @@ mod tests {
     use crate::corpus_runtime::CorpusIdentity;
     use crate::revision::RevisionId;
     use crate::section_tally::{SectionAvailability, SectionRefusal};
-    use crate::snapshot::{CompoundCategory, Compounds, PatternDescriptor, RunOptions};
+    use crate::snapshot::{CompoundCategory, Compounds, PatternDescriptor, RunOptions, authored};
 
     fn key(index: usize) -> PatternKey {
         PatternKey::new(index).unwrap()
@@ -268,17 +268,6 @@ mod tests {
             false,
         );
         assert_eq!((no_baseline.delta, no_baseline.likelihood), (None, None));
-    }
-
-    fn authored(index: usize, name: &str, total: u64) -> PatternDescriptor {
-        PatternDescriptor {
-            key: key(index),
-            name: name.into(),
-            exact_total: total,
-            metadata_conflicts: Box::default(),
-            metadata: Box::default(),
-            origin: PatternOrigin::Authored { chained_total: 0 },
-        }
     }
 
     fn compound(index: usize, components: &[usize], total: u64) -> PatternDescriptor {

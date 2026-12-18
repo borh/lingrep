@@ -307,39 +307,24 @@ enum DenseValuesRef<'a> {
 }
 
 /// Why a dense sentence could not be projected or accounted.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum BoundTokenError {
+    #[error("{0}")]
     InvalidSpans(String),
+    #[error("bound projection schema does not match the token schema")]
     SchemaMismatch {
         expected: TokenSchemaDigest,
         actual: TokenSchemaDigest,
     },
+    #[error("projected value kind does not match its token schema")]
     KindMismatch {
         ordinal: AttributeOrdinal,
         expected: AttributeKind,
         actual: AttributeKind,
     },
+    #[error("bound token residency accounting overflow")]
     ResourceAccounting,
 }
-
-impl fmt::Display for BoundTokenError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::InvalidSpans(message) => formatter.write_str(message),
-            Self::SchemaMismatch { .. } => {
-                formatter.write_str("bound projection schema does not match the token schema")
-            }
-            Self::KindMismatch { .. } => {
-                formatter.write_str("projected value kind does not match its token schema")
-            }
-            Self::ResourceAccounting => {
-                formatter.write_str("bound token residency accounting overflow")
-            }
-        }
-    }
-}
-
-impl std::error::Error for BoundTokenError {}
 
 impl DenseValues {
     fn owned_bytes(&self) -> Result<usize, BoundTokenError> {

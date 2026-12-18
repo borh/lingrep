@@ -1,13 +1,7 @@
-// Exempt test/bench/example code from the workspace panic deny-floor (see docs/lint-policy.md).
 #![allow(
     clippy::string_slice,
-    clippy::panic,
     clippy::panic_in_result_fn,
-    clippy::todo,
-    clippy::unimplemented,
     clippy::unreachable,
-    clippy::exit,
-    clippy::unchecked_time_subtraction,
     clippy::unwrap_used
 )]
 //! Deterministic browser layout checks for the compact results workspace.
@@ -44,7 +38,7 @@ struct FixtureServer {
 #[ignore = "requires a browser and WebDriver"]
 async fn search_scope_reruns_matching_and_keeps_comparison_selection_local() -> WebDriverResult<()>
 {
-    use lingrep_web::state::{Config, DetailLimits, RequestStore};
+    use lingrep_web::state::RequestStore;
     let driver_url = crate::chromedriver_url().await;
     let sentences = vec![vec![lingrep_core::token_match::TokenInfo::default().with_orth("HIT")]; 3];
     let artifact = reading_support::build_artifact_with_sections(
@@ -59,19 +53,7 @@ async fn search_scope_reruns_matching_and_keeps_comparison_selection_local() -> 
         .await
         .unwrap(),
     );
-    let store = RequestStore::with_runtime(
-        Config {
-            dict_path: None,
-            corpora: Vec::new(),
-            input_format: None,
-            markdown: lingrep_core::corpus::MarkdownReaderConfig::new(
-                lingrep_core::corpus::SectionPolicy::default(),
-            ),
-            max_record_bytes: lingrep_core::execution::DEFAULT_MAX_INPUT_RECORD_BYTES,
-            detail_limits: DetailLimits { max_kwic: 10 },
-        },
-        runtime,
-    );
+    let store = RequestStore::with_runtime(reading_support::runtime_config(10), runtime);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = format!("http://{}", listener.local_addr().unwrap());
     let fixture = FixtureServer {
@@ -652,11 +634,7 @@ requestAnimationFrame(() => {
 
 async fn reader_fixture() -> (reading_support::ArtifactFixture, FixtureServer) {
     use askama::Template;
-    use lingrep_web::{
-        revision::WorkbenchId,
-        state::{Config, DetailLimits, RequestStore},
-        templates::HitDetailFragment,
-    };
+    use lingrep_web::{revision::WorkbenchId, state::RequestStore, templates::HitDetailFragment};
     let words = (0..30)
         .map(|i| {
             vec![
@@ -669,19 +647,7 @@ async fn reader_fixture() -> (reading_support::ArtifactFixture, FixtureServer) {
         })
         .collect();
     let (artifact, runtime) = reading_support::runtime_fixture("reading-browser", words);
-    let store = RequestStore::with_runtime(
-        Config {
-            dict_path: None,
-            corpora: Vec::new(),
-            input_format: None,
-            markdown: lingrep_core::corpus::MarkdownReaderConfig::new(
-                lingrep_core::corpus::SectionPolicy::default(),
-            ),
-            max_record_bytes: lingrep_core::execution::DEFAULT_MAX_INPUT_RECORD_BYTES,
-            detail_limits: DetailLimits { max_kwic: 10 },
-        },
-        runtime,
-    );
+    let store = RequestStore::with_runtime(reading_support::runtime_config(10), runtime);
     let workbench = WorkbenchId::new("reading-browser");
     store
         .coordinators
@@ -771,7 +737,7 @@ async fn reader_fixture() -> (reading_support::ArtifactFixture, FixtureServer) {
 }
 
 async fn dependency_server() -> (reading_support::ArtifactFixture, FixtureServer) {
-    use lingrep_web::state::{Config, DetailLimits, RequestStore};
+    use lingrep_web::state::RequestStore;
     let (artifact, _) = reading_support::dependency_fixture(
         "1\tWe\twe\tPRON\t_\t_\t2\tnsubj\t_\t_\n\
          2\tsee\tsee\tVERB\t_\t_\t0\troot\t_\t_\n\
@@ -787,19 +753,7 @@ async fn dependency_server() -> (reading_support::ArtifactFixture, FixtureServer
         .await
         .unwrap(),
     );
-    let store = RequestStore::with_runtime(
-        Config {
-            dict_path: None,
-            corpora: Vec::new(),
-            input_format: None,
-            markdown: lingrep_core::corpus::MarkdownReaderConfig::new(
-                lingrep_core::corpus::SectionPolicy::default(),
-            ),
-            max_record_bytes: lingrep_core::execution::DEFAULT_MAX_INPUT_RECORD_BYTES,
-            detail_limits: DetailLimits { max_kwic: 10 },
-        },
-        runtime,
-    );
+    let store = RequestStore::with_runtime(reading_support::runtime_config(10), runtime);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let fixture = FixtureServer {
         address: format!("http://{}", listener.local_addr().unwrap()),

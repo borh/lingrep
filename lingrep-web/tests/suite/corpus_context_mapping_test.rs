@@ -1,22 +1,11 @@
-// Exempt test/bench/example code from the workspace panic deny-floor (see docs/lint-policy.md).
-#![allow(
-    clippy::string_slice,
-    clippy::panic,
-    clippy::panic_in_result_fn,
-    clippy::todo,
-    clippy::unimplemented,
-    clippy::unreachable,
-    clippy::exit,
-    clippy::unchecked_time_subtraction,
-    clippy::unwrap_used
-)]
+#![allow(clippy::unwrap_used)]
+use crate::support::wait_ready;
 use std::fs;
 use std::sync::Arc;
-use std::time::Duration;
 
 use lingrep_core::testing::MiniDictionary;
 use lingrep_web::corpus_context::corpus_context_view;
-use lingrep_web::corpus_runtime::{CacheReadiness, CorpusRuntime, ReadyCorpus};
+use lingrep_web::corpus_runtime::CorpusRuntime;
 use lingrep_web::corpus_set::CorpusName;
 use lingrep_web::state::{Config, DetailLimits, RequestStore};
 use tempfile::tempdir;
@@ -27,26 +16,6 @@ fn display_name_of(path: &std::path::Path) -> String {
         .map(|stem| stem.to_string_lossy().into_owned())
         .filter(|stem| !stem.is_empty())
         .unwrap_or_else(|| "corpus".to_string())
-}
-
-/// Poll the readiness watch until the corpus is `Ready` (or fail loudly).
-/// Copied from `provenance_runtime_test.rs` so this test needs no shared harness.
-async fn wait_ready(runtime: &CorpusRuntime) -> ReadyCorpus {
-    let mut readiness = runtime.readiness();
-    tokio::time::timeout(Duration::from_mins(3), async {
-        loop {
-            let state = readiness.borrow_and_update().clone();
-            match state {
-                CacheReadiness::Ready { .. } => return runtime.ready().await.unwrap(),
-                CacheReadiness::Failed { category } => {
-                    panic!("corpus preparation failed: {category:?}")
-                }
-                _ => readiness.changed().await.unwrap(),
-            }
-        }
-    })
-    .await
-    .expect("corpus preparation timed out")
 }
 
 /// The main happy path: a ready corpus with shared artifact provenance resolves to

@@ -173,10 +173,13 @@ impl PartialEq for TextUnit {
 impl Eq for TextUnit {}
 
 /// Why admitted text or a source-relative range is invalid.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum TextUnitError {
+    #[error("text unit exceeds the supported byte range")]
     TooLarge,
+    #[error("source range lies outside its text unit")]
     RangeOutOfBounds,
+    #[error("source range is not on UTF-8 boundaries")]
     RangeNotUtf8Boundary,
 }
 
@@ -326,18 +329,6 @@ fn identity(
     hasher.update(text.as_bytes());
     TextUnitIdentity(*hasher.finalize().as_bytes())
 }
-
-impl fmt::Display for TextUnitError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(match self {
-            Self::TooLarge => "text unit exceeds the supported byte range",
-            Self::RangeOutOfBounds => "source range lies outside its text unit",
-            Self::RangeNotUtf8Boundary => "source range is not on UTF-8 boundaries",
-        })
-    }
-}
-
-impl std::error::Error for TextUnitError {}
 
 #[cfg(test)]
 mod tests {

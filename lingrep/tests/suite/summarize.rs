@@ -1,15 +1,4 @@
-// Exempt test/bench/example code from the workspace panic deny-floor (see docs/lint-policy.md).
-#![allow(
-    clippy::string_slice,
-    clippy::panic,
-    clippy::panic_in_result_fn,
-    clippy::todo,
-    clippy::unimplemented,
-    clippy::unreachable,
-    clippy::exit,
-    clippy::unchecked_time_subtraction,
-    clippy::unwrap_used
-)]
+#![allow(clippy::unwrap_used)]
 
 use lingrep_core::testing::execution::execute_fixture;
 use std::collections::BTreeMap;
@@ -70,6 +59,10 @@ fn summarize_fixture(
             AggregationInput::Surface(surface.to_owned()),
         )?;
     }
+    collect_rows(summary, top)
+}
+
+fn collect_rows(summary: SummaryAggregator, top: Option<u64>) -> std::io::Result<Vec<SummaryRow>> {
     let mut finalized = summary.finalize()?;
     let mut rows = Vec::new();
     finalized.visit(top, |actual| {
@@ -97,15 +90,7 @@ fn finalize_groups(groups: &[AggregationGroup]) -> Vec<SummaryRow> {
             .add(SummaryPartition::pattern(0), aggregation_input(group))
             .unwrap();
     }
-    let mut finalized = summary.finalize().unwrap();
-    let mut rows = Vec::new();
-    finalized
-        .visit(None, |row| {
-            rows.push(row.clone());
-            Ok::<(), std::convert::Infallible>(())
-        })
-        .unwrap();
-    rows
+    collect_rows(summary, None).unwrap()
 }
 
 fn projected_group(names: &[&str]) -> AggregationGroup {
@@ -505,15 +490,7 @@ fn shard_count_does_not_change_published_rows() {
                 )
                 .unwrap();
         }
-        let mut finalized = summary.finalize().unwrap();
-        let mut rows = Vec::new();
-        finalized
-            .visit(None, |row| {
-                rows.push(row.clone());
-                Ok::<(), std::convert::Infallible>(())
-            })
-            .unwrap();
-        rows
+        collect_rows(summary, None).unwrap()
     };
     let single = rows_with(1, 32);
     for limit in [1, 3, 8, 32] {
@@ -2273,38 +2250,16 @@ fn a_catalog_bound_to_the_loaded_dictionary_is_silent() {
 /// 2 through 11,182.
 #[test]
 fn a_declared_key_groups_two_inflections_of_one_collocation_into_one_row() {
-    let dictionary = MiniDictionary::new();
-    let directory = tempfile::tempdir().unwrap();
-    let corpus = directory.path().join("corpus.jsonl");
-    fs::write(
-        &corpus,
-        "{\"sentences\":[\"実験を行った。\",\"実験を行う。\"]}\n",
-    )
-    .unwrap();
-    let patterns = directory.path().join("patterns.lx");
-    fs::write(
-        &patterns,
+    let output = summarize_tsv(
         "key: [$noun.lemma, $verb.lemma]\npattern wo := (?<noun> [unidic.pos1=名詞]) [text=を] (?<verb> [unidic.pos1=動詞]).\n",
-    )
-    .unwrap();
-
-    let output = lingrep()
-        .args(["summarize", "--patterns"])
-        .arg(&patterns)
-        .args(["--dict-path"])
-        .arg(dictionary.path())
-        .args(["--tsv"])
-        .arg(&corpus)
-        .output()
-        .unwrap();
-
-    assert_success(&output);
+        &["実験を行った。", "実験を行う。"],
+    );
     // The compact JSON object contains quotes, so `write_tsv_field` applies
     // RFC-4180 quoting. That keeps the summary TSV at its fixed four columns;
     // the authored field names make the tuple self-describing without changing
     // the grouping this test protects.
     assert_eq!(
-        String::from_utf8(output.stdout).unwrap(),
+        output,
         "wo\t1\t\"{\"\"$noun.lemma\"\":\"\"実験\"\",\"\"$verb.lemma\"\":\"\"行う\"\"}\"\t2\n",
         "行っ and 行う are one (noun, verb) pair and must be one row with count 2"
     );
@@ -2370,31 +2325,12 @@ fn a_prepared_summary_keyed_on_a_non_matcher_attribute_matches_the_direct_one() 
 /// column convention.
 #[test]
 fn a_keyed_row_names_its_fields_and_preserves_authored_identity_order() {
-    let dictionary = MiniDictionary::new();
-    let directory = tempfile::tempdir().unwrap();
-    let corpus = directory.path().join("corpus.jsonl");
-    fs::write(&corpus, "{\"sentences\":[\"実験を行った。\"]}\n").unwrap();
-    let patterns = directory.path().join("patterns.lx");
-    // Authored verb-then-noun; publication must retain that identity order.
-    fs::write(
-        &patterns,
+    let output = summarize_tsv(
         "key: [$verb.lemma, $noun.lemma]\npattern wo := (?<noun> [unidic.pos1=名詞]) [text=を] (?<verb> [unidic.pos1=動詞]).\n",
-    )
-    .unwrap();
-
-    let output = lingrep()
-        .args(["summarize", "--patterns"])
-        .arg(&patterns)
-        .args(["--dict-path"])
-        .arg(dictionary.path())
-        .args(["--tsv"])
-        .arg(&corpus)
-        .output()
-        .unwrap();
-
-    assert_success(&output);
+        &["実験を行った。"],
+    );
     assert_eq!(
-        String::from_utf8(output.stdout).unwrap(),
+        output,
         "wo\t1\t\"{\"\"$verb.lemma\"\":\"\"行う\"\",\"\"$noun.lemma\"\":\"\"実験\"\"}\"\t1\n",
         "authored projection order is the published tuple order"
     );
@@ -2405,36 +2341,11 @@ fn a_keyed_row_names_its_fields_and_preserves_authored_identity_order() {
 /// fixture.
 #[test]
 fn without_a_key_the_same_corpus_produces_two_surface_rows() {
-    let dictionary = MiniDictionary::new();
-    let directory = tempfile::tempdir().unwrap();
-    let corpus = directory.path().join("corpus.jsonl");
-    fs::write(
-        &corpus,
-        "{\"sentences\":[\"実験を行った。\",\"実験を行う。\"]}\n",
-    )
-    .unwrap();
-    let patterns = directory.path().join("patterns.lx");
-    fs::write(
-        &patterns,
+    let output = summarize_tsv(
         "pattern wo := (?<noun> [unidic.pos1=名詞]) [text=を] (?<verb> [unidic.pos1=動詞]).\n",
-    )
-    .unwrap();
-
-    let output = lingrep()
-        .args(["summarize", "--patterns"])
-        .arg(&patterns)
-        .args(["--dict-path"])
-        .arg(dictionary.path())
-        .args(["--tsv"])
-        .arg(&corpus)
-        .output()
-        .unwrap();
-
-    assert_success(&output);
-    assert_eq!(
-        String::from_utf8(output.stdout).unwrap(),
-        "wo\t1\t実験を行う\t1\nwo\t2\t実験を行っ\t1\n"
+        &["実験を行った。", "実験を行う。"],
     );
+    assert_eq!(output, "wo\t1\t実験を行う\t1\nwo\t2\t実験を行っ\t1\n");
 }
 
 /// A record whose key capture did not participate is dropped from keyed output
@@ -2493,35 +2404,12 @@ fn an_unkeyable_record_is_dropped_from_keyed_output_and_counted() {
 /// is the same defect capture keying fixed for collocations.
 #[test]
 fn a_join_transform_groups_by_the_rendered_unit_rather_than_the_span() {
-    let dictionary = MiniDictionary::new();
-    let directory = tempfile::tempdir().unwrap();
-    let corpus = directory.path().join("corpus.jsonl");
-    fs::write(
-        &corpus,
-        "{\"sentences\":[\"実験を行った。\",\"実験を行う。\"]}\n",
-    )
-    .unwrap();
-    let patterns = directory.path().join("patterns.lx");
-    fs::write(
-        &patterns,
+    let output = summarize_tsv(
         "transform: [{op: \"drop_edge\", edge: \"trailing\", drop: \"[unidic.pos1=助動詞]\"}, {op: \"substitute\", component: \"last\", attr: \"lemma\"}, {op: \"join\"}]\npattern wo := [unidic.pos1=名詞] [text=を] [unidic.pos1=動詞] [unidic.pos1=助動詞]*.\n",
-    )
-    .unwrap();
-
-    let output = lingrep()
-        .args(["summarize", "--patterns"])
-        .arg(&patterns)
-        .args(["--dict-path"])
-        .arg(dictionary.path())
-        .args(["--tsv"])
-        .arg(&corpus)
-        .output()
-        .unwrap();
-
-    assert_success(&output);
+        &["実験を行った。", "実験を行う。"],
+    );
     assert_eq!(
-        String::from_utf8(output.stdout).unwrap(),
-        "wo\t1\t実験を行う\t2\n",
+        output, "wo\t1\t実験を行う\t2\n",
         "the unit 実験を行う is one row; the spans 実験を行っ and 実験を行う are not"
     );
 }
@@ -2535,40 +2423,18 @@ fn a_join_transform_groups_by_the_rendered_unit_rather_than_the_span() {
 /// together.
 #[test]
 fn a_key_is_found_on_a_pattern_that_also_declares_an_output_name() {
-    let dictionary = MiniDictionary::new();
-    let directory = tempfile::tempdir().unwrap();
-    let corpus = directory.path().join("corpus.jsonl");
-    fs::write(
-        &corpus,
-        "{\"sentences\":[\"実験を行った。\",\"実験を行う。\"]}\n",
-    )
-    .unwrap();
-    let patterns = directory.path().join("patterns.lx");
-    fs::write(
-        &patterns,
+    let output = summarize_tsv(
         "key: [$noun.lemma, $verb.lemma]\noutput_name: \"collocation\"\npattern wo := (?<noun> [unidic.pos1=名詞]) [text=を] (?<verb> [unidic.pos1=動詞]).\n",
-    )
-    .unwrap();
-
-    let output = lingrep()
-        .args(["summarize", "--patterns"])
-        .arg(&patterns)
-        .args(["--dict-path"])
-        .arg(dictionary.path())
-        .args(["--tsv"])
-        .arg(&corpus)
-        .output()
-        .unwrap();
-
-    assert_success(&output);
+        &["実験を行った。", "実験を行う。"],
+    );
     assert_eq!(
-        String::from_utf8(output.stdout).unwrap(),
+        output,
         "collocation\t1\t\"{\"\"$noun.lemma\"\":\"\"実験\"\",\"\"$verb.lemma\"\":\"\"行う\"\"}\"\t2\n",
         "the renamed pattern must still be keyed by its own declaration"
     );
 }
 
-fn summarize_shared_output_name(pattern_source: &str, sentences: &[&str]) -> String {
+fn summarize_tsv(pattern_source: &str, sentences: &[&str]) -> String {
     let dictionary = MiniDictionary::new();
     let directory = tempfile::tempdir().unwrap();
     let corpus = directory.path().join("corpus.jsonl");
@@ -2609,14 +2475,8 @@ pattern dog := [text=犬].
         "shared\t2\t\"{\"\"text\"\":\"\"猫\"\"}\"\t1\n",
     );
 
-    assert_eq!(
-        summarize_shared_output_name(patterns, &["猫。", "犬。"]),
-        expected
-    );
-    assert_eq!(
-        summarize_shared_output_name(patterns, &["犬。", "猫。"]),
-        expected
-    );
+    assert_eq!(summarize_tsv(patterns, &["猫。", "犬。"]), expected);
+    assert_eq!(summarize_tsv(patterns, &["犬。", "猫。"]), expected);
 }
 
 #[test]
@@ -2631,7 +2491,7 @@ pattern right := [text=猫].
 "#;
 
     assert_eq!(
-        summarize_shared_output_name(patterns, &["猫。"]),
+        summarize_tsv(patterns, &["猫。"]),
         "shared\t1\t\"{\"\"text\"\":\"\"猫\"\"}\"\t2\n"
     );
 }
@@ -2650,14 +2510,8 @@ pattern dog := [text=犬].
         "shared\t2\t\"{\"\"text\"\":\"\"猫\"\"}\"\t1\n",
     );
 
-    assert_eq!(
-        summarize_shared_output_name(patterns, &["猫。", "犬。"]),
-        expected
-    );
-    assert_eq!(
-        summarize_shared_output_name(patterns, &["犬。", "猫。"]),
-        expected
-    );
+    assert_eq!(summarize_tsv(patterns, &["猫。", "犬。"]), expected);
+    assert_eq!(summarize_tsv(patterns, &["犬。", "猫。"]), expected);
 }
 
 #[test]
@@ -4522,12 +4376,7 @@ fn by_window_counts_whole_sentences_and_emits_only_counts() {
         }
     }
     fs::write(&input, source).unwrap();
-    lingrep()
-        .args(["corpus", "build", "--output"])
-        .arg(&corpus)
-        .arg(&input)
-        .assert()
-        .success();
+    crate::support::build_corpus(&input, &corpus);
 
     let output = lingrep()
         .args([
@@ -4635,12 +4484,7 @@ fn prepared_sentence_exclusions_apply_to_matches_summaries_and_windows() {
          1\tkeep\tkeep\tNOUN\t_\t_\t0\troot\t_\t_\n",
     )
     .unwrap();
-    lingrep()
-        .args(["corpus", "build", "--output"])
-        .arg(&corpus)
-        .arg(input)
-        .assert()
-        .success();
+    crate::support::build_corpus(&input, &corpus);
     let manifest: serde_json::Value =
         serde_json::from_slice(&fs::read(corpus.join("manifest.json")).unwrap()).unwrap();
     fs::write(
@@ -4742,12 +4586,7 @@ fn by_window_can_preserve_positions_when_sentences_are_excluded() {
         }
     }
     fs::write(&input, source).unwrap();
-    lingrep()
-        .args(["corpus", "build", "--output"])
-        .arg(&corpus)
-        .arg(&input)
-        .assert()
-        .success();
+    crate::support::build_corpus(&input, &corpus);
     let manifest: Value =
         serde_json::from_slice(&fs::read(corpus.join("manifest.json")).unwrap()).unwrap();
     fs::write(
@@ -4860,12 +4699,7 @@ fn summarize_reports_published_token_widths_for_span_keys_and_windows() {
          1\tx\tx\tNOUN\t_\t_\t0\troot\t_\t_\n",
     )
     .unwrap();
-    lingrep()
-        .args(["corpus", "build", "--output"])
-        .arg(&corpus)
-        .arg(input)
-        .assert()
-        .success();
+    crate::support::build_corpus(&input, &corpus);
 
     let run =
         |options: &[&str]| {

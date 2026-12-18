@@ -2,8 +2,10 @@
 #![allow(clippy::unwrap_used)]
 //! Fixture builders shared by more than one web test module.
 
+use lingrep_web::corpus_runtime::{CacheReadiness, CorpusRuntime, ReadyCorpus};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use lingrep_core::token_match::TokenInfo;
 use lingrep_web::server_context::ServerContext;
@@ -22,4 +24,23 @@ pub fn token(orth: &str) -> TokenInfo {
 /// One token with a surface and a part of speech.
 pub fn tok(orth: &str, pos: &str) -> TokenInfo {
     TokenInfo::default().with_orth(orth).with_pos(pos)
+}
+
+#[allow(clippy::panic)]
+pub async fn wait_ready(runtime: &CorpusRuntime) -> ReadyCorpus {
+    let mut readiness = runtime.readiness();
+    tokio::time::timeout(Duration::from_mins(3), async {
+        loop {
+            let state = readiness.borrow_and_update().clone();
+            match state {
+                CacheReadiness::Ready { .. } => return runtime.ready().await.unwrap(),
+                CacheReadiness::Failed { category } => {
+                    panic!("corpus preparation failed: {category:?}")
+                }
+                _ => readiness.changed().await.unwrap(),
+            }
+        }
+    })
+    .await
+    .expect("corpus preparation timed out")
 }

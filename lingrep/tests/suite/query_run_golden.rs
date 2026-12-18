@@ -74,12 +74,7 @@ fn query_run_events_and_argument_errors_match_the_golden_transcript() {
     let input = temp.path().join("two.conllu");
     let corpus = temp.path().join("two.lingcorpus");
     std::fs::write(&input, CONLLU).unwrap();
-    lingrep()
-        .args(["corpus", "build", "--output"])
-        .arg(&corpus)
-        .arg(&input)
-        .assert()
-        .success();
+    crate::support::build_corpus(&input, &corpus);
 
     let mut golden = String::new();
     for command in ["matches", "summarize"] {

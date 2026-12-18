@@ -3129,362 +3129,65 @@ struct ExpectedColumn {
     primary_key: i64,
 }
 
+const fn required(name: &'static str, declared_type: &'static str) -> ExpectedColumn {
+    ExpectedColumn {
+        name,
+        declared_type,
+        not_null: 1,
+        default_value: None,
+        primary_key: 0,
+    }
+}
+
+const fn optional(name: &'static str, declared_type: &'static str) -> ExpectedColumn {
+    ExpectedColumn {
+        not_null: 0,
+        ..required(name, declared_type)
+    }
+}
+
+const fn primary_key(name: &'static str, declared_type: &'static str) -> ExpectedColumn {
+    ExpectedColumn {
+        primary_key: 1,
+        ..optional(name, declared_type)
+    }
+}
+
 /// Validates the identity table alone, whose shape every readable version
 /// shares — it must be checked before the stored version can be trusted.
 async fn validate_identity_table(pool: &SqlitePool) -> Result<(), CorpusError> {
-    const IDENTITY_COLUMNS: &[ExpectedColumn] = &[
-        ExpectedColumn {
-            name: "singleton",
-            declared_type: "INTEGER",
-            not_null: 0,
-            default_value: None,
-            primary_key: 1,
-        },
-        ExpectedColumn {
-            name: "schema_version",
-            declared_type: "INTEGER",
-            not_null: 1,
-            default_value: None,
-            primary_key: 0,
-        },
-        ExpectedColumn {
-            name: "analysis_identity",
-            declared_type: "BLOB",
-            not_null: 1,
-            default_value: None,
-            primary_key: 0,
-        },
-        ExpectedColumn {
-            name: "state",
-            declared_type: "TEXT",
-            not_null: 1,
-            default_value: None,
-            primary_key: 0,
-        },
-        ExpectedColumn {
-            name: "sentence_count",
-            declared_type: "INTEGER",
-            not_null: 1,
-            default_value: Some("0"),
-            primary_key: 0,
-        },
-    ];
     validate_table(
         pool,
         "provenance_identity",
         "PRAGMA table_info('provenance_identity')",
-        IDENTITY_COLUMNS,
+        &[
+            primary_key("singleton", "INTEGER"),
+            required("schema_version", "INTEGER"),
+            required("analysis_identity", "BLOB"),
+            required("state", "TEXT"),
+            ExpectedColumn {
+                default_value: Some("0"),
+                ..required("sentence_count", "INTEGER")
+            },
+        ],
     )
     .await
 }
 
 async fn validate_schema(pool: &SqlitePool) -> Result<(), CorpusError> {
-    const SENTENCE_COLUMNS: &[ExpectedColumn] = &[
-        ExpectedColumn {
-            name: "sentence_id",
-            declared_type: "INTEGER",
-            not_null: 0,
-            default_value: None,
-            primary_key: 1,
-        },
-        ExpectedColumn {
-            name: "document_id",
-            declared_type: "INTEGER",
-            not_null: 1,
-            default_value: None,
-            primary_key: 0,
-        },
-        ExpectedColumn {
-            name: "region_labels_json",
-            declared_type: "TEXT",
-            not_null: 1,
-            default_value: None,
-            primary_key: 0,
-        },
-        ExpectedColumn {
-            name: "region_span_ids_json",
-            declared_type: "TEXT",
-            not_null: 1,
-            default_value: None,
-            primary_key: 0,
-        },
-        ExpectedColumn {
-            name: "division_ids_json",
-            declared_type: "TEXT",
-            not_null: 1,
-            default_value: None,
-            primary_key: 0,
-        },
-        ExpectedColumn {
-            name: "input_unit_id",
-            declared_type: "INTEGER",
-            not_null: 0,
-            default_value: None,
-            primary_key: 0,
-        },
-        ExpectedColumn {
-            name: "input_origin_id",
-            declared_type: "INTEGER",
-            not_null: 0,
-            default_value: None,
-            primary_key: 0,
-        },
-        ExpectedColumn {
-            name: "input_identity",
-            declared_type: "BLOB",
-            not_null: 0,
-            default_value: None,
-            primary_key: 0,
-        },
-        ExpectedColumn {
-            name: "input_paragraph_identity",
-            declared_type: "INTEGER",
-            not_null: 0,
-            default_value: None,
-            primary_key: 0,
-        },
-        ExpectedColumn {
-            name: "analyzer_sentence_ordinal",
-            declared_type: "INTEGER",
-            not_null: 0,
-            default_value: None,
-            primary_key: 0,
-        },
-        ExpectedColumn {
-            name: "source_start",
-            declared_type: "INTEGER",
-            not_null: 0,
-            default_value: None,
-            primary_key: 0,
-        },
-        ExpectedColumn {
-            name: "source_end",
-            declared_type: "INTEGER",
-            not_null: 0,
-            default_value: None,
-            primary_key: 0,
-        },
-    ];
-    const ORIGIN_COLUMNS: &[ExpectedColumn] = &[
-        ExpectedColumn {
-            name: "origin_id",
-            declared_type: "INTEGER",
-            not_null: 0,
-            default_value: None,
-            primary_key: 1,
-        },
-        ExpectedColumn {
-            name: "input_kind",
-            declared_type: "TEXT",
-            not_null: 1,
-            default_value: None,
-            primary_key: 0,
-        },
-        ExpectedColumn {
-            name: "normalization",
-            declared_type: "TEXT",
-            not_null: 1,
-            default_value: None,
-            primary_key: 0,
-        },
-        ExpectedColumn {
-            name: "source_identity",
-            declared_type: "BLOB",
-            not_null: 1,
-            default_value: None,
-            primary_key: 0,
-        },
-        ExpectedColumn {
-            name: "document_identity",
-            declared_type: "INTEGER",
-            not_null: 1,
-            default_value: None,
-            primary_key: 0,
-        },
-        ExpectedColumn {
-            name: "metadata_digest",
-            declared_type: "BLOB",
-            not_null: 1,
-            default_value: None,
-            primary_key: 0,
-        },
-    ];
-    const TEXT_COLUMNS: &[ExpectedColumn] = &[
-        ExpectedColumn {
-            name: "first_sentence",
-            declared_type: "INTEGER",
-            not_null: 0,
-            default_value: None,
-            primary_key: 1,
-        },
-        ExpectedColumn {
-            name: "block",
-            declared_type: "BLOB",
-            not_null: 1,
-            default_value: None,
-            primary_key: 0,
-        },
-    ];
-    const REGION_COLUMNS: &[ExpectedColumn] = &[
-        ExpectedColumn {
-            name: "span_id",
-            declared_type: "INTEGER",
-            not_null: 0,
-            default_value: None,
-            primary_key: 1,
-        },
-        ExpectedColumn {
-            name: "label",
-            declared_type: "TEXT",
-            not_null: 1,
-            default_value: None,
-            primary_key: 0,
-        },
-        ExpectedColumn {
-            name: "first_sentence",
-            declared_type: "INTEGER",
-            not_null: 1,
-            default_value: None,
-            primary_key: 0,
-        },
-        ExpectedColumn {
-            name: "end_sentence",
-            declared_type: "INTEGER",
-            not_null: 1,
-            default_value: None,
-            primary_key: 0,
-        },
-    ];
-    const COVERAGE_COLUMNS: &[ExpectedColumn] = &[
-        ExpectedColumn {
-            name: "label",
-            declared_type: "TEXT",
-            not_null: 0,
-            default_value: None,
-            primary_key: 1,
-        },
-        ExpectedColumn {
-            name: "coverage",
-            declared_type: "INTEGER",
-            not_null: 1,
-            default_value: None,
-            primary_key: 0,
-        },
-    ];
-    const DOCUMENT_COLUMNS: &[ExpectedColumn] = &[
-        ExpectedColumn {
-            name: "document_id",
-            declared_type: "INTEGER",
-            not_null: 0,
-            default_value: None,
-            primary_key: 1,
-        },
-        ExpectedColumn {
-            name: "first_sentence",
-            declared_type: "INTEGER",
-            not_null: 1,
-            default_value: None,
-            primary_key: 0,
-        },
-        ExpectedColumn {
-            name: "sentence_count",
-            declared_type: "INTEGER",
-            not_null: 1,
-            default_value: None,
-            primary_key: 0,
-        },
-        ExpectedColumn {
-            name: "metadata_json",
-            declared_type: "TEXT",
-            not_null: 0,
-            default_value: None,
-            primary_key: 0,
-        },
-    ];
-    const SENTENCE_METADATA_COLUMNS: &[ExpectedColumn] = &[
-        ExpectedColumn {
-            name: "sentence_id",
-            declared_type: "INTEGER",
-            not_null: 0,
-            default_value: None,
-            primary_key: 1,
-        },
-        ExpectedColumn {
-            name: "metadata_json",
-            declared_type: "TEXT",
-            not_null: 1,
-            default_value: None,
-            primary_key: 0,
-        },
-    ];
-    const SENTENCE_METADATA_KEY_COLUMNS: &[ExpectedColumn] = &[ExpectedColumn {
-        name: "key",
-        declared_type: "TEXT",
-        not_null: 0,
-        default_value: None,
-        primary_key: 1,
-    }];
     validate_table(
         pool,
         "divisions",
         "PRAGMA table_info('divisions')",
         &[
-            ExpectedColumn {
-                name: "division_id",
-                declared_type: "INTEGER",
-                not_null: 0,
-                default_value: None,
-                primary_key: 1,
-            },
-            ExpectedColumn {
-                name: "document_id",
-                declared_type: "INTEGER",
-                not_null: 1,
-                default_value: None,
-                primary_key: 0,
-            },
-            ExpectedColumn {
-                name: "kind",
-                declared_type: "TEXT",
-                not_null: 1,
-                default_value: None,
-                primary_key: 0,
-            },
-            ExpectedColumn {
-                name: "source_id",
-                declared_type: "TEXT",
-                not_null: 0,
-                default_value: None,
-                primary_key: 0,
-            },
-            ExpectedColumn {
-                name: "parent_id",
-                declared_type: "INTEGER",
-                not_null: 0,
-                default_value: None,
-                primary_key: 0,
-            },
-            ExpectedColumn {
-                name: "first_sentence",
-                declared_type: "INTEGER",
-                not_null: 1,
-                default_value: None,
-                primary_key: 0,
-            },
-            ExpectedColumn {
-                name: "end_sentence",
-                declared_type: "INTEGER",
-                not_null: 1,
-                default_value: None,
-                primary_key: 0,
-            },
-            ExpectedColumn {
-                name: "metadata_json",
-                declared_type: "TEXT",
-                not_null: 1,
-                default_value: None,
-                primary_key: 0,
-            },
+            primary_key("division_id", "INTEGER"),
+            required("document_id", "INTEGER"),
+            required("kind", "TEXT"),
+            optional("source_id", "TEXT"),
+            optional("parent_id", "INTEGER"),
+            required("first_sentence", "INTEGER"),
+            required("end_sentence", "INTEGER"),
+            required("metadata_json", "TEXT"),
         ],
     )
     .await?;
@@ -3494,26 +3197,14 @@ async fn validate_schema(pool: &SqlitePool) -> Result<(), CorpusError> {
         "PRAGMA table_info('division_observations')",
         &[
             ExpectedColumn {
-                name: "document_id",
-                declared_type: "INTEGER",
-                not_null: 1,
-                default_value: None,
                 primary_key: 1,
+                ..required("document_id", "INTEGER")
             },
             ExpectedColumn {
-                name: "kind",
-                declared_type: "TEXT",
-                not_null: 1,
-                default_value: None,
                 primary_key: 2,
+                ..required("kind", "TEXT")
             },
-            ExpectedColumn {
-                name: "observation_json",
-                declared_type: "TEXT",
-                not_null: 1,
-                default_value: None,
-                primary_key: 0,
-            },
+            required("observation_json", "TEXT"),
         ],
     )
     .await?;
@@ -3521,58 +3212,95 @@ async fn validate_schema(pool: &SqlitePool) -> Result<(), CorpusError> {
         pool,
         "document_metadata",
         "PRAGMA table_info('document_metadata')",
-        DOCUMENT_COLUMNS,
+        &[
+            primary_key("document_id", "INTEGER"),
+            required("first_sentence", "INTEGER"),
+            required("sentence_count", "INTEGER"),
+            optional("metadata_json", "TEXT"),
+        ],
     )
     .await?;
     validate_table(
         pool,
         "sentence_provenance",
         "PRAGMA table_info('sentence_provenance')",
-        SENTENCE_COLUMNS,
+        &[
+            primary_key("sentence_id", "INTEGER"),
+            required("document_id", "INTEGER"),
+            required("region_labels_json", "TEXT"),
+            required("region_span_ids_json", "TEXT"),
+            required("division_ids_json", "TEXT"),
+            optional("input_unit_id", "INTEGER"),
+            optional("input_origin_id", "INTEGER"),
+            optional("input_identity", "BLOB"),
+            optional("input_paragraph_identity", "INTEGER"),
+            optional("analyzer_sentence_ordinal", "INTEGER"),
+            optional("source_start", "INTEGER"),
+            optional("source_end", "INTEGER"),
+        ],
     )
     .await?;
     validate_table(
         pool,
         "input_origins",
         "PRAGMA table_info('input_origins')",
-        ORIGIN_COLUMNS,
+        &[
+            primary_key("origin_id", "INTEGER"),
+            required("input_kind", "TEXT"),
+            required("normalization", "TEXT"),
+            required("source_identity", "BLOB"),
+            required("document_identity", "INTEGER"),
+            required("metadata_digest", "BLOB"),
+        ],
     )
     .await?;
     validate_table(
         pool,
         "sentence_text",
         "PRAGMA table_info('sentence_text')",
-        TEXT_COLUMNS,
+        &[
+            primary_key("first_sentence", "INTEGER"),
+            required("block", "BLOB"),
+        ],
     )
     .await?;
     validate_table(
         pool,
         "region_spans",
         "PRAGMA table_info('region_spans')",
-        REGION_COLUMNS,
+        &[
+            primary_key("span_id", "INTEGER"),
+            required("label", "TEXT"),
+            required("first_sentence", "INTEGER"),
+            required("end_sentence", "INTEGER"),
+        ],
     )
     .await?;
     validate_table(
         pool,
         "section_coverage",
         "PRAGMA table_info('section_coverage')",
-        COVERAGE_COLUMNS,
+        &[
+            primary_key("label", "TEXT"),
+            required("coverage", "INTEGER"),
+        ],
     )
     .await?;
-    let (metadata_columns, key_columns): (&[ExpectedColumn], &[ExpectedColumn]) =
-        (SENTENCE_METADATA_COLUMNS, SENTENCE_METADATA_KEY_COLUMNS);
     validate_table(
         pool,
         "sentence_metadata",
         "PRAGMA table_info('sentence_metadata')",
-        metadata_columns,
+        &[
+            primary_key("sentence_id", "INTEGER"),
+            required("metadata_json", "TEXT"),
+        ],
     )
     .await?;
     validate_table(
         pool,
         "sentence_metadata_keys",
         "PRAGMA table_info('sentence_metadata_keys')",
-        key_columns,
+        &[primary_key("key", "TEXT")],
     )
     .await
 }

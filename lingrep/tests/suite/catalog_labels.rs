@@ -1,16 +1,3 @@
-// Exempt test/bench/example code from the workspace panic deny-floor (see docs/lint-policy.md).
-#![allow(
-    clippy::string_slice,
-    clippy::panic,
-    clippy::panic_in_result_fn,
-    clippy::todo,
-    clippy::unimplemented,
-    clippy::unreachable,
-    clippy::exit,
-    clippy::unchecked_time_subtraction,
-    clippy::unwrap_used
-)]
-
 use std::fs;
 
 use tempfile::TempDir;
@@ -36,13 +23,7 @@ fn a_run_reports_corpus_values_outside_the_declared_label_set() {
     let corpus = directory.path().join("ud.conllu");
     fs::write(&corpus, UD_PARSE).unwrap();
     let artifact = directory.path().join("ud.lingcorpus");
-    let built = lingrep()
-        .args(["corpus", "build", "--output"])
-        .arg(&artifact)
-        .arg(&corpus)
-        .output()
-        .unwrap();
-    assert_success(&built);
+    crate::support::build_corpus(&corpus, &artifact);
     let clearnlp = directory.path().join("clearnlp.lx");
     fs::write(
         &clearnlp,
@@ -116,13 +97,7 @@ fn out_of_set_counts_cover_untested_attributes_and_only_the_sentences_read() {
     }
     fs::write(&corpus, parse).unwrap();
     let artifact = directory.path().join("ud.lingcorpus");
-    let built = lingrep()
-        .args(["corpus", "build", "--output"])
-        .arg(&artifact)
-        .arg(&corpus)
-        .output()
-        .unwrap();
-    assert_success(&built);
+    crate::support::build_corpus(&corpus, &artifact);
     let catalog = directory.path().join("book.lx");
     fs::write(
         &catalog,

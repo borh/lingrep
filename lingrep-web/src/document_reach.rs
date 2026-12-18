@@ -35,7 +35,7 @@ pub fn document_share(snapshot: &CompletedSnapshot, key: PatternKey) -> Option<D
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::snapshot::{DocumentReach, DocumentSummary, PatternDescriptor, PatternOrigin};
+    use crate::snapshot::{DocumentReach, DocumentSummary, authored};
 
     fn snapshot(documents: Option<DocumentSummary>) -> CompletedSnapshot {
         CompletedSnapshot {
@@ -50,25 +50,7 @@ mod tests {
             corpus_identity: crate::corpus_runtime::CorpusIdentity::new(""),
             source: "".into(),
             run_options: Default::default(),
-            patterns: vec![
-                PatternDescriptor {
-                    key: PatternKey::new(0).unwrap(),
-                    name: "ている".into(),
-                    exact_total: 1_012,
-                    metadata_conflicts: Box::default(),
-                    metadata: Box::default(),
-                    origin: PatternOrigin::Authored { chained_total: 0 },
-                },
-                PatternDescriptor {
-                    key: PatternKey::new(1).unwrap(),
-                    name: "none".into(),
-                    exact_total: 0,
-                    metadata_conflicts: Box::default(),
-                    metadata: Box::default(),
-                    origin: PatternOrigin::Authored { chained_total: 0 },
-                },
-            ]
-            .into_boxed_slice(),
+            patterns: vec![authored(0, "ている", 1_012), authored(1, "none", 0)].into_boxed_slice(),
             match_refs: Box::default(),
             result_index: None,
             capture_catalog: Box::default(),

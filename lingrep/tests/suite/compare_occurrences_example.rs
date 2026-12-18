@@ -9,7 +9,9 @@ use std::process::{Command, Output};
 
 use tempfile::TempDir;
 
-use crate::dependency_evidence::{CATALOG, adjacent, conllu_sentence, nonadjacent, write};
+use crate::dependency_evidence::{
+    CATALOG, adjacent, conllu_sentence, nonadjacent, two_verbs, write,
+};
 use crate::support::{assert_success, lingrep};
 
 const NPV: &str = "npv";
@@ -29,21 +31,6 @@ fn not_a_role() -> String {
             ("猫", "猫", "NOUN", "名詞", 3, "nmod"),
             ("を", "を", "ADP", "助詞", 1, "case"),
             ("見た", "見る", "VERB", "動詞", 0, "root"),
-        ],
-    )
-}
-
-fn two_verbs() -> String {
-    conllu_sentence(
-        "two-verbs",
-        &[
-            ("坂", "坂", "NOUN", "名詞", 3, "obj"),
-            ("を", "を", "ADP", "助詞", 1, "case"),
-            ("上り", "上る", "VERB", "動詞", 7, "advcl"),
-            ("、", "、", "PUNCT", "補助記号", 3, "punct"),
-            ("道", "道", "NOUN", "名詞", 7, "obj"),
-            ("を", "を", "ADP", "助詞", 5, "case"),
-            ("下った", "下る", "VERB", "動詞", 0, "root"),
         ],
     )
 }

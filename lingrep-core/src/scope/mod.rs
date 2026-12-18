@@ -125,21 +125,14 @@ impl ScopeClause {
 }
 
 /// A parse error, pointing at the bytes that caused it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("{message}")]
 pub struct ScopeError {
     /// What was wrong, in the author's terms.
     pub message: String,
     /// The offending bytes of the clause source.
     pub byte_range: Range<usize>,
 }
-
-impl std::fmt::Display for ScopeError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(formatter, "{}", self.message)
-    }
-}
-
-impl std::error::Error for ScopeError {}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Comparison {

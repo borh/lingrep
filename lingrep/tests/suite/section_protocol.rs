@@ -1,15 +1,4 @@
-// Exempt test/bench/example code from the workspace panic deny-floor (see docs/lint-policy.md).
-#![allow(
-    clippy::string_slice,
-    clippy::panic,
-    clippy::panic_in_result_fn,
-    clippy::todo,
-    clippy::unimplemented,
-    clippy::unreachable,
-    clippy::exit,
-    clippy::unchecked_time_subtraction,
-    clippy::unwrap_used
-)]
+#![allow(clippy::unwrap_used)]
 //! `--where '@section …'` end to end: refusals, warnings, and accounting.
 //!
 //! The Markdown fixture is one document with three labelled sections —
@@ -408,34 +397,6 @@ fn a_metadata_only_clause_is_unaffected_by_any_of_this() {
 /// BCCWJ's paragraph tags ride the sentence `active_labels` (spec D2), so a
 /// section clause over a BCCWJ distribution selects exactly the tagged
 /// sentences — over the live input and the prepared artifact alike.
-fn bccwj_section_scope(
-    clause: &str,
-    root: &Path,
-    artifact: &Path,
-    dictionary: &MiniDictionary,
-    prepared: bool,
-) -> Value {
-    let mut command = lingrep();
-    command.args(["--json", "matches", "--pattern", "[]."]);
-    if prepared {
-        command.arg("--corpus").arg(artifact);
-    } else {
-        command
-            .arg("--dict-path")
-            .arg(dictionary.path())
-            .args(["--input-format", "bccwj"])
-            .arg(root);
-    }
-    command.args(["--where", clause]);
-    let output = command.output().unwrap();
-    crate::support::assert_success(&output);
-    parse_jsonl(&output.stdout)
-        .into_iter()
-        .find(|record| record["type"] == "complete")
-        .expect("a completion record")["data"]["scope"]
-        .clone()
-}
-
 #[test]
 fn a_section_clause_selects_the_tagged_bccwj_sentences_only() {
     let dictionary = MiniDictionary::new();
@@ -443,14 +404,16 @@ fn a_section_clause_selects_the_tagged_bccwj_sentences_only() {
     let root = crate::support::bccwj_distribution(&directory.path().join("dist"));
     let artifact = crate::support::bccwj_build_artifact(&root, &dictionary);
 
-    let live = bccwj_section_scope("@section = speech", &root, &artifact, &dictionary, false);
+    let live =
+        crate::support::bccwj_scope("@section = speech", &root, &artifact, &dictionary, false);
     assert_eq!(live["sentences"]["admitted"], 1, "{live}");
     assert_eq!(live["sentences"]["excluded_by_predicate"], 2, "{live}");
 
     // The clause means the same thing over the prepared artifact: the tags
     // survived into the artifact, which is why they live in active_labels
     // rather than paragraph metadata.
-    let prepared = bccwj_section_scope("@section = speech", &root, &artifact, &dictionary, true);
+    let prepared =
+        crate::support::bccwj_scope("@section = speech", &root, &artifact, &dictionary, true);
     assert_eq!(prepared["sentences"]["admitted"], 1, "{prepared}");
     assert_eq!(
         prepared["sentences"]["excluded_by_predicate"], 2,

@@ -5,10 +5,8 @@ use axum::{
 };
 use http_body_util::BodyExt;
 use lingrep_web::{
-    coordinator::RevisionRequest,
-    revision::WorkbenchId,
-    search_scope::SearchScope,
-    state::{Config, DetailLimits, RequestStore},
+    coordinator::RevisionRequest, revision::WorkbenchId, search_scope::SearchScope,
+    state::RequestStore,
 };
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -41,19 +39,7 @@ async fn explore(app: &Router, revision: u64, source: &str, focus: &str) -> (Sta
 
 fn dependency_store(text: &str) -> (crate::v6_support::ArtifactFixture, RequestStore) {
     let (fixture, runtime) = crate::v6_support::dependency_fixture(text);
-    let store = RequestStore::with_runtime(
-        Config {
-            dict_path: None,
-            corpora: Vec::new(),
-            input_format: None,
-            markdown: lingrep_core::corpus::MarkdownReaderConfig::new(
-                lingrep_core::corpus::SectionPolicy::default(),
-            ),
-            max_record_bytes: lingrep_core::execution::DEFAULT_MAX_INPUT_RECORD_BYTES,
-            detail_limits: DetailLimits { max_kwic: 10 },
-        },
-        runtime,
-    );
+    let store = RequestStore::with_runtime(crate::v6_support::runtime_config(10), runtime);
     (fixture, store)
 }
 

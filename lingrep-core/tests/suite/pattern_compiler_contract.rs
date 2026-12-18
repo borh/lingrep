@@ -1,13 +1,7 @@
-// Exempt test/bench/example code from the workspace panic deny-floor (see docs/lint-policy.md).
 #![allow(
     clippy::string_slice,
     clippy::panic,
-    clippy::panic_in_result_fn,
-    clippy::todo,
-    clippy::unimplemented,
     clippy::unreachable,
-    clippy::exit,
-    clippy::unchecked_time_subtraction,
     clippy::unwrap_used
 )]
 use crate::support::{full_match, with_capture, with_captures};
@@ -27,6 +21,20 @@ use lingrep_core::token_match::{
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
+
+#[track_caller]
+fn compile_fixture(name: &str, source: &str) -> CompileOutput {
+    compile_catalog(PatternSource::named(name, source), CompileLimits::default())
+        .expect("compile fixture catalog")
+}
+
+#[track_caller]
+fn bind_conllu(name: &str, source: &str) -> lingrep_core::fsm::BoundCatalog {
+    compile_fixture(name, source)
+        .matcher
+        .bind(&lingrep_core::corpus::conllu::token_schema())
+        .expect("bind fixture to the CoNLL-U schema")
+}
 
 #[derive(Debug, PartialEq, Eq)]
 struct CompilerStatsFingerprint {
@@ -131,21 +139,10 @@ fn a_catalog_compiled_for_one_pattern_publishes_the_same_matches_of_it_as_the_wh
     let tokens = ["x", "y", "z"]
         .map(|text| token_with_attrs(&[(TokenAttributeIndex::Orth, text)]))
         .to_vec();
-    let whole = compile_catalog(
-        PatternSource::named("p.lx", source),
-        CompileLimits::default(),
-    )
-    .expect("catalog")
-    .matcher
-    .find_matches(&tokens);
-    let published = compile_catalog(
-        PatternSource::named("p.lx", source),
-        CompileLimits::default(),
-    )
-    .expect("catalog")
-    .matcher
-    .patterns()
-    .len();
+    let whole = compile_fixture("p.lx", source)
+        .matcher
+        .find_matches(&tokens);
+    let published = compile_fixture("p.lx", source).matcher.patterns().len();
     for name in ["a", "b", "c"] {
         let matcher = compile_catalog_pattern(
             PatternSource::named("p.lx", source),
@@ -185,11 +182,7 @@ output_name: "shared"
 first := [text=a].
 output_name: "shared"
 second := [text=b]."#;
-    let mut output = compile_catalog(
-        PatternSource::named("p.lx", source),
-        CompileLimits::default(),
-    )
-    .unwrap();
+    let mut output = compile_fixture("p.lx", source);
     assert_eq!(
         output.matcher.published_names().collect::<Vec<_>>(),
         ["shared", "words"]
@@ -217,12 +210,7 @@ fn a_catalog_compiled_for_a_published_name_matches_every_definition_publishing_i
     let tokens = ["x", "y", "z"]
         .map(|text| token_with_attrs(&[(TokenAttributeIndex::Orth, text)]))
         .to_vec();
-    let whole = compile_catalog(
-        PatternSource::named("p.lx", source),
-        CompileLimits::default(),
-    )
-    .expect("catalog")
-    .matcher;
+    let whole = compile_fixture("p.lx", source).matcher;
     let matches = whole.find_matches(&tokens);
     for name in ["a", "shared", "words"] {
         let matcher = compile_catalog_pattern(
@@ -257,12 +245,7 @@ fn a_catalog_compiled_for_a_published_name_matches_every_definition_publishing_i
 #[test]
 fn a_catalog_with_a_policy_compiles_whole_for_one_pattern() {
     let source = include_str!("../../../patterns/constructions/construction-alternations.lx");
-    let whole = compile_catalog(
-        PatternSource::named("alternation.lx", source),
-        CompileLimits::default(),
-    )
-    .expect("catalog")
-    .matcher;
+    let whole = compile_fixture("alternation.lx", source).matcher;
     let name = whole
         .patterns()
         .keys()
@@ -336,10 +319,7 @@ fn repository_catalog_match_fingerprints_pin_pre_lookaround_semantics() {
     let fingerprints = cases
         .into_iter()
         .map(|(name, source, tokens)| {
-            let matcher =
-                compile_catalog(PatternSource::named(name, source), CompileLimits::default())
-                    .expect("repository catalog must compile")
-                    .matcher;
+            let matcher = compile_fixture(name, source).matcher;
             let matches = matcher.find_matches(&tokens);
             assert!(!matches.is_empty(), "{name} fixture must be non-vacuous");
             (name, match_fingerprints(&matches))
@@ -364,14 +344,10 @@ fn repository_catalog_match_fingerprints_pin_pre_lookaround_semantics() {
 /// regression here.
 #[test]
 fn sfe_aru_consumes_the_past_tense_tail() {
-    let matcher = compile_catalog(
-        PatternSource::named(
-            "patterns/discourse/sentence-final-expressions.lx",
-            include_str!("../../../patterns/discourse/sentence-final-expressions.lx"),
-        ),
-        CompileLimits::default(),
+    let matcher = compile_fixture(
+        "patterns/discourse/sentence-final-expressions.lx",
+        include_str!("../../../patterns/discourse/sentence-final-expressions.lx"),
     )
-    .expect("repository catalog must compile")
     .matcher;
 
     let tokens = [
@@ -519,20 +495,11 @@ fn double_wo_catalog_partitions_exact_raw_matches() {
         ),
     ];
 
-    let raw_matcher = compile_catalog(
-        PatternSource::named("raw-double-wo.lx", RAW_DOUBLE_WO),
-        CompileLimits::default(),
+    let raw_matcher = compile_fixture("raw-double-wo.lx", RAW_DOUBLE_WO).matcher;
+    let catalog = compile_fixture(
+        "patterns/argument-structure/double-wo.lx",
+        include_str!("../../../patterns/argument-structure/double-wo.lx"),
     )
-    .expect("raw double-wo reference must compile")
-    .matcher;
-    let catalog = compile_catalog(
-        PatternSource::named(
-            "patterns/argument-structure/double-wo.lx",
-            include_str!("../../../patterns/argument-structure/double-wo.lx"),
-        ),
-        CompileLimits::default(),
-    )
-    .expect("double-wo catalog must compile")
     .matcher;
 
     for (label, tokens, expected_at_zero) in cases {
@@ -597,20 +564,11 @@ fn double_wo_classification_at_ideographic_space_not_tagged_blank() {
         double_wo_token("住所", "名詞", "普通名詞-一般"),
     ];
 
-    let raw_matcher = compile_catalog(
-        PatternSource::named("raw-double-wo", RAW_DOUBLE_WO),
-        CompileLimits::default(),
+    let raw_matcher = compile_fixture("raw-double-wo", RAW_DOUBLE_WO).matcher;
+    let catalog = compile_fixture(
+        "patterns/argument-structure/double-wo.lx",
+        include_str!("../../../patterns/argument-structure/double-wo.lx"),
     )
-    .expect("raw double-wo reference must compile")
-    .matcher;
-    let catalog = compile_catalog(
-        PatternSource::named(
-            "patterns/argument-structure/double-wo.lx",
-            include_str!("../../../patterns/argument-structure/double-wo.lx"),
-        ),
-        CompileLimits::default(),
-    )
-    .expect("double-wo catalog must compile")
     .matcher;
 
     let raw = raw_matcher.find_matches(&tokens);
@@ -657,14 +615,10 @@ fn double_wo_fragment_boundary_reads_orth_not_orth_base() {
         noun("抑制"),
     ];
 
-    let catalog = compile_catalog(
-        PatternSource::named(
-            "patterns/argument-structure/double-wo.lx",
-            include_str!("../../../patterns/argument-structure/double-wo.lx"),
-        ),
-        CompileLimits::default(),
+    let catalog = compile_fixture(
+        "patterns/argument-structure/double-wo.lx",
+        include_str!("../../../patterns/argument-structure/double-wo.lx"),
     )
-    .expect("double-wo catalog must compile")
     .matcher;
 
     let classified = catalog
@@ -730,14 +684,10 @@ fn double_wo_ideographic_space_with_a_differing_orth_base_is_classified_once() {
         noun("住所"),
     ];
 
-    let catalog = compile_catalog(
-        PatternSource::named(
-            "patterns/argument-structure/double-wo.lx",
-            include_str!("../../../patterns/argument-structure/double-wo.lx"),
-        ),
-        CompileLimits::default(),
+    let catalog = compile_fixture(
+        "patterns/argument-structure/double-wo.lx",
+        include_str!("../../../patterns/argument-structure/double-wo.lx"),
     )
-    .expect("double-wo catalog must compile")
     .matcher;
 
     let classified = catalog
@@ -1185,11 +1135,7 @@ classify := @interpret.
 "#;
     let tree = parse_with_pinned_grammar(source);
     assert!(!tree.root_node().has_error(), "{}", tree.root_node());
-    let compiled = compile_catalog(
-        PatternSource::named("legacy", source),
-        CompileLimits::default(),
-    )
-    .unwrap();
+    let compiled = compile_fixture("legacy", source);
     for name in ["interpret", "classify"] {
         let pattern = &compiled.matcher.patterns()[name];
         assert_eq!(pattern.metadata["interpret"], "reading");
@@ -1327,11 +1273,7 @@ fn lookaround_keywords_are_reserved_but_remain_plain_attribute_values() {
         );
 
         let bracketed = format!("pattern p := [text={keyword}].");
-        compile_catalog(
-            PatternSource::named("lookaround-value.lx", &bracketed),
-            CompileLimits::default(),
-        )
-        .expect("lookaround spelling remains valid as a bracketed value");
+        compile_fixture("lookaround-value.lx", &bracketed);
     }
 }
 
@@ -1493,19 +1435,11 @@ fn where_clause_filters_candidate_matches_by_dependency_edges() {
                   2\tが\tが\tADP\t_\t_\t1\tcase\t_\t_\n\
                   3\t魚\t魚\tNOUN\t_\t_\t1\tobj\t_\t_\n\
                   4\t食べる\t食べる\tVERB\t_\t_\t0\troot\t_\t_\n";
-    let compiled = compile_catalog(
-        PatternSource::named(
-            "where-clause.lx",
-            "pattern sov := (?<s> [dep.rel=nsubj]) []* (?<o> [dep.rel=obj]) []* \
+    let bound = bind_conllu(
+        "where-clause.lx",
+        "pattern sov := (?<s> [dep.rel=nsubj]) []* (?<o> [dep.rel=obj]) []* \
              (?<v> [upos=VERB]) where $v -[nsubj]-> $s, $v -[obj]-> $o.",
-        ),
-        CompileLimits::default(),
-    )
-    .expect("a relation-bearing catalog compiles")
-    .matcher;
-    let bound = compiled
-        .bind(&lingrep_core::corpus::conllu::token_schema())
-        .expect("the CoNLL-U schema carries dep.head and dep.rel");
+    );
 
     let matches = bound
         .find_matches(&conllu_sentence(sov, &bound))
@@ -1541,15 +1475,7 @@ fn a_basic_edge_with_a_node_binder_matches_each_non_root_edge_once() {
                     5\tran\trun\tVERB\t_\t_\t0\troot\t_\t_\n\
                     6\thome\thome\tADV\t_\t_\t5\tadvmod\t_\t_\n";
     let edges = |source: &str| {
-        let compiled = compile_catalog(
-            PatternSource::named("basic-binder.lx", source),
-            CompileLimits::default(),
-        )
-        .expect("a basic edge with a node binder compiles")
-        .matcher;
-        let bound = compiled
-            .bind(&lingrep_core::corpus::conllu::token_schema())
-            .expect("the CoNLL-U schema carries dep.head and dep.rel");
+        let bound = bind_conllu("basic-binder.lx", source);
         assert!(!bound.requires_enhanced_graph());
         bound
             .find_matches(&conllu_sentence(sentence, &bound))
@@ -1750,18 +1676,10 @@ fn ordered_sibling_binders_on_a_wide_head_publish_each_word_combination() {
 #[test]
 fn enhanced_where_clause_reaches_empty_nodes_from_a_surface_anchor() {
     let source = "# text = I saw\n1\tI\tI\tPRON\t_\t_\t2\tnsubj\t2:nsubj\t_\n2\tsaw\tsee\tVERB\t_\t_\t0\troot\t0:root\t_\n2.1\tpro\tpro\tPRON\t_\t_\t_\t_\t2:obj\t_\n2.2\tthere\tthere\tADV\t_\t_\t_\t_\t2.1:dep\t_\n";
-    let compiled = compile_catalog(
-        PatternSource::named(
-            "enhanced-where.lx",
-            "pattern implicit := (?<v> [upos=VERB]) where $v -[enhanced obj as $object]-> (?<pro> [upos=PRON]), $pro -[enhanced dep as $link]-> (?<site> [upos=ADV]).",
-        ),
-        CompileLimits::default(),
-    )
-    .expect("an anchored enhanced graph query compiles")
-    .matcher;
-    let bound = compiled
-        .bind(&lingrep_core::corpus::conllu::token_schema())
-        .expect("the CoNLL-U schema advertises enhanced graph capability");
+    let bound = bind_conllu(
+        "enhanced-where.lx",
+        "pattern implicit := (?<v> [upos=VERB]) where $v -[enhanced obj as $object]-> (?<pro> [upos=PRON]), $pro -[enhanced dep as $link]-> (?<site> [upos=ADV]).",
+    );
     assert!(bound.requires_enhanced_graph());
 
     let mut reader = lingrep_core::corpus::conllu::Reader::new(
@@ -1854,15 +1772,7 @@ fn complete_matches_with_and_without_lookaround_and_graph_are_pinned() {
     ];
     let mut results = Vec::new();
     for (name, catalog) in &catalogs {
-        let compiled = compile_catalog(
-            PatternSource::named(name, catalog),
-            CompileLimits::default(),
-        )
-        .expect("the fixture catalog compiles")
-        .matcher;
-        let bound = compiled
-            .bind(&lingrep_core::corpus::conllu::token_schema())
-            .expect("the CoNLL-U schema binds the fixture catalog");
+        let bound = bind_conllu(name, catalog);
         let words = sentence.project(bound.projection()).unwrap();
         for (observation_name, observation) in &observations {
             let input = BoundSentenceInput::new(
@@ -1984,10 +1894,9 @@ fn an_empty_node_as_the_only_binding_requires_a_surface_anchor() {
 fn enhanced_where_clause_preserves_named_parallel_edges_and_projects_graph_keys() {
     let source = "1\truns\trun\tVERB\t_\t_\t0\troot\t0:root\t_\n\
                   1.1\tpro\tpro\tPRON\t_\t_\t_\t_\t1:obj|1:obj:agent\t_\n";
-    let compiled = compile_catalog(
-        PatternSource::named(
-            "enhanced-assignments.lx",
-            "key: [$edge.rel, $arg.node.id, $arg.lemma]\n\
+    let compiled = compile_fixture(
+        "enhanced-assignments.lx",
+        "key: [$edge.rel, $arg.node.id, $arg.lemma]\n\
              pattern named := (?<v> [upos=VERB]) where \
                $v -[enhanced obj|obj:* as $edge]-> (?<arg> [node.kind=empty & upos=PRON]).\n\
              pattern existential := (?<v> [upos=VERB]) where \
@@ -1995,10 +1904,7 @@ fn enhanced_where_clause_preserves_named_parallel_edges_and_projects_graph_keys(
              policy\n\
                resolve @named rank: [longest, start, end, pattern].\n\
              end",
-        ),
-        CompileLimits::default(),
     )
-    .expect("named enhanced edges and graph-node key projections compile")
     .matcher;
     let bound = compiled
         .bind(&lingrep_core::corpus::conllu::token_schema())
@@ -2084,11 +1990,7 @@ fn sud_edge_features_filter_basic_and_parallel_enhanced_edges_and_project_keys()
         enhances := (?<h> [upos=VERB]) (?<d> [upos=AUX]) where $h -[enhanced @Causes|*@pass as $e]-> $d.\n\
         key: [deep($e.rel)]\n\
         excludes := (?<h> [upos=VERB]) (?<d> [upos=AUX]) where $h -[enhanced @OtherAux as $e]-> $d.";
-    let compiled = compile_catalog(
-        PatternSource::named("deep-features.lx", catalog),
-        CompileLimits::default(),
-    )
-    .unwrap();
+    let compiled = compile_fixture("deep-features.lx", catalog);
     let [declared] = compiled.matcher.label_declarations() else {
         panic!("expected one dependency label declaration");
     };
@@ -2165,23 +2067,15 @@ fn sud_edge_features_filter_basic_and_parallel_enhanced_edges_and_project_keys()
 fn an_empty_node_matches_surface_exactly_and_text_as_the_folded_key() {
     let source = "1\truns\trun\tVERB\t_\t_\t0\troot\t0:root\t_\n\
                   1.1\t\u{ff76}\u{ff9e}\u{ff97}\u{ff7d}\t_\tNOUN\t_\t_\t_\t_\t1:obj\t_\n";
-    let compiled = compile_catalog(
-        PatternSource::named(
-            "empty-surface.lx",
-            "pattern surface := (?<v> [upos=VERB]) where \
+    let bound = bind_conllu(
+        "empty-surface.lx",
+        "pattern surface := (?<v> [upos=VERB]) where \
                $v -[enhanced obj]-> (?<n> [node.kind=empty & surface=\u{ff76}\u{ff9e}\u{ff97}\u{ff7d}]).\n\
              pattern text := (?<v> [upos=VERB]) where \
                $v -[enhanced obj]-> (?<n> [node.kind=empty & text=\u{30ac}\u{30e9}\u{30b9}]).\n\
              pattern folded_surface := (?<v> [upos=VERB]) where \
                $v -[enhanced obj]-> (?<n> [node.kind=empty & surface=\u{30ac}\u{30e9}\u{30b9}]).",
-        ),
-        CompileLimits::default(),
-    )
-    .expect("empty-node surface and text predicates compile")
-    .matcher;
-    let bound = compiled
-        .bind(&lingrep_core::corpus::conllu::token_schema())
-        .unwrap();
+    );
     let mut reader = lingrep_core::corpus::conllu::Reader::new(
         std::io::BufReader::new(source.as_bytes()),
         "empty-surface",
@@ -2218,15 +2112,7 @@ fn enhanced_constraint_order_preserves_complete_graph_binding_order() {
 
     let mut records = Vec::new();
     for pattern in patterns {
-        let compiled = compile_catalog(
-            PatternSource::named("enhanced-order.lx", pattern),
-            CompileLimits::default(),
-        )
-        .unwrap()
-        .matcher;
-        let bound = compiled
-            .bind(&lingrep_core::corpus::conllu::token_schema())
-            .unwrap();
+        let bound = bind_conllu("enhanced-order.lx", pattern);
         let mut reader = lingrep_core::corpus::conllu::Reader::new(
             std::io::BufReader::new(source.as_bytes()),
             "enhanced-order",
@@ -2267,15 +2153,7 @@ fn negative_enhanced_edge_filters_only_the_bound_endpoint_pair() {
 
     let mut records = Vec::new();
     for pattern in patterns {
-        let compiled = compile_catalog(
-            PatternSource::named("negative-enhanced.lx", pattern),
-            CompileLimits::default(),
-        )
-        .expect("an exact negative enhanced edge compiles in either clause order")
-        .matcher;
-        let bound = compiled
-            .bind(&lingrep_core::corpus::conllu::token_schema())
-            .unwrap();
+        let bound = bind_conllu("negative-enhanced.lx", pattern);
         let mut reader = lingrep_core::corpus::conllu::Reader::new(
             std::io::BufReader::new(source.as_bytes()),
             "negative-enhanced",
@@ -2296,15 +2174,7 @@ fn negative_enhanced_edge_filters_only_the_bound_endpoint_pair() {
     assert_eq!(records[0], records[1], "clause order is not semantic");
 
     let blocked = source.replace("1:obj|2:advmod", "1:obj|2:advmod|2:obj");
-    let compiled = compile_catalog(
-        PatternSource::named("negative-enhanced.lx", patterns[0]),
-        CompileLimits::default(),
-    )
-    .unwrap()
-    .matcher;
-    let bound = compiled
-        .bind(&lingrep_core::corpus::conllu::token_schema())
-        .unwrap();
+    let bound = bind_conllu("negative-enhanced.lx", patterns[0]);
     let mut reader = lingrep_core::corpus::conllu::Reader::new(
         std::io::BufReader::new(blocked.as_bytes()),
         "negative-enhanced-blocked",
@@ -2339,19 +2209,11 @@ fn negative_enhanced_edge_filters_only_the_bound_endpoint_pair() {
         );
     }
 
-    let absence = compile_catalog(
-        PatternSource::named(
-            "negative-only-enhanced.lx",
-            "pattern absence := (?<first> [lemma=first]) (?<second> [lemma=second]) \
+    let absence = bind_conllu(
+        "negative-only-enhanced.lx",
+        "pattern absence := (?<first> [lemma=first]) (?<second> [lemma=second]) \
              where not $second -[enhanced obj]-> $first.",
-        ),
-        CompileLimits::default(),
-    )
-    .unwrap()
-    .matcher;
-    let absence = absence
-        .bind(&lingrep_core::corpus::conllu::token_schema())
-        .unwrap();
+    );
     let mut reader = lingrep_core::corpus::conllu::Reader::new(
         std::io::BufReader::new(source.as_bytes()),
         "negative-only-enhanced",
@@ -2411,15 +2273,7 @@ fn basic_head_endpoint_compares_the_derived_word_without_publishing_a_binding() 
                      not basic_head($d) -[enhanced *]-> $d.\n\
                    pattern out_of_range := (?<d> [lemma=out-of-range]) where \
                      not basic_head($d) -[enhanced *]-> $d.";
-    let compiled = compile_catalog(
-        PatternSource::named("basic-head.lx", pattern),
-        CompileLimits::default(),
-    )
-    .expect("positive and negative derived basic-head endpoints compile")
-    .matcher;
-    let bound = compiled
-        .bind(&lingrep_core::corpus::conllu::token_schema())
-        .expect("the required projection carries basic and enhanced edges");
+    let bound = bind_conllu("basic-head.lx", pattern);
     let required = bound
         .projection()
         .keys()
@@ -2515,15 +2369,7 @@ fn basic_head_endpoint_anchors_graph_bindings_on_either_relation_side() {
                      basic_head($d) -[enhanced obj]-> (?<g> [lemma=dependent]).\n\
                    pattern dependent_side := (?<d> [lemma=dependent]) where \
                      (?<g> [lemma=source]) -[enhanced dep]-> basic_head($d).";
-    let compiled = compile_catalog(
-        PatternSource::named("basic-head-anchor.lx", pattern),
-        CompileLimits::default(),
-    )
-    .expect("a derived endpoint anchors a graph binding from either relation side")
-    .matcher;
-    let bound = compiled
-        .bind(&lingrep_core::corpus::conllu::token_schema())
-        .unwrap();
+    let bound = bind_conllu("basic-head-anchor.lx", pattern);
     let mut reader = lingrep_core::corpus::conllu::Reader::new(
         std::io::BufReader::new(source.as_bytes()),
         "basic-head-anchor",
@@ -2616,24 +2462,16 @@ fn basic_head_endpoint_constraint_order_has_one_drift_identity() {
 
 #[test]
 fn basic_existence_contradiction_requires_positive_label_containment() {
-    compile_catalog(
-        PatternSource::named(
-            "satisfiable-existence.lx",
-            "pattern p := (?<a> [text=x]) where \
+    compile_fixture(
+        "satisfiable-existence.lx",
+        "pattern p := (?<a> [text=x]) where \
              $a -[obj|obl]-> _, not $a -[obj]-> _.",
-        ),
-        CompileLimits::default(),
-    )
-    .expect("an `obl` witness satisfies the positive side outside the `obj` exclusion");
-    compile_catalog(
-        PatternSource::named(
-            "compatible-negatives.lx",
-            "pattern p := (?<a> [text=x]) where \
+    );
+    compile_fixture(
+        "compatible-negatives.lx",
+        "pattern p := (?<a> [text=x]) where \
              not $a -[obj]-> [upos=NOUN], not $a -[obj]-> _.",
-        ),
-        CompileLimits::default(),
-    )
-    .expect("two negative constraints are compatible when no object exists");
+    );
 
     let error = match compile_catalog(
         PatternSource::named(
@@ -2674,12 +2512,7 @@ fn enhanced_paths_match_endpoint_pairs_once_through_parallel_edges_and_cycles() 
         absent := (?<h> [lemma=first]) (?<d> [lemma=second]) where not $h -[enhanced + other]-> $d.\n\
         blocked := (?<h> [lemma=first]) (?<d> [lemma=second]) where not $h -[enhanced + chain]-> $d.\n\
         zero := (?<h> [lemma=third]) where $h -[enhanced + *]-> $h.";
-    let matcher = compile_catalog(
-        PatternSource::named("enhanced-paths.lx", patterns),
-        CompileLimits::default(),
-    )
-    .unwrap()
-    .matcher;
+    let matcher = compile_fixture("enhanced-paths.lx", patterns).matcher;
     let bound = matcher.bind(&token_schema()).unwrap();
     let sentence = Reader::new(std::io::BufReader::new(source.as_bytes()), "enhanced-paths")
         .next()
@@ -2741,16 +2574,12 @@ fn enhanced_paths_match_endpoint_pairs_once_through_parallel_edges_and_cycles() 
 fn enhanced_observation_state_filters_only_graph_definitions_in_a_mixed_catalog() {
     let source = "1\truns\trun\tVERB\t_\t_\t0\troot\t0:root\t_\n\
                   1.1\tpro\tpro\tPRON\t_\t_\t_\t_\t1:obj\t_\n";
-    let compiled = compile_catalog(
-        PatternSource::named(
-            "mixed-enhanced.lx",
-            "pattern ordinary := [upos=VERB].\n\
+    let compiled = compile_fixture(
+        "mixed-enhanced.lx",
+        "pattern ordinary := [upos=VERB].\n\
              pattern graph := (?<v> [upos=VERB]) where \
                $v -[enhanced obj]-> (?<arg> [upos=PRON]).",
-        ),
-        CompileLimits::default(),
     )
-    .unwrap()
     .matcher;
     let morphology_only = lingrep_core::token_match::TokenSchema::new([
         lingrep_core::token_match::SchemaAttribute::new(
@@ -2818,22 +2647,14 @@ fn anonymous_dependency_edges_classify_heads_once() {
                   2\tB\tB\tNOUN\t_\t_\t3\tobj:agent\t_\t_\n\
                   3\tdoes\tdo\tVERB\t_\t_\t0\troot\t_\t_\n\
                   4\twaits\twait\tVERB\t_\t_\t3\tconj\t_\t_\n";
-    let compiled = compile_catalog(
-        PatternSource::named(
-            "anonymous-edge.lx",
-            "set OBJECT := {obj, obj:*}.\n\
+    let bound = bind_conllu(
+        "anonymous-edge.lx",
+        "set OBJECT := {obj, obj:*}.\n\
              pattern present := (?<v> [upos=VERB]) \
                where $v -[@OBJECT]-> _.\n\
              pattern absent := (?<v> [upos=VERB]) \
                where not $v -[@OBJECT]-> _.",
-        ),
-        CompileLimits::default(),
-    )
-    .expect("anonymous positive and negative edges compile")
-    .matcher;
-    let bound = compiled
-        .bind(&lingrep_core::corpus::conllu::token_schema())
-        .expect("the CoNLL-U schema carries dependency attributes");
+    );
 
     assert_eq!(
         bound
@@ -2861,15 +2682,7 @@ fn negative_captured_edges_filter_only_the_bound_pair_and_labels() {
             "pattern p := ^ (?<h> []) (?<d> []) [] $ \
              where not $h -[{labels}]-> $d."
         );
-        let matcher = compile_catalog(
-            PatternSource::named("negative-captured.lx", &pattern),
-            CompileLimits::default(),
-        )
-        .expect("a negative edge between captured endpoints compiles")
-        .matcher;
-        let bound = matcher
-            .bind(&lingrep_core::corpus::conllu::token_schema())
-            .unwrap();
+        let bound = bind_conllu("negative-captured.lx", &pattern);
         let source = format!(
             "1\th\th\tVERB\t_\t_\t0\troot\t_\t_\n\
              2\td\td\tNOUN\t_\t_\t{head}\t{relation}\t_\t_\n\
@@ -2895,18 +2708,10 @@ fn negative_captured_edges_filter_only_the_bound_pair_and_labels() {
 
 #[test]
 fn negative_captured_edges_require_complete_basic_observations() {
-    let matcher = compile_catalog(
-        PatternSource::named(
-            "negative-captured-observation.lx",
-            "pattern p := ^ (?<h> []) (?<d> []) [] $ where not $h -[*]-> $d.",
-        ),
-        CompileLimits::default(),
-    )
-    .unwrap()
-    .matcher;
-    let bound = matcher
-        .bind(&lingrep_core::corpus::conllu::token_schema())
-        .unwrap();
+    let bound = bind_conllu(
+        "negative-captured-observation.lx",
+        "pattern p := ^ (?<h> []) (?<d> []) [] $ where not $h -[*]-> $d.",
+    );
     let sentence = conllu_sentence(
         "1\th\th\tVERB\t_\t_\t0\troot\t_\t_\n\
          2\td\td\tNOUN\t_\t_\t3\tobj\t_\t_\n\
@@ -2948,15 +2753,7 @@ fn negative_captured_edges_filter_before_longest_selection_in_either_clause_orde
     ] {
         let source =
             format!("pattern p := ^ (?<h> [text=h]) []* (?<d> [upos=NOUN]) where {clause}.");
-        let matcher = compile_catalog(
-            PatternSource::named("negative-before-longest.lx", &source),
-            CompileLimits::default(),
-        )
-        .unwrap()
-        .matcher;
-        let bound = matcher
-            .bind(&lingrep_core::corpus::conllu::token_schema())
-            .unwrap();
+        let bound = bind_conllu("negative-before-longest.lx", &source);
         let sentence = conllu_sentence(
             "1\th\th\tVERB\t_\t_\t0\troot\t_\t_\n\
              2\tfirst\tfirst\tNOUN\t_\t_\t3\tobj\t_\t_\n\
@@ -3077,18 +2874,10 @@ fn unusable_dependency_values_anywhere_prevent_captured_absence(tc: hegel::TestC
         ("dep.rel", Some("")),
         ("dep.rel", Some("_")),
     ]));
-    let matcher = compile_catalog(
-        PatternSource::named(
-            "generated-unknown.lx",
-            "pattern p := ^ (?<h> []) (?<d> []) where not $h -[*]-> $d.",
-        ),
-        CompileLimits::default(),
-    )
-    .unwrap()
-    .matcher;
-    let bound = matcher
-        .bind(&lingrep_core::corpus::conllu::token_schema())
-        .unwrap();
+    let bound = bind_conllu(
+        "generated-unknown.lx",
+        "pattern p := ^ (?<h> []) (?<d> []) where not $h -[*]-> $d.",
+    );
     let observations = vec![(Some("0".to_owned()), Some("root".to_owned())); count];
     let words = projected_dependency_observations(&bound, &observations);
     let words = if tc.draw(g::booleans()) {
@@ -3109,18 +2898,10 @@ fn unusable_dependency_values_anywhere_prevent_captured_absence(tc: hegel::TestC
 fn captured_absence_uses_the_final_repeated_assignment(tc: hegel::TestCase) {
     use hegel::generators as g;
     let linked = tc.draw(g::vecs(g::booleans()).min_size(1).max_size(7));
-    let matcher = compile_catalog(
-        PatternSource::named(
-            "generated-final-assignment.lx",
-            "pattern p := ^ (?<h> []) (?<d> [])+ $ where not $h -[obj]-> $d.",
-        ),
-        CompileLimits::default(),
-    )
-    .unwrap()
-    .matcher;
-    let bound = matcher
-        .bind(&lingrep_core::corpus::conllu::token_schema())
-        .unwrap();
+    let bound = bind_conllu(
+        "generated-final-assignment.lx",
+        "pattern p := ^ (?<h> []) (?<d> [])+ $ where not $h -[obj]-> $d.",
+    );
     let mut observations = vec![(Some("0".to_owned()), Some("root".to_owned()))];
     observations.extend(linked.iter().map(|linked| {
         (
@@ -3145,18 +2926,10 @@ fn captured_absence_uses_the_final_repeated_assignment(tc: hegel::TestCase) {
 fn captured_absence_retains_a_passing_assignment_at_the_same_span(tc: hegel::TestCase) {
     use hegel::generators as g;
     let linked = tc.draw(g::vecs(g::booleans()).min_size(1).max_size(7));
-    let matcher = compile_catalog(
-        PatternSource::named(
-            "generated-competing-assignments.lx",
-            "pattern p := ^ (?<h> []) ((?<d> []) | [])+ $ where not $h -[obj]-> $d.",
-        ),
-        CompileLimits::default(),
-    )
-    .unwrap()
-    .matcher;
-    let bound = matcher
-        .bind(&lingrep_core::corpus::conllu::token_schema())
-        .unwrap();
+    let bound = bind_conllu(
+        "generated-competing-assignments.lx",
+        "pattern p := ^ (?<h> []) ((?<d> []) | [])+ $ where not $h -[obj]-> $d.",
+    );
     let mut observations = vec![(Some("0".to_owned()), Some("root".to_owned()))];
     observations.extend(linked.iter().map(|linked| {
         (
@@ -3181,18 +2954,10 @@ fn captured_absence_retains_a_passing_assignment_at_the_same_span(tc: hegel::Tes
 fn captured_absence_requires_both_optional_operands_to_bind(tc: hegel::TestCase) {
     use hegel::generators as g;
     let linked = tc.draw(g::vecs(g::booleans()).max_size(5));
-    let matcher = compile_catalog(
-        PatternSource::named(
-            "generated-optional-operands.lx",
-            "pattern p := ^ (?<h> [])? (?<d> [])? [] $ where not $h -[obj]-> $d.",
-        ),
-        CompileLimits::default(),
-    )
-    .unwrap()
-    .matcher;
-    let bound = matcher
-        .bind(&lingrep_core::corpus::conllu::token_schema())
-        .unwrap();
+    let bound = bind_conllu(
+        "generated-optional-operands.lx",
+        "pattern p := ^ (?<h> [])? (?<d> [])? [] $ where not $h -[obj]-> $d.",
+    );
     let observations = linked
         .iter()
         .map(|linked| {
@@ -3219,18 +2984,10 @@ fn bound_sentence_batches_preserve_captured_absence_and_sentence_order(tc: hegel
     use hegel::generators as g;
     let linked = tc.draw(g::vecs(g::booleans()).max_size(16));
     let threads = tc.draw(g::integers::<usize>().min_value(1).max_value(4));
-    let matcher = compile_catalog(
-        PatternSource::named(
-            "negative-batch.lx",
-            "pattern p := ^ (?<h> []) (?<d> []) $ where not $h -[obj]-> $d.",
-        ),
-        CompileLimits::default(),
-    )
-    .unwrap()
-    .matcher;
-    let bound = matcher
-        .bind(&lingrep_core::corpus::conllu::token_schema())
-        .unwrap();
+    let bound = bind_conllu(
+        "negative-batch.lx",
+        "pattern p := ^ (?<h> []) (?<d> []) $ where not $h -[obj]-> $d.",
+    );
     let inputs = linked
         .iter()
         .map(|linked| {
@@ -3276,15 +3033,7 @@ fn bound_sentence_batches_preserve_captured_absence_and_sentence_order(tc: hegel
 fn captured_negative_labels_do_not_exclude_other_positive_dependents() {
     let pattern = "pattern p := ^ (?<h> []) (?<d> []) (?<other> []) $ where \
         $h -[obj]-> $d, not $h -[obl]-> $d, not $h -[obj]-> $other.";
-    let matcher = compile_catalog(
-        PatternSource::named("negative-pair-scope.lx", pattern),
-        CompileLimits::default(),
-    )
-    .unwrap()
-    .matcher;
-    let bound = matcher
-        .bind(&lingrep_core::corpus::conllu::token_schema())
-        .unwrap();
+    let bound = bind_conllu("negative-pair-scope.lx", pattern);
     let words = conllu_sentence(
         "1\th\th\tVERB\t_\t_\t0\troot\t_\t_\n\
         2\td\td\tNOUN\t_\t_\t1\tobj\t_\t_\n\
@@ -3347,14 +3096,10 @@ fn captured_absence_validation_scales_linearly_with_sentence_length() {
             self.words.value_key(token, key)
         }
     }
-    let matcher = compile_catalog(
-        PatternSource::named(
-            "negative-scale.lx",
-            "pattern p := (?<h> []) (?<d> []) where not $h -[*]-> $d.",
-        ),
-        CompileLimits::default(),
+    let matcher = compile_fixture(
+        "negative-scale.lx",
+        "pattern p := (?<h> []) (?<d> []) where not $h -[*]-> $d.",
     )
-    .unwrap()
     .matcher;
     let bound = matcher
         .bind(&lingrep_core::corpus::conllu::token_schema())
@@ -3419,23 +3164,15 @@ fn anonymous_dependent_predicates_classify_heads_without_assignments() {
                   3\tB\tB\tPROPN\t_\t_\t5\tobj:agent\t_\t_\n\
                   4\tunknown\tunknown\t_\t_\t_\t5\tobj\t_\t_\n\
                   5\tdoes\tdo\tVERB\t_\t_\t0\troot\t_\t_\n";
-    let compiled = compile_catalog(
-        PatternSource::named(
-            "anonymous-dependent-predicate.lx",
-            "set NOMINAL := {NOUN, PROPN}.\n\
+    let bound = bind_conllu(
+        "anonymous-dependent-predicate.lx",
+        "set NOMINAL := {NOUN, PROPN}.\n\
              test PRONOMINAL := upos=PRON.\n\
              pattern pronominal := (?<v> [lemma=do]) \
                where $v -[obj|obj:*]-> [@PRONOMINAL].\n\
              pattern nominal := (?<v> [lemma=do]) \
                where $v -[obj|obj:*]-> [upos in @NOMINAL].",
-        ),
-        CompileLimits::default(),
-    )
-    .expect("anonymous dependent predicates compile")
-    .matcher;
-    let bound = compiled
-        .bind(&lingrep_core::corpus::conllu::token_schema())
-        .expect("target predicate attributes join schema projection");
+    );
 
     assert_eq!(
         bound
@@ -3465,22 +3202,14 @@ fn negative_dependent_predicates_require_complete_compatible_observations() {
                   8\tsees\tsee\tVERB\t_\t_\t4\tconj\t_\t_\n\
                   9\tthis\t_\tDET\t_\t_\t10\tobj\t_\t_\n\
                   10\ttakes\ttake\tVERB\t_\t_\t4\tconj\t_\t_\n";
-    let compiled = compile_catalog(
-        PatternSource::named(
-            "negative-dependent-predicate.lx",
-            "test PRONOMINAL := upos=PRON | (upos=DET & lemma=this).\n\
+    let bound = bind_conllu(
+        "negative-dependent-predicate.lx",
+        "test PRONOMINAL := upos=PRON | (upos=DET & lemma=this).\n\
              pattern present := (?<v> [upos=VERB]) \
                where $v -[obj|obj:*]-> [@PRONOMINAL].\n\
              pattern absent := (?<v> [upos=VERB]) \
                where not $v -[obj|obj:*]-> [@PRONOMINAL].",
-        ),
-        CompileLimits::default(),
-    )
-    .expect("positive and negative dependent predicates compile")
-    .matcher;
-    let bound = compiled
-        .bind(&lingrep_core::corpus::conllu::token_schema())
-        .expect("target predicate attributes join schema projection");
+    );
 
     assert_eq!(
         bound
@@ -3495,19 +3224,11 @@ fn negative_dependent_predicates_require_complete_compatible_observations() {
 
 #[test]
 fn anonymous_dependency_absence_requires_a_usable_basic_tree() {
-    let compiled = compile_catalog(
-        PatternSource::named(
-            "anonymous-edge-admission.lx",
-            "pattern present := (?<v> [upos=VERB]) where $v -[obj]-> _.\n\
+    let bound = bind_conllu(
+        "anonymous-edge-admission.lx",
+        "pattern present := (?<v> [upos=VERB]) where $v -[obj]-> _.\n\
              pattern absent := (?<v> [upos=VERB]) where not $v -[obj]-> _.",
-        ),
-        CompileLimits::default(),
-    )
-    .expect("catalog compiles")
-    .matcher;
-    let bound = compiled
-        .bind(&lingrep_core::corpus::conllu::token_schema())
-        .expect("schema binds");
+    );
 
     let missing_relation =
         "1\tX\tX\tNOUN\t_\t_\t2\t_\t_\t_\n2\tdoes\tdo\tVERB\t_\t_\t0\troot\t_\t_\n";
@@ -3558,15 +3279,11 @@ fn anonymous_dependency_absence_requires_a_usable_basic_tree() {
 
 #[test]
 fn anonymous_edge_spelling_is_contextual() {
-    compile_catalog(
-        PatternSource::named(
-            "anonymous-edge-context.lx",
-            "not := [text=not].\n_ := [text=_].\n\
+    compile_fixture(
+        "anonymous-edge-context.lx",
+        "not := [text=not].\n_ := [text=_].\n\
              pattern p := @not | @_ | [text=not] | [text=_].",
-        ),
-        CompileLimits::default(),
-    )
-    .expect("not and underscore remain ordinary names outside an anonymous edge");
+    );
 }
 
 #[test]
@@ -3585,18 +3302,11 @@ fn where_clause_accepts_more_than_eight_assignments_per_sentence_token() {
         .unwrap();
     }
 
-    let bound = compile_catalog(
-        PatternSource::named(
-            "many-assignments.lx",
-            "pattern triples := (?<a> []) []* (?<b> []) []* (?<c> []) \
+    let bound = bind_conllu(
+        "many-assignments.lx",
+        "pattern triples := (?<a> []) []* (?<b> []) []* (?<c> []) \
              where $c -[dep]-> $a, $c -[dep]-> $b.",
-        ),
-        CompileLimits::default(),
-    )
-    .expect("the relation-bearing catalog compiles")
-    .matcher
-    .bind(&lingrep_core::corpus::conllu::token_schema())
-    .expect("the CoNLL-U schema carries dependency attributes");
+    );
 
     let matches = bound
         .find_matches(&conllu_sentence(&sentence, &bound))
@@ -3615,19 +3325,11 @@ fn where_clause_filters_before_longest_candidate_selection() {
                   2\t走る\t走る\tVERB\t_\t_\t0\troot\t_\t_\n\
                   3\tと\tと\tSCONJ\t_\t_\t2\tmark\t_\t_\n\
                   4\t鳴く\t鳴く\tVERB\t_\t_\t2\tconj\t_\t_\n";
-    let compiled = compile_catalog(
-        PatternSource::named(
-            "where-shadow.lx",
-            "pattern p := (?<s> [dep.rel=nsubj]) []* (?<v> [upos=VERB]) \
+    let bound = bind_conllu(
+        "where-shadow.lx",
+        "pattern p := (?<s> [dep.rel=nsubj]) []* (?<v> [upos=VERB]) \
              where $v -[nsubj]-> $s.",
-        ),
-        CompileLimits::default(),
-    )
-    .expect("catalog compiles")
-    .matcher;
-    let bound = compiled
-        .bind(&lingrep_core::corpus::conllu::token_schema())
-        .expect("schema binds");
+    );
     let matches = bound
         .find_matches(&conllu_sentence(source, &bound))
         .expect("schema matches");
@@ -3675,18 +3377,10 @@ fn double_wo_dep_candidate_matches_shared_heads_and_rejects_frames() {
         .into_iter()
         .find(|(name, _)| name == "patterns/argument-structure/double-wo-dependency.lx")
         .expect("the successor catalog is tracked");
-    let compiled = compile_catalog(
-        PatternSource::named(
-            "patterns/argument-structure/double-wo-dependency.lx",
-            &source,
-        ),
-        CompileLimits::default(),
-    )
-    .expect("the successor catalog compiles")
-    .matcher;
-    let bound = compiled
-        .bind(&lingrep_core::corpus::conllu::token_schema())
-        .expect("the CoNLL-U schema carries dep.head and dep.rel");
+    let bound = bind_conllu(
+        "patterns/argument-structure/double-wo-dependency.lx",
+        &source,
+    );
 
     let matches = bound
         .find_matches(&conllu_sentence(double_wo, &bound))
@@ -3754,14 +3448,7 @@ fn a_where_clause_reaches_a_satisfying_assignment_a_failing_one_shadowed() {
                     (?<v> [])\n\
                     where $n1 -[case]-> $w1, $n2 -[case]-> $w2,\n\
                           $v -[obj]-> $n1, $v -[obj]-> $n2.\n";
-    let bound = compile_catalog(
-        PatternSource::named("assignment.lx", source),
-        CompileLimits::default(),
-    )
-    .expect("the catalog compiles")
-    .matcher
-    .bind(&lingrep_core::corpus::conllu::token_schema())
-    .expect("the CoNLL-U schema carries dep.head and dep.rel");
+    let bound = bind_conllu("assignment.lx", source);
 
     let matches = bound
         .find_matches(&conllu_sentence(sentence, &bound))
@@ -3994,19 +3681,12 @@ fn branch_exclusivity_admits_every_shape_that_can_bind_both() {
 
 #[test]
 fn a_repetition_over_an_alternation_binds_both_branches_in_one_match() {
-    let bound = compile_catalog(
-        PatternSource::named(
-            "reentrant.lx",
-            "pattern repeated := \
+    let bound = bind_conllu(
+        "reentrant.lx",
+        "pattern repeated := \
              ((?<r1> [upos=NOUN]) | (?<r2> [upos=ADP]))+ (?<r3> [upos=VERB]) \
              where $r3 -[nsubj]-> $r1, $r1 -[case]-> $r2.",
-        ),
-        CompileLimits::default(),
-    )
-    .expect("the re-entrant catalog compiles")
-    .matcher
-    .bind(&lingrep_core::corpus::conllu::token_schema())
-    .expect("the CoNLL-U schema carries dep.head and dep.rel");
+    );
 
     // 魚(obj) を(case->魚) 猫(nsubj->食べる) が(case->猫) 食べる。 — the noun
     // branch binds 猫 and the adposition branch binds が, in two iterations of
@@ -4037,15 +3717,11 @@ fn a_repetition_over_an_alternation_binds_both_branches_in_one_match() {
 
 #[test]
 fn where_clause_requires_dependency_attributes_at_binding() {
-    let compiled = compile_catalog(
-        PatternSource::named(
-            "where-admission.lx",
-            "pattern p := (?<s> [text=猫]) (?<v> [text=走る]) \
+    let compiled = compile_fixture(
+        "where-admission.lx",
+        "pattern p := (?<s> [text=猫]) (?<v> [text=走る]) \
              where $v -[nsubj]-> $s.",
-        ),
-        CompileLimits::default(),
     )
-    .expect("catalog compiles")
     .matcher;
     let error = compiled
         .bind(&lingrep_core::token_match::TokenSchema::unidic_morphology())
@@ -4092,15 +3768,7 @@ const PLAIN_WITNESS: &str = "1\tthey\tthey\tPRON\t_\t_\t2\tnsubj\t_\t_\n\
 
 /// The witnesses one `where` catalog selects, by name.
 fn selected_witnesses(source: &str) -> Vec<&'static str> {
-    let compiled = compile_catalog(
-        PatternSource::named("label-set.lx", source),
-        CompileLimits::default(),
-    )
-    .expect("catalog compiles")
-    .matcher;
-    let bound = compiled
-        .bind(&lingrep_core::corpus::conllu::token_schema())
-        .expect("the CoNLL-U schema carries the edge attributes");
+    let bound = bind_conllu("label-set.lx", source);
     [("subtyped", SUBTYPED_WITNESS), ("plain", PLAIN_WITNESS)]
         .into_iter()
         .filter(|(_, text)| {
@@ -4146,19 +3814,11 @@ fn an_any_relation_constraint_selects_every_present_label() {
 
     let missing = "1\tthey\tthey\tPRON\t_\t_\t2\t_\t_\t_\n\
                    2\twalked\twalk\tVERB\t_\t_\t0\troot\t_\t_\n";
-    let compiled = compile_catalog(
-        PatternSource::named(
-            "any-relation.lx",
-            "pattern p := (?<d> [upos=PRON]) (?<h> [upos=VERB]) \
+    let bound = bind_conllu(
+        "any-relation.lx",
+        "pattern p := (?<d> [upos=PRON]) (?<h> [upos=VERB]) \
              where $h -[*]-> $d.",
-        ),
-        CompileLimits::default(),
-    )
-    .expect("the any-relation catalog compiles")
-    .matcher;
-    let bound = compiled
-        .bind(&lingrep_core::corpus::conllu::token_schema())
-        .expect("the CoNLL-U schema carries the edge attributes");
+    );
     assert!(
         bound
             .find_matches(&conllu_sentence(missing, &bound))
@@ -4170,15 +3830,11 @@ fn an_any_relation_constraint_selects_every_present_label() {
 
 #[test]
 fn any_relation_intersects_every_listed_relation_on_one_dependent() {
-    compile_catalog(
-        PatternSource::named(
-            "any-relation-intersection.lx",
-            "pattern p := (?<h> [upos=VERB]) (?<d> [upos=NOUN]) \
+    compile_fixture(
+        "any-relation-intersection.lx",
+        "pattern p := (?<h> [upos=VERB]) (?<d> [upos=NOUN]) \
              where $h -[*]-> $d, $h -[obj]-> $d.",
-        ),
-        CompileLimits::default(),
-    )
-    .expect("an any-relation constraint cannot contradict a listed label");
+    );
 }
 
 #[test]
@@ -4233,11 +3889,7 @@ fn a_subtype_wildcard_excludes_the_unsubtyped_label() {
 
 #[test]
 fn where_remains_a_legal_name_and_bracketed_value() {
-    compile_catalog(
-        PatternSource::named("where-name.lx", "where := [].\npattern p := [text=where]."),
-        CompileLimits::default(),
-    )
-    .expect("`where` remains a legal bare definition name and bracketed value");
+    compile_fixture("where-name.lx", "where := [].\npattern p := [text=where].");
 }
 
 #[test]
@@ -4272,14 +3924,10 @@ fn lookaround_bodies_reject_observable_capture_and_span_equality_state() {
 
 #[test]
 fn assertion_only_attributes_are_part_of_the_cache_projection_contract() {
-    let matcher = compile_catalog(
-        PatternSource::named(
-            "lookaround-attributes.lx",
-            "pattern p := followed_by([lemma=target]) [text=x].",
-        ),
-        CompileLimits::default(),
+    let matcher = compile_fixture(
+        "lookaround-attributes.lx",
+        "pattern p := followed_by([lemma=target]) [text=x].",
     )
-    .expect("lookaround attribute fixture must compile")
     .matcher;
     let required = matcher.required_attributes();
     assert!(required.contains(&TokenAttributeIndex::Orth.into()));
@@ -4295,11 +3943,7 @@ fn strict_lookaround_catalog_rejects_the_global_spawn_condition_cliff() {
             .join("\n")
     };
 
-    compile_catalog(
-        PatternSource::named("64-lookarounds.lx", &source(64)),
-        CompileLimits::default(),
-    )
-    .expect("64 spawn conditions are supported");
+    compile_fixture("64-lookarounds.lx", &source(64));
 
     let error = match compile_catalog(
         PatternSource::named("65-lookarounds.lx", &source(65)),
@@ -4316,12 +3960,7 @@ fn strict_lookaround_catalog_rejects_the_global_spawn_condition_cliff() {
 #[test]
 fn span_equality_is_compiled_by_its_dedicated_execution_plan() {
     let source = "pattern p := (?<unit> a) same_as($unit).";
-    let matcher = compile_catalog(
-        PatternSource::named("span-equality.lx", source),
-        CompileLimits::default(),
-    )
-    .expect("bounded span equality must compile")
-    .matcher;
+    let matcher = compile_fixture("span-equality.lx", source).matcher;
     assert_eq!(matcher.patterns().len(), 1);
 }
 
@@ -4370,14 +4009,10 @@ fn capture_binding_enforces_source_order_and_definite_assignment() {
         assert_eq!(error.diagnostics[0].code(), code, "source: {source}");
     }
 
-    compile_catalog(
-        PatternSource::named(
-            "capture-binding.lx",
-            "pattern p := ((?<x> a)){1,2} same_as($x).",
-        ),
-        CompileLimits::default(),
-    )
-    .expect("minimum-one repetition definitely assigns its capture");
+    compile_fixture(
+        "capture-binding.lx",
+        "pattern p := ((?<x> a)){1,2} same_as($x).",
+    );
 }
 
 #[test]
@@ -4424,19 +4059,15 @@ fn repository_catalogs_use_no_regex_operand_with_equals() {
 
 #[test]
 fn tilde_is_substring_search_and_not_tilde_is_its_complement() {
-    let matcher = compile_catalog(
-        PatternSource::named(
-            "match-mode.lx",
-            concat!(
-                "contains := [text ~ ない].\n",
-                "not_contains := [text !~ ない].\n",
-                "search := [text ~ /ない$/].\n",
-                "not_search := [text !~ /ない$/].\n",
-            ),
+    let matcher = compile_fixture(
+        "match-mode.lx",
+        concat!(
+            "contains := [text ~ ない].\n",
+            "not_contains := [text !~ ない].\n",
+            "search := [text ~ /ない$/].\n",
+            "not_search := [text !~ /ない$/].\n",
         ),
-        CompileLimits::default(),
     )
-    .expect("match-mode catalog compiles")
     .matcher;
 
     let values = &["じゃない", "ないよ", "ます"];
@@ -4450,18 +4081,14 @@ fn tilde_is_substring_search_and_not_tilde_is_its_complement() {
 
 #[test]
 fn match_mode_operators_leave_a_missing_attribute_unsatisfied_in_both_polarities() {
-    let matcher = compile_catalog(
-        PatternSource::named(
-            "missing-attribute.lx",
-            concat!(
-                "contains := [unidic.cform ~ 終止形].\n",
-                "not_contains := [unidic.cform !~ 終止形].\n",
-                "not_search := [unidic.cform !~ /終止形/].\n",
-            ),
+    let matcher = compile_fixture(
+        "missing-attribute.lx",
+        concat!(
+            "contains := [unidic.cform ~ 終止形].\n",
+            "not_contains := [unidic.cform !~ 終止形].\n",
+            "not_search := [unidic.cform !~ /終止形/].\n",
         ),
-        CompileLimits::default(),
     )
-    .expect("match-mode catalog compiles")
     .matcher;
 
     // A token lacking the attribute satisfies NEITHER polarity. `!~` must not
@@ -4479,16 +4106,8 @@ fn negated_regex_search_is_charged_the_same_regex_bytes_as_the_positive_form() {
     // Guards the regex-byte accounting sites. They are `if let` matches, so
     // omitting the negated variant is a silent under-count rather than a
     // compile error, and a deterministic compile limit stops being truthful.
-    let positive = compile_catalog(
-        PatternSource::named("positive.lx", "p := [unidic.cform ~ /終止形/]."),
-        CompileLimits::default(),
-    )
-    .expect("positive search compiles");
-    let negative = compile_catalog(
-        PatternSource::named("negative.lx", "p := [unidic.cform !~ /終止形/]."),
-        CompileLimits::default(),
-    )
-    .expect("negated search compiles");
+    let positive = compile_fixture("positive.lx", "p := [unidic.cform ~ /終止形/].");
+    let negative = compile_fixture("negative.lx", "p := [unidic.cform !~ /終止形/].");
 
     assert!(
         positive.stats.regex_bytes() > 0,
@@ -4503,15 +4122,7 @@ fn negated_regex_search_is_charged_the_same_regex_bytes_as_the_positive_form() {
 
 #[test]
 fn regexes_in_measure_and_dependent_tests_are_charged_regex_bytes() {
-    let bytes = |source: &str| {
-        compile_catalog(
-            PatternSource::named("regex.lx", source),
-            CompileLimits::default(),
-        )
-        .expect("the catalog compiles")
-        .stats
-        .regex_bytes()
-    };
+    let bytes = |source: &str| compile_fixture("regex.lx", source).stats.regex_bytes();
     let body = bytes("p := [lemma ~ /終止形/].");
     assert!(body > 0);
     for source in [
@@ -4580,12 +4191,7 @@ fn positive_membership_regex_rejection_points_at_the_positive_operator() {
 
 #[test]
 fn equals_still_accepts_a_literal_and_stays_exact() {
-    let matcher = compile_catalog(
-        PatternSource::named("exact.lx", "p := [text = ない]."),
-        CompileLimits::default(),
-    )
-    .expect("a literal operand still compiles")
-    .matcher;
+    let matcher = compile_fixture("exact.lx", "p := [text = ない].").matcher;
     assert_pattern_spans(&matcher, "p", &["ない", "じゃない"], &[(0, 1)]);
 }
 
@@ -4801,20 +4407,16 @@ fn assert_pattern_spans(
 
 #[test]
 fn normalized_grammar_preserves_precedence_and_complete_matches() {
-    let matcher = compile_catalog(
-        PatternSource::named(
-            "precedence.lx",
-            concat!(
-                "left := a b | c.\n",
-                "right := a | b c.\n",
-                "grouped := (a | b) c.\n",
-                "repeated := (a b)+.\n",
-                "mixed := a? b+ | c{2,4}.\n",
-            ),
+    let matcher = compile_fixture(
+        "precedence.lx",
+        concat!(
+            "left := a b | c.\n",
+            "right := a | b c.\n",
+            "grouped := (a | b) c.\n",
+            "repeated := (a b)+.\n",
+            "mixed := a? b+ | c{2,4}.\n",
         ),
-        CompileLimits::default(),
     )
-    .expect("precedence fixture must compile")
     .matcher;
 
     assert_pattern_spans(&matcher, "left", &["a", "b"], &[(0, 2)]);
@@ -4828,18 +4430,14 @@ fn normalized_grammar_preserves_precedence_and_complete_matches() {
         &[(0, 4), (2, 4)],
     );
 
-    let contextual = compile_catalog(
-        PatternSource::named("context.lx", "p := a b."),
-        CompileLimits::default(),
-    )
-    .expect("context fixture must compile")
-    .matcher
-    .find_matches(&[
-        token("x", "X"),
-        token("a", "X"),
-        token("b", "X"),
-        token("y", "X"),
-    ]);
+    let contextual = compile_fixture("context.lx", "p := a b.")
+        .matcher
+        .find_matches(&[
+            token("x", "X"),
+            token("a", "X"),
+            token("b", "X"),
+            token("y", "X"),
+        ]);
     assert_eq!(
         contextual,
         [Match {
@@ -4861,11 +4459,7 @@ fn document_compilation_never_drops_definitions_or_metadata() {
 p := [text=a].
 q := @p [text=b]."#;
 
-    let output = compile_catalog(
-        PatternSource::named("fixture.lx", source),
-        CompileLimits::default(),
-    )
-    .unwrap();
+    let output = compile_fixture("fixture.lx", source);
 
     assert_eq!(
         output
@@ -4881,28 +4475,20 @@ q := @p [text=b]."#;
 
 #[test]
 fn definition_source_cannot_compile_to_zero_patterns() {
-    let output = compile_catalog(
-        PatternSource::named("one.lx", "p := [text=a]."),
-        CompileLimits::default(),
-    )
-    .unwrap();
+    let output = compile_fixture("one.lx", "p := [text=a].");
 
     assert_eq!(output.matcher.patterns().len(), 1);
 }
 
 #[test]
 fn new_list_nai_matches_exact_zu_but_not_words_containing_zu() {
-    let matcher = compile_catalog(
-        PatternSource::named(
-            "nai.lx",
-            concat!(
-                "fragment NAI := [text in {ない, 無い, ず, ぬ, なかっ, 無かっ, ねえ}].\n",
-                "pattern probe := @NAI."
-            ),
+    let matcher = compile_fixture(
+        "nai.lx",
+        concat!(
+            "fragment NAI := [text in {ない, 無い, ず, ぬ, なかっ, 無かっ, ねえ}].\n",
+            "pattern probe := @NAI."
         ),
-        CompileLimits::default(),
     )
-    .expect("NAI fragment must compile")
     .matcher;
     let tokens = [token("必ず", "X"), token("ず", "X"), token("まず", "X")];
     let nai_spans = matcher
@@ -4917,14 +4503,10 @@ fn new_list_nai_matches_exact_zu_but_not_words_containing_zu() {
 
 #[test]
 fn sfe_exposes_the_retained_pattern_probes() {
-    let matcher = compile_catalog(
-        PatternSource::named(
-            "patterns/discourse/sentence-final-expressions.lx",
-            include_str!("../../../patterns/discourse/sentence-final-expressions.lx"),
-        ),
-        CompileLimits::default(),
+    let matcher = compile_fixture(
+        "patterns/discourse/sentence-final-expressions.lx",
+        include_str!("../../../patterns/discourse/sentence-final-expressions.lx"),
     )
-    .expect("patterns/discourse/sentence-final-expressions.lx must compile")
     .matcher;
 
     assert_eq!(matcher.patterns().len(), 27);
@@ -4946,18 +4528,14 @@ fn sfe_exposes_the_retained_pattern_probes() {
 
 #[test]
 fn finite_predicates_are_typed_and_missing_attributes_do_not_satisfy_negation() {
-    let matcher = compile_catalog(
-        PatternSource::named(
-            "finite.lx",
-            concat!(
-                "allowed := [text in {ある, 有る}].\n",
-                "not_kanarazu := [text != 必ず].\n",
-                "not_blocked := [text not in {必ず, 決して}].",
-            ),
+    let matcher = compile_fixture(
+        "finite.lx",
+        concat!(
+            "allowed := [text in {ある, 有る}].\n",
+            "not_kanarazu := [text != 必ず].\n",
+            "not_blocked := [text not in {必ず, 決して}].",
         ),
-        CompileLimits::default(),
     )
-    .expect("finite literal predicates must compile")
     .matcher;
     let tokens = [
         token("ある", "X"),
@@ -5036,14 +4614,10 @@ fn finite_predicate_shape_and_regex_errors_are_rejected() {
 
 #[test]
 fn fragments_are_referenceable_but_never_emit_or_enter_the_runtime_catalog() {
-    let matcher = compile_catalog(
-        PatternSource::named(
-            "fragment.lx",
-            "fragment HELPER := [text=a].\npattern RESULT := @HELPER [text=b].",
-        ),
-        CompileLimits::default(),
+    let matcher = compile_fixture(
+        "fragment.lx",
+        "fragment HELPER := [text=a].\npattern RESULT := @HELPER [text=b].",
     )
-    .expect("a pattern may reference a fragment")
     .matcher;
 
     assert_eq!(
@@ -5066,14 +4640,10 @@ fn fragments_are_referenceable_but_never_emit_or_enter_the_runtime_catalog() {
 
 #[test]
 fn nullable_fragments_are_usable_but_nullable_patterns_and_repeats_are_rejected() {
-    let matcher = compile_catalog(
-        PatternSource::named(
-            "nullable-fragment.lx",
-            "fragment MAYBE := [text=a]?.\npattern P := @MAYBE [text=b].",
-        ),
-        CompileLimits::default(),
+    let matcher = compile_fixture(
+        "nullable-fragment.lx",
+        "fragment MAYBE := [text=a]?.\npattern P := @MAYBE [text=b].",
     )
-    .expect("a nullable fragment is valid when its use still consumes")
     .matcher;
     assert_eq!(matcher.patterns().len(), 1);
 
@@ -5103,17 +4673,13 @@ fn nullable_fragments_are_usable_but_nullable_patterns_and_repeats_are_rejected(
 
 #[test]
 fn anchors_and_previous_token_assertions_are_zero_width() {
-    let matcher = compile_catalog(
-        PatternSource::named(
-            "assertions.lx",
-            concat!(
-                "pattern WHOLE := ^ [text=a] [text=b] $.\n",
-                "pattern HEARSAY := preceded_by([unidic.cform != 連用形-一般]) [text=そう].",
-            ),
+    let matcher = compile_fixture(
+        "assertions.lx",
+        concat!(
+            "pattern WHOLE := ^ [text=a] [text=b] $.\n",
+            "pattern HEARSAY := preceded_by([unidic.cform != 連用形-一般]) [text=そう].",
         ),
-        CompileLimits::default(),
     )
-    .expect("regular position assertions must compile")
     .matcher;
 
     let whole = [token("a", "X"), token("b", "X")];
@@ -5161,11 +4727,7 @@ fn metadata_values_containing_begin_are_not_truncated() {
     let source = r#"category: "beginning"
 p := [text=a]."#;
 
-    let output = compile_catalog(
-        PatternSource::named("metadata-value.lx", source),
-        CompileLimits::default(),
-    )
-    .unwrap();
+    let output = compile_fixture("metadata-value.lx", source);
 
     assert_eq!(
         output.matcher.patterns()["p"].metadata["category"],
@@ -5207,12 +4769,7 @@ fn whole_document_and_multi_call_builder_are_equivalent() {
     let document = r#"category: "shared"
 p := [text=a].
 q := @p [text=b]."#;
-    let whole = compile_catalog(
-        PatternSource::named("whole.lx", document),
-        CompileLimits::default(),
-    )
-    .unwrap()
-    .matcher;
+    let whole = compile_fixture("whole.lx", document).matcher;
 
     let mut builder = FsmBuilder::new();
     builder
@@ -5272,11 +4829,7 @@ status: "checked"
 q := [text=b].
 r := [text=c]."#;
 
-    let output = compile_catalog(
-        PatternSource::named("catalog.lx", source),
-        CompileLimits::default(),
-    )
-    .unwrap();
+    let output = compile_fixture("catalog.lx", source);
     let catalog = output.matcher.patterns();
 
     assert_eq!(
@@ -5572,11 +5125,7 @@ fn many_definitions_charge_one_shared_source_label() {
         writeln!(source, "p{index} := [text=a].").unwrap();
     }
 
-    let output = compile_catalog(
-        PatternSource::named(source_name, &source),
-        CompileLimits::default(),
-    )
-    .unwrap();
+    let output = compile_fixture(source_name, &source);
 
     assert_eq!(output.stats.definitions(), 128);
     assert_eq!(
@@ -5613,11 +5162,7 @@ fn duplicate_diagnostics_share_one_source_label_allocation() {
 #[test]
 fn compile_output_reports_phase_and_nfa_measurements() {
     let source = "atom := [text=a].\npair := @atom [unidic.pos1=X].";
-    let output = compile_catalog(
-        PatternSource::named("stats.lx", source),
-        CompileLimits::default(),
-    )
-    .unwrap();
+    let output = compile_fixture("stats.lx", source);
 
     assert_eq!(output.stats.source_bytes(), source.len() + "stats.lx".len());
     assert_eq!(output.stats.definitions(), 2);
@@ -5642,12 +5187,7 @@ fn generated_owned_byte_limit_is_tightening_only() {
 fn large_literal_quantifier_exhausts_generated_owned_bytes_atomically() {
     let literal = "x".repeat(8_192);
     let source = format!("expanded := [text={literal}]{{64}}.");
-    let measured = compile_catalog(
-        PatternSource::named("large-literal-quantifier.lx", &source),
-        CompileLimits::default(),
-    )
-    .expect("the generated-payload probe must fit supported defaults")
-    .stats;
+    let measured = compile_fixture("large-literal-quantifier.lx", &source).stats;
 
     assert!(
         measured.generated_owned_bytes() >= literal.len() * 64,
@@ -5717,12 +5257,7 @@ fn shared_metadata_fan_out_exhausts_generated_owned_bytes_atomically() {
         writeln!(source, "p{index} := [text=x].").unwrap();
     }
 
-    let measured = compile_catalog(
-        PatternSource::named("shared-metadata-fan-out.lx", &source),
-        CompileLimits::default(),
-    )
-    .expect("the shared-metadata probe must fit supported defaults")
-    .stats;
+    let measured = compile_fixture("shared-metadata-fan-out.lx", &source).stats;
 
     assert!(
         measured.generated_owned_bytes() >= metadata_value.len() * DEFINITIONS,
@@ -5761,12 +5296,7 @@ fn every_compile_budget_rejects_one_below_atomically_without_panicking() {
 atom := [text~/a+/].
 category: "measured"
 pair := ((@atom [unidic.pos1=X]) | [text=b])."#;
-    let measured = compile_catalog(
-        PatternSource::named(source_name, source),
-        CompileLimits::default(),
-    )
-    .expect("the adversarial fixture must compile under supported defaults")
-    .stats;
+    let measured = compile_fixture(source_name, source).stats;
 
     let cases = [
         (
@@ -5876,11 +5406,7 @@ pair := ((@atom [unidic.pos1=X]) | [text=b])."#;
 fn compiler_stats_report_metadata_source_bytes() {
     let metadata_line = "  category: \"shared\"";
     let source = format!("{metadata_line}\np := [text=a].");
-    let output = compile_catalog(
-        PatternSource::named("metadata-stats.lx", &source),
-        CompileLimits::default(),
-    )
-    .unwrap();
+    let output = compile_fixture("metadata-stats.lx", &source);
 
     // Leading indentation is `extras`, outside the `metadata_entry` node, so
     // it is not charged.
@@ -5995,12 +5521,7 @@ fn nfa_state_and_transition_limits_reject_compilation_atomically() {
 #[test]
 fn nfa_limits_reject_exactly_one_below_generated_totals() {
     let source = "p := [text=a] | [text=b].";
-    let measured = compile_catalog(
-        PatternSource::named("one-below.lx", source),
-        CompileLimits::default(),
-    )
-    .unwrap()
-    .stats;
+    let measured = compile_fixture("one-below.lx", source).stats;
 
     let exact_limits = CompileLimits::default()
         .tightened(|limits| {
@@ -6036,18 +5557,8 @@ fn nfa_limits_reject_exactly_one_below_generated_totals() {
 #[test]
 fn lookaround_automata_are_charged_to_existing_compile_limits() {
     let source = "p := preceded_by(([text=a] | [text=b])) [text=c].";
-    let outer_only = compile_catalog(
-        PatternSource::named("outer-only.lx", "p := ^ [text=c]."),
-        CompileLimits::default(),
-    )
-    .unwrap()
-    .stats;
-    let measured = compile_catalog(
-        PatternSource::named("lookaround-limits.lx", source),
-        CompileLimits::default(),
-    )
-    .unwrap()
-    .stats;
+    let outer_only = compile_fixture("outer-only.lx", "p := ^ [text=c].").stats;
+    let measured = compile_fixture("lookaround-limits.lx", source).stats;
 
     // Six states: two per branch atom, and two for the union that reads them.
     // A top-level alternation is interned as one program per branch plus a
@@ -6117,14 +5628,10 @@ fn lookaround_automata_are_charged_to_existing_compile_limits() {
 
 #[test]
 fn typed_compilation_preserves_required_attributes() {
-    let output = compile_catalog(
-        PatternSource::named(
-            "attrs.lx",
-            "p := [text=a & unidic.pos1=X] followed_by([unidic.cform=終止形-一般]).",
-        ),
-        CompileLimits::default(),
-    )
-    .unwrap();
+    let output = compile_fixture(
+        "attrs.lx",
+        "p := [text=a & unidic.pos1=X] followed_by([unidic.cform=終止形-一般]).",
+    );
 
     assert_eq!(
         output.matcher.required_attributes(),
@@ -6139,12 +5646,7 @@ fn typed_compilation_preserves_required_attributes() {
 #[test]
 fn typed_compilation_keeps_full_match_output_and_canonical_order() {
     let source = "b := [text=a].\na := [text=a].\npair := [text=a] [unidic.pos1=X].";
-    let typed = compile_catalog(
-        PatternSource::named("parity.lx", source),
-        CompileLimits::default(),
-    )
-    .unwrap()
-    .matcher;
+    let typed = compile_fixture("parity.lx", source).matcher;
 
     let tokens = [token("a", "X"), token("z", "Y")];
 
@@ -6265,18 +5767,14 @@ fn pinned_grammar_parses_the_any_token_predicate() {
 
 #[test]
 fn any_token_predicate_matches_every_token_including_attribute_less_ones() {
-    let matcher = compile_catalog(
-        PatternSource::named(
-            "any-token.lx",
-            concat!(
-                "any := [].\n",
-                "noun_then_any := [upos=NOUN] [].\n",
-                "any_pair := []{2}.\n",
-            ),
+    let matcher = compile_fixture(
+        "any-token.lx",
+        concat!(
+            "any := [].\n",
+            "noun_then_any := [upos=NOUN] [].\n",
+            "any_pair := []{2}.\n",
         ),
-        CompileLimits::default(),
     )
-    .expect("any-token catalog compiles")
     .matcher;
 
     // `[]` constrains nothing, so every one-token window matches.
@@ -6372,20 +5870,12 @@ fn the_other_nested_lookaround_forms_still_compile() {
 /// an automaton and its owned bytes to every such pattern.
 #[test]
 fn a_top_level_preceded_by_is_still_specialized_and_builds_no_automaton() {
-    let specialized = compile_catalog(
-        PatternSource::named("specialized.lx", "p := preceded_by([text=a]) [text=c]."),
-        CompileLimits::default(),
+    let specialized =
+        compile_fixture("specialized.lx", "p := preceded_by([text=a]) [text=c].").stats;
+    let general = compile_fixture(
+        "general.lx",
+        "p := preceded_by([text=a] [text=b]) [text=c].",
     )
-    .expect("a top-level single-token preceded_by compiles")
-    .stats;
-    let general = compile_catalog(
-        PatternSource::named(
-            "general.lx",
-            "p := preceded_by([text=a] [text=b]) [text=c].",
-        ),
-        CompileLimits::default(),
-    )
-    .expect("a multi-token preceded_by compiles")
     .stats;
 
     assert!(
@@ -6402,14 +5892,10 @@ fn a_top_level_preceded_by_is_still_specialized_and_builds_no_automaton() {
 /// could ever observe a warning and `Diagnostic::warning` had zero callers.
 #[test]
 fn an_unreferenced_fragment_warns_without_failing_the_compile() {
-    let output = compile_catalog(
-        PatternSource::named(
-            "frag.lx",
-            "fragment unused := [upos=NOUN].\nfragment used := [upos=VERB].\np := @used.\n",
-        ),
-        CompileLimits::default(),
-    )
-    .expect("an unreferenced fragment is not a compile error");
+    let output = compile_fixture(
+        "frag.lx",
+        "fragment unused := [upos=NOUN].\nfragment used := [upos=VERB].\np := @used.\n",
+    );
 
     let codes: Vec<_> = output
         .diagnostics
@@ -6431,11 +5917,7 @@ fn an_unreferenced_fragment_warns_without_failing_the_compile() {
 /// emitting declarations, so nothing referencing them is the normal case.
 #[test]
 fn an_unreferenced_pattern_is_not_a_warning() {
-    let output = compile_catalog(
-        PatternSource::named("pat.lx", "a := [upos=NOUN].\nb := [upos=VERB].\n"),
-        CompileLimits::default(),
-    )
-    .expect("compiles");
+    let output = compile_fixture("pat.lx", "a := [upos=NOUN].\nb := [upos=VERB].\n");
     assert!(
         output.diagnostics.is_empty(),
         "{:?}",
@@ -6452,11 +5934,7 @@ fn an_unreferenced_pattern_is_not_a_warning() {
 #[test]
 fn an_unused_fragment_warning_renders_as_a_warning() {
     let source = "fragment unused := [upos=NOUN].\np := [upos=VERB].\n";
-    let output = compile_catalog(
-        PatternSource::named("frag.lx", source),
-        CompileLimits::default(),
-    )
-    .expect("compiles");
+    let output = compile_fixture("frag.lx", source);
 
     let rendered = lingrep_core::fsm::render_diagnostics(Some(source), &output.diagnostics);
     assert!(
@@ -6807,11 +6285,7 @@ fn implicit_fragment_capture_references_report_migration_locations() {
 #[test]
 fn named_fragment_same_as_preserves_the_complete_match_and_capture_path() {
     let source = "fragment F := (?<v> [text=a]).\np := @F::left same_as($left::v).";
-    let catalog = compile_catalog(
-        PatternSource::named("alias.lx", source),
-        CompileLimits::default(),
-    )
-    .expect("named inclusion resolves");
+    let catalog = compile_fixture("alias.lx", source);
     let tokens = [
         TokenInfo::default().with_orth("a"),
         TokenInfo::default().with_orth("a"),
@@ -6865,14 +6339,7 @@ fn named_fragment_capture_anchors_basic_and_enhanced_graph_matches() {
             "fragment F := (?<v> [upos=VERB]).\n             interpret $head::v as verb {{role: \"head\"}}\n             p := @F::head (?<n> [upos=NOUN]) where $head::v -[{predicate}]-> $n."
         );
         let run = |source| {
-            let bound = compile_catalog(
-                PatternSource::named("scoped-graph.lx", source),
-                CompileLimits::default(),
-            )
-            .unwrap()
-            .matcher
-            .bind(&lingrep_core::corpus::conllu::token_schema())
-            .unwrap();
+            let bound = bind_conllu("scoped-graph.lx", source);
             let input = BoundSentenceInput::new(
                 sentence.project(bound.projection()).unwrap(),
                 EnhancedGraphInput::Observation(sentence.enhanced_graph().clone()),
@@ -6941,14 +6408,7 @@ fn lexical_capture_scope_rejects_implicit_and_unassigned_instance_references() {
 fn repeated_capture_reads_the_same_span_in_same_as_and_where() {
     let source =
         "p := ^ (?<a> [upos=NOUN]){2} (?<d> same_as($a, by=lemma)) $ where $a -[obj]-> $d.";
-    let bound = compile_catalog(
-        PatternSource::named("repeated-capture.lx", source),
-        CompileLimits::default(),
-    )
-    .unwrap()
-    .matcher
-    .bind(&lingrep_core::corpus::conllu::token_schema())
-    .unwrap();
+    let bound = bind_conllu("repeated-capture.lx", source);
     let sentence = "1\tone\tfirst\tNOUN\t_\t_\t2\tdep\t_\t_\n2\ttwo\tsecond\tNOUN\t_\t_\t0\troot\t_\t_\n3\techo\tsecond\tVERB\t_\t_\t2\tobj\t_\t_\n";
     let run = |input: &str| bound.find_matches(&conllu_sentence(input, &bound)).unwrap();
     assert_eq!(
@@ -7003,11 +6463,7 @@ fn attribute_kind_diagnostics_identify_the_required_operand() {
     );
 
     let source = "p := (?<a> []) (?<b> []) where $a.conllu.feats = $b.lemma.";
-    let output = compile_catalog(
-        PatternSource::named("kinds.lx", source),
-        CompileLimits::default(),
-    )
-    .unwrap();
+    let output = compile_fixture("kinds.lx", source);
     let error = output
         .matcher
         .bind(&lingrep_core::corpus::conllu::token_schema())
@@ -7034,12 +6490,7 @@ fn attribute_kind_diagnostics_identify_the_required_operand() {
 #[test]
 fn span_equality_inside_an_alternative_uses_that_alternatives_capture_width() {
     let source = "p := ^ ((?<x> a) same_as($x, by=text) | (?<x> b{9})) $.";
-    let matcher = compile_catalog(
-        PatternSource::named("choice.lx", source),
-        CompileLimits::default(),
-    )
-    .unwrap()
-    .matcher;
+    let matcher = compile_fixture("choice.lx", source).matcher;
     let tokens = ["a", "a"].map(|text| token_with_attrs(&[(TokenAttributeIndex::Orth, text)]));
     assert_eq!(
         matcher.find_matches(&tokens),
@@ -7073,14 +6524,7 @@ fn alternation_branches_share_one_capture_path_and_value() {
             "p/F#1/x",
         ),
     ] {
-        let bound = compile_catalog(
-            PatternSource::named("choice.lx", source),
-            CompileLimits::default(),
-        )
-        .unwrap()
-        .matcher
-        .bind(&lingrep_core::corpus::conllu::token_schema())
-        .unwrap();
+        let bound = bind_conllu("choice.lx", source);
         for (sentence, capture_start, value) in [
             (
                 "1\tone\tfirst\tNOUN\t_\t_\t0\troot\t_\t_\n2\ta\ta\tADP\t_\t_\t1\tdep\t_\t_\n3\techo\tfirst\tNOUN\t_\t_\t1\tobj\t_\t_\n",
@@ -7181,12 +6625,7 @@ fn literal_parameters_preserve_matches_and_capture_paths() {
         token_with_attrs(&[(TokenAttributeIndex::Lemma, "置く")]),
     ];
     let result = |source| {
-        let matcher = compile_catalog(
-            PatternSource::named("bindings.lx", source),
-            CompileLimits::default(),
-        )
-        .unwrap()
-        .matcher;
+        let matcher = compile_fixture("bindings.lx", source).matcher;
         let matches = matcher.try_find_matches(&tokens[..]).unwrap();
         let key =
             lingrep_core::fsm::project_key(matcher.catalog_policy(), &matches[0], &tokens[..])
@@ -7207,12 +6646,7 @@ fn parameter_instances_keep_lookarounds_and_normalization_distinct() {
         q := @before(=乙).
         r := [@width(=Ａ)].
     ";
-    let matcher = compile_catalog(
-        PatternSource::named("parameters.lx", source),
-        CompileLimits::default(),
-    )
-    .unwrap()
-    .matcher;
+    let matcher = compile_fixture("parameters.lx", source).matcher;
     let tokens = [
         token_with_attrs(&[(TokenAttributeIndex::Orth, "A")]),
         token_with_attrs(&[(TokenAttributeIndex::Lemma, "甲")]),
@@ -7264,11 +6698,7 @@ fn literal_parameters_reject_wrong_scope_and_arity() {
 #[test]
 fn parameter_instances_report_one_authored_attribute_site() {
     let source = r"fragment f(x) := [unidic.pos1 != ${x}]. p := @f(=甲) | @f(=乙).";
-    let catalog = compile_catalog(
-        PatternSource::named("instances.lx", source),
-        CompileLimits::default(),
-    )
-    .unwrap();
+    let catalog = compile_fixture("instances.lx", source);
     let key = AttributeKey::new("unidic.pos1").unwrap();
     let references = catalog.analysis.references_to(&key).collect::<Vec<_>>();
     assert_eq!(references.len(), 1);
@@ -7284,14 +6714,10 @@ fn scalar_variables_keep_candidate_paths_independent() {
     let tokens = ["違う", "同じ", "同じ", "同じ"]
         .map(|lemma| token_with_attrs(&[(TokenAttributeIndex::Lemma, lemma)]));
     let matches = |source| {
-        compile_catalog(
-            PatternSource::named("bindings.lx", source),
-            CompileLimits::default(),
-        )
-        .unwrap()
-        .matcher
-        .try_find_matches(&tokens)
-        .unwrap()
+        compile_fixture("bindings.lx", source)
+            .matcher
+            .try_find_matches(&tokens)
+            .unwrap()
     };
     let baseline = matches("p := (?<v> []) same_as($v, by=lemma){2}.");
     assert_eq!(baseline.len(), 1);
@@ -7313,14 +6739,10 @@ fn scalar_variables_agree_with_where_equality() {
     let tokens = ["同じ", "同じ", "違う", "違う"]
         .map(|lemma| token_with_attrs(&[(TokenAttributeIndex::Lemma, lemma)]));
     let matches = |source| {
-        compile_catalog(
-            PatternSource::named("agreement.lx", source),
-            CompileLimits::default(),
-        )
-        .unwrap()
-        .matcher
-        .try_find_matches(&tokens)
-        .unwrap()
+        compile_fixture("agreement.lx", source)
+            .matcher
+            .try_find_matches(&tokens)
+            .unwrap()
     };
     let baseline = matches("p := (?<a> []) (?<b> []) where $a.lemma = $b.lemma.");
     assert_eq!(baseline.len(), 2);
@@ -7373,14 +6795,10 @@ fn literal_parameter_syntax_preserves_adjacent_groups_and_question_mark_literals
     let tokens = ["猫", "犬", "犬", "?kana", "X?kanaY"]
         .map(|text| token_with_attrs(&[(TokenAttributeIndex::Orth, text)]));
     let evaluate = |source| {
-        compile_catalog(
-            PatternSource::named("legacy.lx", source),
-            CompileLimits::default(),
-        )
-        .unwrap()
-        .matcher
-        .try_find_matches(&tokens)
-        .unwrap()
+        compile_fixture("legacy.lx", source)
+            .matcher
+            .try_find_matches(&tokens)
+            .unwrap()
     };
     let expanded = evaluate(r"p := 猫 犬+ [text=\u003fkana] [text~\u003fkana].");
     assert_eq!(expanded.len(), 1);
@@ -7398,11 +6816,7 @@ fn reachable_parameter_instances_keep_the_authored_declarations_live() {
         fragment dead := [@t(=猫)] @f(=猫).
         p := [@t(=犬)] @f(=犬).
     ";
-    let catalog = compile_catalog(
-        PatternSource::named("reachable.lx", source),
-        CompileLimits::default(),
-    )
-    .unwrap();
+    let catalog = compile_fixture("reachable.lx", source);
     let unused: Vec<_> = catalog
         .diagnostics
         .iter()
@@ -7425,11 +6839,7 @@ fn reachable_parameter_instances_keep_the_authored_declarations_live() {
 fn composed_bundles_preserve_captures_and_apply_to_one_definition() {
     let run = |prefix: &str| {
         let source = format!("{prefix}p := (?<animal> 猫).\nq := 猫.");
-        let output = compile_catalog(
-            PatternSource::named("test.lx", &source),
-            CompileLimits::default(),
-        )
-        .unwrap();
+        let output = compile_fixture("test.lx", &source);
         assert!(output.matcher.patterns()["q"].metadata.is_empty());
         output
             .matcher
@@ -7449,14 +6859,10 @@ fn independent_scalar_bindings_compare_their_own_values() {
     let tokens = ["A", "B", "A", "B", "B", "A"]
         .map(|lemma| token_with_attrs(&[(TokenAttributeIndex::Lemma, lemma)]));
     let find = |source| {
-        compile_catalog(
-            PatternSource::named("pairs.lx", source),
-            CompileLimits::default(),
-        )
-        .unwrap()
-        .matcher
-        .try_find_matches(&tokens)
-        .unwrap()
+        compile_fixture("pairs.lx", source)
+            .matcher
+            .try_find_matches(&tokens)
+            .unwrap()
     };
     let expected = find("p := [lemma=A] [lemma=B] [lemma=A] [lemma=B].");
     assert_eq!(expected.len(), 1);
@@ -7474,15 +6880,7 @@ fn focused_dependency_and_count_queries_preserve_complete_matches() {
                     4\twaits\twait\tVERB\t_\t_\t3\tconj\t_\t_\n";
     let run = |body: &str| {
         let source = format!("p := {body}.");
-        let compiled = compile_catalog(
-            PatternSource::named("focus.lx", &source),
-            CompileLimits::default(),
-        )
-        .expect("valid dependency query")
-        .matcher;
-        let bound = compiled
-            .bind(&lingrep_core::corpus::conllu::token_schema())
-            .unwrap();
+        let bound = bind_conllu("focus.lx", &source);
         bound
             .find_matches(&conllu_sentence(sentence, &bound))
             .unwrap()
@@ -7603,11 +7001,7 @@ fn dependency_endpoint_repairs_distinguish_binding_from_existence() {
     }
     for endpoint in ["o:[]", "_"] {
         let query = format!("p := (?<v> []) where $v -[obj]-> {endpoint}.");
-        compile_catalog(
-            PatternSource::named("repair.lx", &query),
-            CompileLimits::default(),
-        )
-        .unwrap();
+        compile_fixture("repair.lx", &query);
     }
 }
 
@@ -7643,11 +7037,7 @@ fn compact_word_bindings_and_adjacency_filter_complete_assignments() {
                     3\t,\t,\tPUNCT\t_\t_\t1\tpunct\t1:punct\t_\n\
                     4\tB\tb\tNOUN\t_\t_\t1\tobj\t1:obj\t_\n";
     let run = |source: &str| {
-        let compiled = compile_catalog(
-            PatternSource::named("next.lx", source),
-            CompileLimits::default(),
-        )
-        .unwrap();
+        let compiled = compile_fixture("next.lx", source);
         let bound = compiled
             .matcher
             .bind(&lingrep_core::corpus::conllu::token_schema())

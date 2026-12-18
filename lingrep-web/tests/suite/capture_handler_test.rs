@@ -1,15 +1,4 @@
-// Exempt test/bench/example code from the workspace panic deny-floor (see docs/lint-policy.md).
-#![allow(
-    clippy::string_slice,
-    clippy::panic,
-    clippy::panic_in_result_fn,
-    clippy::todo,
-    clippy::unimplemented,
-    clippy::unreachable,
-    clippy::exit,
-    clippy::unchecked_time_subtraction,
-    clippy::unwrap_used
-)]
+#![allow(clippy::unwrap_used)]
 use crate::v6_support::RevisionTestExt;
 use askama::Template;
 use axum::{Router, body::Body, http::Request};
@@ -20,7 +9,7 @@ use lingrep_core::token_match::{AttributeKey, TokenInfo};
 use lingrep_web::graph_binding_view::GraphBindingView;
 use lingrep_web::inspection::{CaptureInspection, CaptureOrdinal};
 use lingrep_web::revision::WorkbenchId;
-use lingrep_web::state::{Config, DetailLimits, RequestStore};
+use lingrep_web::state::RequestStore;
 use lingrep_web::templates::HitDetailFragment;
 use proptest::prelude::*;
 use tower::ServiceExt;
@@ -57,19 +46,7 @@ async fn detail_html_in(
     source: &str,
     path: &str,
 ) -> String {
-    let store = RequestStore::with_runtime(
-        Config {
-            dict_path: None,
-            corpora: Vec::new(),
-            input_format: None,
-            markdown: lingrep_core::corpus::MarkdownReaderConfig::new(
-                lingrep_core::corpus::SectionPolicy::default(),
-            ),
-            max_record_bytes: lingrep_core::execution::DEFAULT_MAX_INPUT_RECORD_BYTES,
-            detail_limits: DetailLimits { max_kwic: 10 },
-        },
-        runtime,
-    );
+    let store = RequestStore::with_runtime(crate::v6_support::runtime_config(10), runtime);
     let workbench = WorkbenchId::new("capture-handler");
     let slot = store
         .corpora

@@ -237,311 +237,211 @@ static SCHEMA_EXAMPLES: &[CommandExample] = &[CommandExample {
     placeholders: &[],
 }];
 
+const fn with_examples(
+    command: &'static str,
+    input_modes: &'static [&'static str],
+    examples: &'static [CommandExample],
+) -> CommandSemantics {
+    CommandSemantics {
+        command,
+        input_modes,
+        examples: ExamplePublication::Published(examples),
+    }
+}
+
+const fn without_examples(
+    command: &'static str,
+    input_modes: &'static [&'static str],
+    reason: &'static str,
+) -> CommandSemantics {
+    CommandSemantics {
+        command,
+        input_modes,
+        examples: ExamplePublication::Omitted { reason },
+    }
+}
+
 static SEMANTICS: &[CommandSemantics] = &[
-    CommandSemantics {
-        command: "ling",
-        input_modes: &[],
-        examples: ExamplePublication::Published(ROOT_EXAMPLES),
-    },
-    CommandSemantics {
-        command: "doctor",
-        input_modes: &[],
-        examples: ExamplePublication::Published(DOCTOR_EXAMPLES),
-    },
-    CommandSemantics {
-        command: "check",
-        input_modes: &[],
-        examples: ExamplePublication::Published(CHECK_EXAMPLES),
-    },
-    CommandSemantics {
-        command: "fmt",
-        input_modes: &["file", "stdin"],
-        examples: ExamplePublication::Published(FMT_EXAMPLES),
-    },
-    CommandSemantics {
-        command: "matches",
-        input_modes: &["direct", "stdin", "prepared"],
-        examples: ExamplePublication::Published(MATCHES_EXAMPLES),
-    },
-    CommandSemantics {
-        command: "summarize",
-        input_modes: &["direct", "stdin", "prepared"],
-        examples: ExamplePublication::Published(SUMMARIZE_EXAMPLES),
-    },
-    CommandSemantics {
-        command: "corpus",
-        input_modes: &[],
-        examples: ExamplePublication::Omitted {
-            reason: "examples belong to the corpus leaf commands",
-        },
-    },
-    CommandSemantics {
-        command: "corpus list",
-        input_modes: &[],
-        examples: ExamplePublication::Published(&[CommandExample {
+    with_examples("ling", &[], ROOT_EXAMPLES),
+    with_examples("doctor", &[], DOCTOR_EXAMPLES),
+    with_examples("check", &[], CHECK_EXAMPLES),
+    with_examples("fmt", &["file", "stdin"], FMT_EXAMPLES),
+    with_examples(
+        "matches",
+        &["direct", "stdin", "prepared"],
+        MATCHES_EXAMPLES,
+    ),
+    with_examples(
+        "summarize",
+        &["direct", "stdin", "prepared"],
+        SUMMARIZE_EXAMPLES,
+    ),
+    without_examples("corpus", &[], "examples belong to the corpus leaf commands"),
+    with_examples(
+        "corpus list",
+        &[],
+        &[CommandExample {
             id: "corpus/list",
             purpose: "See saved corpus names and their last recorded artifacts.",
             argv: &["corpus", "list"],
             placeholders: &[],
-        }]),
-    },
-    CommandSemantics {
-        command: "corpus history",
-        input_modes: &["prepared"],
-        examples: ExamplePublication::Omitted {
-            reason: "requires a registered corpus name",
-        },
-    },
-    CommandSemantics {
-        command: "corpus build",
-        input_modes: &["direct"],
-        examples: ExamplePublication::Published(CORPUS_BUILD_EXAMPLES),
-    },
-    CommandSemantics {
-        command: "corpus inspect",
-        input_modes: &["prepared"],
-        examples: ExamplePublication::Published(CORPUS_INSPECT_EXAMPLES),
-    },
-    CommandSemantics {
-        command: "corpus inventory",
-        input_modes: &["direct"],
-        examples: ExamplePublication::Published(CORPUS_SOURCES_EXAMPLES),
-    },
-    CommandSemantics {
-        command: "corpus variants",
-        input_modes: &["prepared"],
-        examples: ExamplePublication::Published(CORPUS_VARIANTS_EXAMPLES),
-    },
-    CommandSemantics {
-        command: "corpus disk",
-        input_modes: &["prepared"],
-        examples: ExamplePublication::Published(CORPUS_DISK_EXAMPLES),
-    },
-    CommandSemantics {
-        command: "corpus prune",
-        input_modes: &["prepared"],
-        examples: ExamplePublication::Published(CORPUS_PRUNE_EXAMPLES),
-    },
-    CommandSemantics {
-        command: "corpus name",
-        input_modes: &["prepared"],
-        examples: ExamplePublication::Omitted {
-            reason: "names an artifact that `corpus build` writes first",
-        },
-    },
-    CommandSemantics {
-        command: "corpus render",
-        input_modes: &["prepared"],
-        examples: ExamplePublication::Omitted {
-            reason: "renders an artifact together with the Markdown tree it was built from",
-        },
-    },
-    CommandSemantics {
-        command: "table",
-        input_modes: &["prepared"],
-        examples: ExamplePublication::Omitted {
-            reason: "reads a count table that `summarize --write-table` writes first",
-        },
-    },
-    CommandSemantics {
-        command: "contrast",
-        input_modes: &["prepared"],
-        examples: ExamplePublication::Omitted {
-            reason: "reads a count table that `summarize --write-table` writes first",
-        },
-    },
-    CommandSemantics {
-        command: "mine",
-        input_modes: &["prepared"],
-        examples: ExamplePublication::Omitted {
-            reason: "reads a prepared corpus and writes a mining bundle",
-        },
-    },
-    CommandSemantics {
-        command: "mine-significance",
-        input_modes: &["mining_bundle"],
-        examples: ExamplePublication::Omitted {
-            reason: "requires a mining bundle with support bitmaps and labels for its units",
-        },
-    },
-    CommandSemantics {
-        command: "question",
-        input_modes: &[],
-        examples: ExamplePublication::Omitted {
-            reason: "examples belong to the question leaf commands",
-        },
-    },
-    CommandSemantics {
-        command: "question init",
-        input_modes: &[],
-        examples: ExamplePublication::Published(&[CommandExample {
+        }],
+    ),
+    without_examples(
+        "corpus history",
+        &["prepared"],
+        "requires a registered corpus name",
+    ),
+    with_examples("corpus build", &["direct"], CORPUS_BUILD_EXAMPLES),
+    with_examples("corpus inspect", &["prepared"], CORPUS_INSPECT_EXAMPLES),
+    with_examples("corpus inventory", &["direct"], CORPUS_SOURCES_EXAMPLES),
+    with_examples("corpus variants", &["prepared"], CORPUS_VARIANTS_EXAMPLES),
+    with_examples("corpus disk", &["prepared"], CORPUS_DISK_EXAMPLES),
+    with_examples("corpus prune", &["prepared"], CORPUS_PRUNE_EXAMPLES),
+    without_examples(
+        "corpus name",
+        &["prepared"],
+        "names an artifact that `corpus build` writes first",
+    ),
+    without_examples(
+        "corpus render",
+        &["prepared"],
+        "renders an artifact together with the Markdown tree it was built from",
+    ),
+    without_examples(
+        "table",
+        &["prepared"],
+        "reads a count table that `summarize --write-table` writes first",
+    ),
+    without_examples(
+        "contrast",
+        &["prepared"],
+        "reads a count table that `summarize --write-table` writes first",
+    ),
+    without_examples(
+        "mine",
+        &["prepared"],
+        "reads a prepared corpus and writes a mining bundle",
+    ),
+    without_examples(
+        "mine-significance",
+        &["mining_bundle"],
+        "requires a mining bundle with support bitmaps and labels for its units",
+    ),
+    without_examples(
+        "question",
+        &[],
+        "examples belong to the question leaf commands",
+    ),
+    with_examples(
+        "question init",
+        &[],
+        &[CommandExample {
             id: "question/init",
             purpose: "Write a starter saved question.",
             argv: &["question", "init"],
             placeholders: &[],
-        }]),
-    },
-    CommandSemantics {
-        command: "question run",
-        input_modes: &["prepared"],
-        examples: ExamplePublication::Omitted {
-            reason: "reads a saved question whose corpus `corpus build --name` names first",
-        },
-    },
-    CommandSemantics {
-        command: "report",
-        input_modes: &[],
-        examples: ExamplePublication::Omitted {
-            reason: "choose whether to build a report from a question or render saved results",
-        },
-    },
-    CommandSemantics {
-        command: "report build",
-        input_modes: &["prepared"],
-        examples: ExamplePublication::Omitted {
-            reason: "reads a question that pins a named corpus analysis",
-        },
-    },
-    CommandSemantics {
-        command: "report render",
-        input_modes: &[],
-        examples: ExamplePublication::Omitted {
-            reason: "reads a summary stream the user produces",
-        },
-    },
-    CommandSemantics {
-        command: "tokenize",
-        input_modes: &["direct", "stdin", "prepared"],
-        examples: ExamplePublication::Published(TOKENIZE_EXAMPLES),
-    },
-    CommandSemantics {
-        command: "coverage",
-        input_modes: &["direct", "stdin", "prepared"],
-        examples: ExamplePublication::Published(ATTRIBUTES_EXAMPLES),
-    },
+        }],
+    ),
+    without_examples(
+        "question run",
+        &["prepared"],
+        "reads a saved question whose corpus `corpus build --name` names first",
+    ),
+    without_examples(
+        "report",
+        &[],
+        "choose whether to build a report from a question or render saved results",
+    ),
+    without_examples(
+        "report build",
+        &["prepared"],
+        "reads a question that pins a named corpus analysis",
+    ),
+    without_examples(
+        "report render",
+        &[],
+        "reads a summary stream the user produces",
+    ),
+    with_examples(
+        "tokenize",
+        &["direct", "stdin", "prepared"],
+        TOKENIZE_EXAMPLES,
+    ),
+    with_examples(
+        "coverage",
+        &["direct", "stdin", "prepared"],
+        ATTRIBUTES_EXAMPLES,
+    ),
     #[cfg(feature = "web")]
-    CommandSemantics {
-        command: "serve",
-        input_modes: &["direct", "prepared"],
-        examples: ExamplePublication::Omitted {
-            reason: "serve runs a long-lived HTTP server, not a deterministic executable example",
-        },
-    },
-    CommandSemantics {
-        command: "explore",
-        input_modes: &["direct", "prepared"],
-        examples: ExamplePublication::Omitted {
-            reason: "interactive TUI startup is not a deterministic executable example",
-        },
-    },
-    CommandSemantics {
-        command: "analyzer",
-        input_modes: &[],
-        examples: ExamplePublication::Omitted {
-            reason: "examples belong to the analyzer leaf commands",
-        },
-    },
-    CommandSemantics {
-        command: "analyzer packages",
-        input_modes: &[],
-        examples: ExamplePublication::Published(&[CommandExample {
+    without_examples(
+        "serve",
+        &["direct", "prepared"],
+        "serve runs a long-lived HTTP server, not a deterministic executable example",
+    ),
+    without_examples(
+        "explore",
+        &["direct", "prepared"],
+        "interactive TUI startup is not a deterministic executable example",
+    ),
+    without_examples(
+        "analyzer",
+        &[],
+        "examples belong to the analyzer leaf commands",
+    ),
+    with_examples(
+        "analyzer packages",
+        &[],
+        &[CommandExample {
             id: "analyzer/packages",
             purpose: "Show the packaged GiNZA model.",
             argv: &["analyzer", "packages", "ginza"],
             placeholders: &[],
-        }]),
-    },
-    CommandSemantics {
-        command: "analyzer prepare",
-        input_modes: &[],
-        examples: ExamplePublication::Omitted {
-            reason: "preparation downloads Python, dependencies and models",
-        },
-    },
-    CommandSemantics {
-        command: "diff",
-        input_modes: &[],
-        examples: ExamplePublication::Omitted {
-            reason: "reads two match streams the user produces",
-        },
-    },
-    CommandSemantics {
-        command: "neighbors",
-        input_modes: &[],
-        examples: ExamplePublication::Omitted {
-            reason: "reads a word-vector file the user supplies",
-        },
-    },
-    CommandSemantics {
-        command: "self",
-        input_modes: &[],
-        examples: ExamplePublication::Omitted {
-            reason: "installation management commands require a release source",
-        },
-    },
-    CommandSemantics {
-        command: "self upgrade",
-        input_modes: &[],
-        examples: ExamplePublication::Omitted {
-            reason: "requires a release source and can replace the installed executable",
-        },
-    },
-    CommandSemantics {
-        command: "dictionary",
-        input_modes: &[],
-        examples: ExamplePublication::Omitted {
-            reason: "examples belong to the dictionary leaf commands",
-        },
-    },
-    CommandSemantics {
-        command: "dictionary list",
-        input_modes: &[],
-        examples: ExamplePublication::Published(DICTIONARY_LIST_EXAMPLES),
-    },
-    CommandSemantics {
-        command: "dictionary inspect",
-        input_modes: &[],
-        examples: ExamplePublication::Published(DICTIONARY_INSPECT_EXAMPLES),
-    },
-    CommandSemantics {
-        command: "dictionary search",
-        input_modes: &[],
-        examples: ExamplePublication::Published(DICTIONARY_SEARCH_EXAMPLES),
-    },
-    CommandSemantics {
-        command: "dictionary candidates",
-        input_modes: &["prepared"],
-        examples: ExamplePublication::Omitted {
-            reason: "requires a match's corpus coordinates and dictionary",
-        },
-    },
-    CommandSemantics {
-        command: "dictionary install",
-        input_modes: &[],
-        examples: ExamplePublication::Omitted {
-            reason: "installing downloads a dictionary of 400 MB or more",
-        },
-    },
-    CommandSemantics {
-        command: "describe",
-        input_modes: &[],
-        examples: ExamplePublication::Published(DESCRIBE_EXAMPLES),
-    },
-    CommandSemantics {
-        command: "completions",
-        input_modes: &[],
-        examples: ExamplePublication::Published(COMPLETION_EXAMPLES),
-    },
-    CommandSemantics {
-        command: "manpages",
-        input_modes: &[],
-        examples: ExamplePublication::Published(MANPAGE_EXAMPLES),
-    },
-    CommandSemantics {
-        command: "contracts",
-        input_modes: &[],
-        examples: ExamplePublication::Published(SCHEMA_EXAMPLES),
-    },
+        }],
+    ),
+    without_examples(
+        "analyzer prepare",
+        &[],
+        "preparation downloads Python, dependencies and models",
+    ),
+    without_examples("diff", &[], "reads two match streams the user produces"),
+    without_examples(
+        "neighbors",
+        &[],
+        "reads a word-vector file the user supplies",
+    ),
+    without_examples(
+        "self",
+        &[],
+        "installation management commands require a release source",
+    ),
+    without_examples(
+        "self upgrade",
+        &[],
+        "requires a release source and can replace the installed executable",
+    ),
+    without_examples(
+        "dictionary",
+        &[],
+        "examples belong to the dictionary leaf commands",
+    ),
+    with_examples("dictionary list", &[], DICTIONARY_LIST_EXAMPLES),
+    with_examples("dictionary inspect", &[], DICTIONARY_INSPECT_EXAMPLES),
+    with_examples("dictionary search", &[], DICTIONARY_SEARCH_EXAMPLES),
+    without_examples(
+        "dictionary candidates",
+        &["prepared"],
+        "requires a match's corpus coordinates and dictionary",
+    ),
+    without_examples(
+        "dictionary install",
+        &[],
+        "installing downloads a dictionary of 400 MB or more",
+    ),
+    with_examples("describe", &[], DESCRIBE_EXAMPLES),
+    with_examples("completions", &[], COMPLETION_EXAMPLES),
+    with_examples("manpages", &[], MANPAGE_EXAMPLES),
+    with_examples("contracts", &[], SCHEMA_EXAMPLES),
 ];
 
 #[must_use]

@@ -27,27 +27,17 @@ pub struct MetadataProjection {
     pub omitted: usize,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum PatternMetadataError {
+    #[error(
+        "No published pattern has string metadata {0:?}. Choose a string metadata key from this catalog."
+    )]
     UnknownStringKey(String),
+    #[error(
+        "Metadata {key:?} differs between definitions published as {name:?}. Give those definitions consistent annotations or distinct output names."
+    )]
     ConflictingAlias { key: String, name: String },
 }
-
-impl std::fmt::Display for PatternMetadataError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::UnknownStringKey(key) => write!(
-                formatter,
-                "No published pattern has string metadata {key:?}. Choose a string metadata key from this catalog."
-            ),
-            Self::ConflictingAlias { key, name } => write!(
-                formatter,
-                "Metadata {key:?} differs between definitions published as {name:?}. Give those definitions consistent annotations or distinct output names."
-            ),
-        }
-    }
-}
-impl std::error::Error for PatternMetadataError {}
 
 /// Retains the first ordinal per published name and records string-metadata disagreements.
 pub fn coalesce_metadata(

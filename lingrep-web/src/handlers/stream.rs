@@ -252,7 +252,7 @@ mod tests {
     #[test]
     fn completed_results_state_how_many_scanned_sentences_carry_a_match() {
         use crate::corpus_runtime::CorpusIdentity;
-        use crate::snapshot::{CompletedSnapshot, PatternDescriptor, PatternKey, PatternOrigin};
+        use crate::snapshot::{CompletedSnapshot, authored};
         let snapshot = CompletedSnapshot {
             policy_drops: None,
             definition_coverage: None,
@@ -271,15 +271,7 @@ mod tests {
             corpus_identity: CorpusIdentity::new("fixture"),
             source: std::sync::Arc::from(""),
             run_options: Default::default(),
-            patterns: vec![PatternDescriptor {
-                key: PatternKey::new(0).unwrap(),
-                name: "p".into(),
-                exact_total: 4_689,
-                metadata_conflicts: Box::default(),
-                metadata: Box::default(),
-                origin: PatternOrigin::Authored { chained_total: 0 },
-            }]
-            .into_boxed_slice(),
+            patterns: vec![authored(0, "p", 4_689)].into_boxed_slice(),
             match_refs: Box::default(),
             result_index: None,
             capture_catalog: Box::default(),
@@ -533,7 +525,7 @@ mod tests {
     #[test]
     fn completed_phase_renders_a_result_event_with_the_oob_wrapper() {
         use crate::corpus_runtime::CorpusIdentity;
-        use crate::snapshot::{CompletedSnapshot, PatternDescriptor, PatternKey, PatternOrigin};
+        use crate::snapshot::{CompletedSnapshot, authored};
         let mut state = RevisionCoordinatorState::default();
         assert!(state.accept(
             RevisionId(1),
@@ -559,15 +551,7 @@ mod tests {
             corpus_identity: CorpusIdentity::new("fixture"),
             source: std::sync::Arc::from(""),
             run_options: Default::default(),
-            patterns: vec![PatternDescriptor {
-                key: PatternKey::new(0).unwrap(),
-                name: "p".into(),
-                exact_total: 0,
-                metadata_conflicts: Box::default(),
-                metadata: Box::default(),
-                origin: PatternOrigin::Authored { chained_total: 0 },
-            }]
-            .into_boxed_slice(),
+            patterns: vec![authored(0, "p", 0)].into_boxed_slice(),
             match_refs: Box::default(),
             result_index: None,
             capture_catalog: Box::default(),

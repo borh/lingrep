@@ -192,23 +192,12 @@ pub enum GraphBinding {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("enhanced graph has {actual_words} words, but the token sequence has {expected_words}")]
 pub struct EnhancedGraphExecutionError {
     pub expected_words: usize,
     pub actual_words: usize,
 }
-
-impl fmt::Display for EnhancedGraphExecutionError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            formatter,
-            "enhanced graph has {} words, but the token sequence has {}",
-            self.actual_words, self.expected_words
-        )
-    }
-}
-
-impl std::error::Error for EnhancedGraphExecutionError {}
 
 pub(crate) fn is_relation_feature_name(name: &str) -> bool {
     let mut chars = name.bytes();

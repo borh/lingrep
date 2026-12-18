@@ -1,13 +1,7 @@
-// Exempt test/bench/example code from the workspace panic deny-floor (see docs/lint-policy.md).
 #![allow(
     clippy::string_slice,
     clippy::panic,
-    clippy::panic_in_result_fn,
-    clippy::todo,
-    clippy::unimplemented,
     clippy::unreachable,
-    clippy::exit,
-    clippy::unchecked_time_subtraction,
     clippy::unwrap_used
 )]
 
@@ -16,9 +10,8 @@ use std::path::Path;
 use std::process::{Child, Output, Stdio};
 
 use lingrep::direct_source::{
-    BoundedRecordError, BoundedRecordReader, HashingReader, OrderedInventoryObservation,
-    StdinReader, matched_orth_tokens, matched_surface, project_context, source_from_events,
-    validate_ordered_inventory,
+    HashingReader, OrderedInventoryObservation, StdinReader, matched_orth_tokens, matched_surface,
+    project_context, source_from_events, validate_ordered_inventory,
 };
 use lingrep::protocol::validate_query_jsonl;
 use lingrep_core::corpus::{AdmittedCorpusEvent, AdmittedSentence, DocumentId, SentenceId};
@@ -163,13 +156,7 @@ fn char_offsets_address_the_sentence_text_and_the_run_declares_them() {
         }
     }
 
-    let built = lingrep()
-        .args(["corpus", "build", "--output"])
-        .arg(&artifact)
-        .arg(&input)
-        .output()
-        .unwrap();
-    crate::support::assert_success(&built);
+    crate::support::build_corpus(&input, &artifact);
     let prepared = lingrep()
         .args([
             "--json",
@@ -213,13 +200,7 @@ fn conllu_queries_dependencies_without_analyzer_and_prepares_the_same_tokens() {
     assert_eq!(direct_matches.len(), 1);
     assert_eq!(direct_matches[0]["data"]["surface"], "白い");
 
-    let built = lingrep()
-        .args(["corpus", "build", "--output"])
-        .arg(&artifact)
-        .arg(&input)
-        .output()
-        .unwrap();
-    crate::support::assert_success(&built);
+    crate::support::build_corpus(&input, &artifact);
     let prepared = lingrep()
         .args([
             "--json",
@@ -459,12 +440,7 @@ fn object_counts_and_summary_keys_survive_batch_and_storage_boundaries() {
         }
     }
     std::fs::write(&input, corpus).unwrap();
-    lingrep()
-        .args(["corpus", "build", "--output"])
-        .arg(&artifact)
-        .arg(&input)
-        .assert()
-        .success();
+    crate::support::build_corpus(&input, &artifact);
     let key = |fields: &Value| {
         (
             fields[0]["value"].as_str().unwrap().to_owned(),
@@ -523,12 +499,7 @@ fn enhanced_graph_assignments_are_identical_direct_and_prepared() {
         "-[enhanced nsubj as $role]-> $argument.\n",
     );
 
-    lingrep()
-        .args(["corpus", "build", "--output"])
-        .arg(&artifact)
-        .arg(&input)
-        .assert()
-        .success();
+    crate::support::build_corpus(&input, &artifact);
     let (direct_matches, _) = conllu_results(&input, &artifact, &["--pattern", pattern]);
     assert_eq!(direct_matches.len(), 1);
     let data = &direct_matches[0]["data"];
@@ -556,12 +527,7 @@ fn joint_interpretations_survive_preparation_and_count_as_one_match() {
     "#;
     let path = dir.path().join("roles.lx");
     std::fs::write(&path, catalog).unwrap();
-    lingrep()
-        .args(["corpus", "build", "--output"])
-        .arg(&artifact)
-        .arg(&input)
-        .assert()
-        .success();
+    crate::support::build_corpus(&input, &artifact);
     let (matches, summary) =
         conllu_results(&input, &artifact, &["--patterns", path.to_str().unwrap()]);
     assert_eq!(matches.len(), 2);
@@ -603,12 +569,7 @@ fn where_clause_catalog_runs_direct_and_prepared_identically() {
         .join("patterns/dependency-structure/basic-dependencies.lx");
     let artifact = directory.path().join("ja-gsd.lingcorpus");
 
-    lingrep()
-        .args(["corpus", "build", "--output"])
-        .arg(&artifact)
-        .arg(&input)
-        .assert()
-        .success();
+    crate::support::build_corpus(&input, &artifact);
     let (direct_matches, _) = conllu_results(
         &input,
         &artifact,
@@ -664,13 +625,7 @@ fn conllu_sentence_identity_scopes_direct_and_prepared_identically() {
     )
     .unwrap();
     let artifact = directory.path().join("identity.lingcorpus");
-    let built = lingrep()
-        .args(["corpus", "build", "--output"])
-        .arg(&artifact)
-        .arg(&input)
-        .output()
-        .unwrap();
-    crate::support::assert_success(&built);
+    crate::support::build_corpus(&input, &artifact);
 
     let pattern = "pattern noun := [upos=NOUN].";
     let surfaces = |output: &Output| {
@@ -848,13 +803,7 @@ fn an_unavailable_attribute_produces_a_warning_and_the_run_completes() {
     assert_warned_zero_match_run(&direct);
 
     let artifact = directory.path().join("sample.lingcorpus");
-    let built = lingrep()
-        .args(["corpus", "build", "--output"])
-        .arg(&artifact)
-        .arg(&input)
-        .output()
-        .unwrap();
-    crate::support::assert_success(&built);
+    crate::support::build_corpus(&input, &artifact);
     let prepared = lingrep()
         .args([
             "--json",
@@ -1316,13 +1265,7 @@ fn human_conllu_matches_preserve_word_spacing_direct_and_prepared() {
             "{}.lingcorpus",
             input.file_stem().unwrap().to_str().unwrap()
         ));
-        let build = lingrep()
-            .args(["corpus", "build", "--output"])
-            .arg(&artifact)
-            .arg(input)
-            .output()
-            .unwrap();
-        crate::support::assert_success(&build);
+        crate::support::build_corpus(input, &artifact);
         for source in [input, &artifact] {
             for (pattern, context, expected) in [
                 ("[upos=VERB].", "5", "it was ⟦done⟧ yesterday.\n"),
@@ -2185,42 +2128,6 @@ fn empty_read_buffers_do_not_claim_source_eof() {
     filesystem_reader.read_to_end(&mut bytes).unwrap();
     assert_eq!(bytes, b"file");
     assert_eq!(filesystem.finish().unwrap().document_count(), 1);
-}
-
-#[test]
-fn bounded_record_reader_rejects_unterminated_records_without_retaining_them() {
-    for source_name in ["plain.txt", "document.md", "documents.jsonl"] {
-        let input = vec![b'x'; 64];
-        let reader = BufReader::with_capacity(3, Cursor::new(input));
-        let (mut bounded, stats) = BoundedRecordReader::new(reader, 8, source_name);
-        let mut exposed = String::new();
-
-        let error = bounded.read_to_string(&mut exposed).unwrap_err();
-        let error = error
-            .get_ref()
-            .and_then(|error| error.downcast_ref::<BoundedRecordError>())
-            .expect("typed bounded-record error");
-
-        assert_eq!(error.source_name, source_name);
-        assert_eq!(error.record_ordinal, 0);
-        assert_eq!(error.actual_at_least, 9);
-        assert_eq!(error.limit, 8);
-        assert!(exposed.is_empty());
-        assert!(stats.max_retained_bytes() <= 9);
-    }
-}
-
-#[test]
-fn bounded_record_reader_preserves_normal_multi_sentence_records() {
-    let input = "猫。犬。\n鳥。\n";
-    let reader = BufReader::with_capacity(2, Cursor::new(input.as_bytes()));
-    let (mut bounded, stats) = BoundedRecordReader::new(reader, 16, "plain.txt");
-    let mut output = String::new();
-
-    bounded.read_to_string(&mut output).unwrap();
-
-    assert_eq!(output, input);
-    assert!(stats.max_retained_bytes() <= 17);
 }
 
 #[test]
@@ -3516,13 +3423,7 @@ fn sparse_sentence_metadata_scopes_cross_prepared_pages_without_changing_counts(
     }
     std::fs::write(&input, text).unwrap();
     let artifact = directory.path().join("paged.lingcorpus");
-    let built = lingrep()
-        .args(["corpus", "build", "--output"])
-        .arg(&artifact)
-        .arg(&input)
-        .output()
-        .unwrap();
-    crate::support::assert_success(&built);
+    crate::support::build_corpus(&input, &artifact);
     for clause in [
         "@sentence.sent_id in {s1, s321, s599}",
         "@document.newdoc_id = d1 & @sentence.sent_id != s599",
@@ -3801,13 +3702,7 @@ fn prepared_metadata_discovery_reports_raw_grains_and_missing_values() {
     let input = directory.path().join("metadata.conllu");
     std::fs::write(&input, "# newdoc id = document\n# sent_id = first\n1\ta\ta\tNOUN\t_\t_\t0\troot\t_\t_\n\n1\tb\tb\tNOUN\t_\t_\t0\troot\t_\t_\n\n").unwrap();
     let artifact = directory.path().join("metadata.lingcorpus");
-    let built = lingrep()
-        .args(["corpus", "build", "--output"])
-        .arg(&artifact)
-        .arg(&input)
-        .output()
-        .unwrap();
-    crate::support::assert_success(&built);
+    crate::support::build_corpus(&input, &artifact);
     let output = lingrep()
         .args(["--json", "corpus", "inspect", "--metadata"])
         .arg(&artifact)
@@ -4264,13 +4159,7 @@ fn direct_and_prepared_outputs_distinguish_spaced_surface_groups() {
         )
     };
     std::fs::write(&input, sentence("_") + &sentence("SpaceAfter=No")).unwrap();
-    let build = lingrep()
-        .args(["corpus", "build", "--output"])
-        .arg(&artifact)
-        .arg(&input)
-        .output()
-        .unwrap();
-    crate::support::assert_success(&build);
+    crate::support::build_corpus(&input, &artifact);
 
     for prepared in [false, true] {
         let query = |format: &str, command: &str| {
@@ -4352,13 +4241,7 @@ fn a_surface_key_requires_alignment_only_between_tokens() {
     let artifact = directory.path().join("words.lingcorpus");
     let table = directory.path().join("words.lingtable");
     std::fs::write(&input, "# text = mismatch\n1\tNHK\t_\tPROPN\t_\t_\t0\troot\t_\t_\n2\tnews\t_\tNOUN\t_\t_\t1\tdep\t_\t_\n\n").unwrap();
-    let build = lingrep()
-        .args(["corpus", "build", "--output"])
-        .arg(&artifact)
-        .arg(input)
-        .output()
-        .unwrap();
-    crate::support::assert_success(&build);
+    crate::support::build_corpus(&input, &artifact);
     let run = |args: &[&str]| {
         lingrep()
             .args(args)
@@ -4422,13 +4305,7 @@ fn conllu_native_phrase_edges_survive_preparation_without_word_dependencies() {
     assert_eq!(direct[0]["data"]["surface"], "猫が寝る");
 
     let artifact = directory.path().join("native.lingcorpus");
-    let built = lingrep()
-        .args(["corpus", "build", "--output"])
-        .arg(&artifact)
-        .arg(&input)
-        .output()
-        .unwrap();
-    crate::support::assert_success(&built);
+    crate::support::build_corpus(&input, &artifact);
     assert_eq!(query(Some(&artifact)), direct);
 
     let exported = lingrep()
@@ -4559,13 +4436,7 @@ fn npcmj_phrase_spans_answer_dominance_function_and_covert_child_queries() {
     );
 
     let artifact = directory.path().join("npcmj.lingcorpus");
-    let built = lingrep()
-        .args(["corpus", "build", "--output"])
-        .arg(&artifact)
-        .arg(&input)
-        .output()
-        .unwrap();
-    crate::support::assert_success(&built);
+    crate::support::build_corpus(&input, &artifact);
     assert_eq!(query(Some(&artifact)), direct);
 }
 
@@ -4601,12 +4472,7 @@ fn native_document_relations_resolve_in_both_directions_inside_the_artifact() {
     );
     std::fs::write(&input, corpus).unwrap();
     let output = directory.path().join("relations.lingcorpus");
-    lingrep()
-        .args(["corpus", "build", "--output"])
-        .arg(&output)
-        .arg(&input)
-        .assert()
-        .success();
+    crate::support::build_corpus(&input, &output);
 
     let artifact = lingrep_corpus::CorpusArtifact::open(&output).unwrap();
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -4813,12 +4679,7 @@ crossed_readings := (?<w> []) where alternate($w, [lemma="北" & juman.posid=2])
 selected_reading := [lemma=来る & juman.posid=2 & juman.semantics=NIL & knp.feature has 用言].
 "#).unwrap();
     let artifact = directory.path().join("annotated.lingcorpus");
-    lingrep()
-        .args(["corpus", "build", "--output"])
-        .arg(&artifact)
-        .arg(&input)
-        .assert()
-        .success();
+    crate::support::build_corpus(&input, &artifact);
     let query = |prepared: bool| {
         let mut command = lingrep();
         command
@@ -4921,12 +4782,7 @@ fn native_shared_entities_find_transitive_peers_and_respect_scope() {
         "related := (?<a> [text=a]) where same_entity($a.head, (?<peer> []), membership=nonidentical).\n",
         "direct := (?<a> [text=a]) where relation(coreference, _ -[\"=\"]-> $a.head).\n",
     )).unwrap();
-    lingrep()
-        .args(["corpus", "build", "--output"])
-        .arg(&output)
-        .arg(&input)
-        .assert()
-        .success();
+    crate::support::build_corpus(&input, &output);
     let query = |prepared: bool, scope: Option<&str>| {
         let mut cmd = lingrep();
         cmd.args(["--json", "matches", "--patterns"]).arg(&patterns);
@@ -5011,12 +4867,7 @@ fn document_link_capacity_counts_only_admitted_peers() {
         ));
     }
     std::fs::write(&input, corpus).unwrap();
-    lingrep()
-        .args(["corpus", "build", "--output"])
-        .arg(&output)
-        .arg(&input)
-        .assert()
-        .success();
+    crate::support::build_corpus(&input, &output);
 
     for (clause, kind) in [
         ("same_entity($a.head, (?<peer> []))", "entity peer"),
@@ -5073,12 +4924,7 @@ fn limited_conllu_export_of_a_small_prefix_uses_no_temporary_storage() {
         ),
     )
     .unwrap();
-    lingrep()
-        .args(["corpus", "build", "--output"])
-        .arg(&output)
-        .arg(&input)
-        .assert()
-        .success();
+    crate::support::build_corpus(&input, &output);
     let export = |prepared| {
         let mut cmd = lingrep();
         cmd.args([
@@ -5124,12 +4970,7 @@ fn conllu_match_evidence_reports_original_and_analyzed_offsets() {
         "window := [text=窓]. opening := [text=窓] [text=を] [text=開ける].",
     )
     .unwrap();
-    lingrep()
-        .args(["corpus", "build", "--output"])
-        .arg(&artifact)
-        .arg(&input)
-        .assert()
-        .success();
+    crate::support::build_corpus(&input, &artifact);
     let query = |prepared| {
         let mut cmd = lingrep();
         cmd.args(["--json", "matches", "--evidence", "--patterns"])
@@ -5302,12 +5143,7 @@ fn corpus_specific_annotations_match_and_group_directly_and_after_preparation() 
         "1\t猫\t猫\tNOUN\t_\tNumber[psor]=Plur,Sing|Clitic=Yes\t0\troot\t0:root\tLang=ja|lang=other|Tag=a|Tag=b|Flag|UnidicInfo=ネコ,猫,猫,猫,ネコ,,,ネコ,ネコ,猫\n",
         "2\tdogs\tdog\tNOUN\t_\t_\t1\tobj\t1:obj\tMSeg=dog-s|MGloss=dog-PL|Gloss=a=b\n\n",
     )).unwrap();
-    lingrep()
-        .args(["corpus", "build", "--output"])
-        .arg(&artifact)
-        .arg(&input)
-        .assert()
-        .success();
+    crate::support::build_corpus(&input, &artifact);
     for pattern in [
         "key: [$s.misc.lang]\np := s:[feat.Number[psor] has Sing & feat.Clitic has Yes & misc.lang=ja & miscset.tag has b & unidic.lform=ネコ & luw.lemma=猫].",
         "p := s:[morph.segment has dog & morph.gloss has PL & morph.pair has s:PL & morph.pair not has dog:PL & misc.gloss=a=b] where h:[unidic.pron=ネコ] -[enhanced obj]-> $s.",

@@ -1589,145 +1589,50 @@ fn analysis_error(error: impl fmt::Display, batch_id: u64) -> ExternalProtocolEr
     ExternalProtocolError::new(ExternalErrorCategory::Analysis, error.to_string()).batch(batch_id)
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum WireFamily {
+macro_rules! wire_enum {
+    ($wire:ident, $domain:ident, $($variant:ident),+ $(,)?) => {
+        #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+        #[serde(rename_all = "snake_case")]
+        enum $wire {
+            $($variant),+
+        }
+
+        impl From<$domain> for $wire {
+            fn from(value: $domain) -> Self {
+                match value {
+                    $($domain::$variant => Self::$variant),+
+                }
+            }
+        }
+
+        impl From<$wire> for $domain {
+            fn from(value: $wire) -> Self {
+                match value {
+                    $($wire::$variant => Self::$variant),+
+                }
+            }
+        }
+    };
+}
+
+wire_enum!(
+    WireFamily,
+    AnalyzerFamily,
     Vibrato,
     Sudachi,
     Spacy,
     Stanza,
     Pretokenized,
-    External,
-}
+    External
+);
 
-impl From<WireFamily> for AnalyzerFamily {
-    fn from(value: WireFamily) -> Self {
-        match value {
-            WireFamily::Vibrato => Self::Vibrato,
-            WireFamily::Sudachi => Self::Sudachi,
-            WireFamily::Spacy => Self::Spacy,
-            WireFamily::Stanza => Self::Stanza,
-            WireFamily::Pretokenized => Self::Pretokenized,
-            WireFamily::External => Self::External,
-        }
-    }
-}
+wire_enum!(WireProfile, ExtractionProfile, Tokenize, Morphology, Syntax);
 
-impl From<AnalyzerFamily> for WireFamily {
-    fn from(value: AnalyzerFamily) -> Self {
-        match value {
-            AnalyzerFamily::Vibrato => Self::Vibrato,
-            AnalyzerFamily::Sudachi => Self::Sudachi,
-            AnalyzerFamily::Spacy => Self::Spacy,
-            AnalyzerFamily::Stanza => Self::Stanza,
-            AnalyzerFamily::Pretokenized => Self::Pretokenized,
-            AnalyzerFamily::External => Self::External,
-        }
-    }
-}
+wire_enum!(WireSegmentation, SegmentationMode, Input, Analyzer);
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum WireProfile {
-    Tokenize,
-    Morphology,
-    Syntax,
-}
+wire_enum!(WireNormalization, NormalizationPolicy, None, Nfc);
 
-impl From<WireProfile> for ExtractionProfile {
-    fn from(value: WireProfile) -> Self {
-        match value {
-            WireProfile::Tokenize => Self::Tokenize,
-            WireProfile::Morphology => Self::Morphology,
-            WireProfile::Syntax => Self::Syntax,
-        }
-    }
-}
-
-impl From<ExtractionProfile> for WireProfile {
-    fn from(value: ExtractionProfile) -> Self {
-        match value {
-            ExtractionProfile::Tokenize => Self::Tokenize,
-            ExtractionProfile::Morphology => Self::Morphology,
-            ExtractionProfile::Syntax => Self::Syntax,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum WireSegmentation {
-    Input,
-    Analyzer,
-}
-
-impl From<WireSegmentation> for SegmentationMode {
-    fn from(value: WireSegmentation) -> Self {
-        match value {
-            WireSegmentation::Input => Self::Input,
-            WireSegmentation::Analyzer => Self::Analyzer,
-        }
-    }
-}
-
-impl From<SegmentationMode> for WireSegmentation {
-    fn from(value: SegmentationMode) -> Self {
-        match value {
-            SegmentationMode::Input => Self::Input,
-            SegmentationMode::Analyzer => Self::Analyzer,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum WireNormalization {
-    None,
-    Nfc,
-}
-
-impl From<WireNormalization> for NormalizationPolicy {
-    fn from(value: WireNormalization) -> Self {
-        match value {
-            WireNormalization::None => Self::None,
-            WireNormalization::Nfc => Self::Nfc,
-        }
-    }
-}
-
-impl From<NormalizationPolicy> for WireNormalization {
-    fn from(value: NormalizationPolicy) -> Self {
-        match value {
-            NormalizationPolicy::None => Self::None,
-            NormalizationPolicy::Nfc => Self::Nfc,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum WireTextKind {
-    Sentence,
-    Segment,
-}
-
-impl From<WireTextKind> for TextUnitKind {
-    fn from(value: WireTextKind) -> Self {
-        match value {
-            WireTextKind::Sentence => Self::Sentence,
-            WireTextKind::Segment => Self::Segment,
-        }
-    }
-}
-
-impl From<TextUnitKind> for WireTextKind {
-    fn from(value: TextUnitKind) -> Self {
-        match value {
-            TextUnitKind::Sentence => Self::Sentence,
-            TextUnitKind::Segment => Self::Segment,
-        }
-    }
-}
+wire_enum!(WireTextKind, TextUnitKind, Sentence, Segment);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct Digest([u8; 32]);
@@ -1818,30 +1723,7 @@ impl WireSchemaAttribute {
     }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum WireAttributeKind {
-    Scalar,
-    StringSet,
-}
-
-impl From<AttributeKind> for WireAttributeKind {
-    fn from(kind: AttributeKind) -> Self {
-        match kind {
-            AttributeKind::Scalar => Self::Scalar,
-            AttributeKind::StringSet => Self::StringSet,
-        }
-    }
-}
-
-impl From<WireAttributeKind> for AttributeKind {
-    fn from(kind: WireAttributeKind) -> Self {
-        match kind {
-            WireAttributeKind::Scalar => Self::Scalar,
-            WireAttributeKind::StringSet => Self::StringSet,
-        }
-    }
-}
+wire_enum!(WireAttributeKind, AttributeKind, Scalar, StringSet);
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]

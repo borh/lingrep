@@ -1,15 +1,4 @@
-// Exempt test/bench/example code from the workspace panic deny-floor (see docs/lint-policy.md).
-#![allow(
-    clippy::string_slice,
-    clippy::panic,
-    clippy::panic_in_result_fn,
-    clippy::todo,
-    clippy::unimplemented,
-    clippy::unreachable,
-    clippy::exit,
-    clippy::unchecked_time_subtraction,
-    clippy::unwrap_used
-)]
+#![allow(clippy::unwrap_used)]
 
 use std::process::Output;
 
@@ -192,34 +181,6 @@ fn where_is_rejected_when_given_twice() {
 /// BCCWJ's document metadata is queryable, and one clause means the same
 /// thing over the live distribution and the prepared artifact — the
 /// single-typing-rule invariant (spec D1/D3).
-fn bccwj_scope(
-    clause: &str,
-    root: &std::path::Path,
-    artifact: &std::path::Path,
-    dictionary: &MiniDictionary,
-    prepared: bool,
-) -> Value {
-    let mut command = lingrep();
-    command.args(["--json", "matches", "--pattern", "[]."]);
-    if prepared {
-        command.arg("--corpus").arg(artifact);
-    } else {
-        command
-            .arg("--dict-path")
-            .arg(dictionary.path())
-            .args(["--input-format", "bccwj"])
-            .arg(root);
-    }
-    command.args(["--where", clause]);
-    let output = command.output().unwrap();
-    crate::support::assert_success(&output);
-    parse_jsonl(&output.stdout)
-        .into_iter()
-        .find(|record| record["type"] == "complete")
-        .expect("a completion record")["data"]["scope"]
-        .clone()
-}
-
 /// The census the two-zip synthetic distribution has: two sentences in the
 /// FIXED `one` entry (subcorpus `書籍`, sampling `fixed`) and one in the
 /// VARIABLE `solo` entry (subcorpus `新聞`, sampling `variable`).
@@ -232,7 +193,8 @@ fn bccwj_metadata_clauses_select_exactly_their_tree_or_subcorpus() {
 
     for clause in ["@document.subcorpus = 書籍", "@document.sampling = fixed"] {
         for prepared in [false, true] {
-            let scope = bccwj_scope(clause, &root, &artifact, &dictionary, prepared);
+            let scope =
+                crate::support::bccwj_scope(clause, &root, &artifact, &dictionary, prepared);
             let (where_over, sentences, documents) = if prepared {
                 (
                     "the prepared artifact",

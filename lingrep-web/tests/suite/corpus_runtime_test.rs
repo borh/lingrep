@@ -1,15 +1,4 @@
-// Exempt test/bench/example code from the workspace panic deny-floor (see docs/lint-policy.md).
-#![allow(
-    clippy::string_slice,
-    clippy::panic,
-    clippy::panic_in_result_fn,
-    clippy::todo,
-    clippy::unimplemented,
-    clippy::unreachable,
-    clippy::exit,
-    clippy::unchecked_time_subtraction,
-    clippy::unwrap_used
-)]
+#![allow(clippy::unreachable, clippy::unwrap_used)]
 use lingrep_core::execution::SentenceAdmission;
 use lingrep_core::testing::execution::execute_fixture;
 use std::{
@@ -33,29 +22,11 @@ use lingrep_corpus::{
     AdmissionIdentity, AnalysisInputs, CorpusError, ReaderIdentity, SourceObservation,
     derive_analysis_identity,
 };
-use lingrep_web::corpus_runtime::{
-    self, CacheFailureCategory, CacheReadiness, CorpusRuntime, ReadyCorpus,
-};
+use lingrep_web::corpus_runtime::{self, CacheFailureCategory, CacheReadiness, CorpusRuntime};
 use tempfile::tempdir;
 
-use crate::support::{test_context, token};
+use crate::support::{test_context, token, wait_ready};
 use crate::v6_support::{build_artifact, full_sentence_source, open_artifact};
-
-async fn wait_ready(runtime: &CorpusRuntime) -> ReadyCorpus {
-    let mut readiness = runtime.readiness();
-    tokio::time::timeout(Duration::from_mins(3), async {
-        loop {
-            let state = readiness.borrow_and_update().clone();
-            match state {
-                CacheReadiness::Ready { .. } => return runtime.ready().await.unwrap(),
-                CacheReadiness::Failed { category } => panic!("runtime failed: {category:?}"),
-                _ => readiness.changed().await.unwrap(),
-            }
-        }
-    })
-    .await
-    .expect("runtime readiness timed out")
-}
 
 async fn nested_alias_runtime() -> (tempfile::TempDir, MiniDictionary, CorpusRuntime) {
     let dictionary = MiniDictionary::new();

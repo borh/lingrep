@@ -195,18 +195,7 @@ fn signed_count(value: i64) -> String {
 mod tests {
     use super::*;
     use crate::section_tally::{SectionAvailability, SpanEvent, SpanEvents, build};
-    use crate::snapshot::{PatternDescriptor, PatternKey, PatternOrigin};
-
-    fn descriptor(index: usize, name: &str) -> PatternDescriptor {
-        PatternDescriptor {
-            key: PatternKey::new(index).unwrap(),
-            name: name.into(),
-            exact_total: 0,
-            metadata_conflicts: Box::default(),
-            metadata: Box::default(),
-            origin: PatternOrigin::Authored { chained_total: 0 },
-        }
-    }
+    use crate::snapshot::{PatternKey, test_catalog};
 
     fn comparison() -> SectionComparison {
         let labels = ["methods", "results"].map(|label| lingrep_corpus::SectionCoverage {
@@ -235,11 +224,8 @@ mod tests {
             builder.observe(ordinal as u64, &keys, &[]).unwrap();
         }
         let sections = SectionAvailability::Available(builder.finish().unwrap());
-        SectionComparison::new(
-            &sections,
-            &[descriptor(0, "a"), descriptor(1, "b"), descriptor(2, "c")],
-        )
-        .expect("three patterns with labelled counts")
+        SectionComparison::new(&sections, &test_catalog(&["a", "b", "c"]))
+            .expect("three patterns with labelled counts")
     }
 
     fn selection(reference: &str, comparison: &str, order: ContrastOrder) -> ContrastSelection {

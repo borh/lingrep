@@ -107,6 +107,27 @@ pub struct PatternDescriptor {
     pub origin: PatternOrigin,
 }
 
+#[cfg(test)]
+pub(crate) fn authored(index: usize, name: &str, exact_total: u64) -> PatternDescriptor {
+    PatternDescriptor {
+        key: PatternKey::new(index).unwrap(),
+        name: name.into(),
+        exact_total,
+        metadata_conflicts: Box::default(),
+        metadata: Box::default(),
+        origin: PatternOrigin::Authored { chained_total: 0 },
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn test_catalog(names: &[&str]) -> Vec<PatternDescriptor> {
+    names
+        .iter()
+        .enumerate()
+        .map(|(i, name)| authored(i, name, 0))
+        .collect()
+}
+
 impl PatternDescriptor {
     /// The ordered component keys of a compound; `None` for an authored
     /// pattern.

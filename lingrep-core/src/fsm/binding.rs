@@ -95,60 +95,29 @@ const fn kind_name(kind: AttributeKind) -> &'static str {
 impl std::error::Error for SchemaBindError {}
 
 /// Why bound execution failed for a projected sentence.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum BoundExecutionError {
-    Resource(super::MatchResourceError),
+    #[error("{0}")]
+    Resource(#[source] super::MatchResourceError),
+    #[error("bound lingrep patterns catalog and token sentence use different schemas")]
     SchemaMismatch {
         expected: TokenSchemaDigest,
         actual: TokenSchemaDigest,
     },
+    #[error(
+        "bound lingrep patterns catalog requires enhanced graph input that the source did not request"
+    )]
     EnhancedGraphNotRequested,
-    EnhancedGraphWordCountMismatch {
-        expected: usize,
-        actual: usize,
-    },
+    #[error("enhanced graph word count differs from the bound token sentence")]
+    EnhancedGraphWordCountMismatch { expected: usize, actual: usize },
 }
 
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum BoundExplanationError {
+    #[error("{0}")]
     Bound(BoundExecutionError),
+    #[error("{0}")]
     Policy(super::policy::AnchorResolutionError),
-}
-
-impl fmt::Display for BoundExplanationError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Bound(error) => error.fmt(formatter),
-            Self::Policy(error) => error.fmt(formatter),
-        }
-    }
-}
-
-impl std::error::Error for BoundExplanationError {}
-
-impl fmt::Display for BoundExecutionError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Resource(error) => error.fmt(formatter),
-            Self::SchemaMismatch { .. } => {
-                formatter.write_str("bound lingrep patterns catalog and token sentence use different schemas")
-            }
-            Self::EnhancedGraphNotRequested => formatter.write_str(
-                "bound lingrep patterns catalog requires enhanced graph input that the source did not request",
-            ),
-            Self::EnhancedGraphWordCountMismatch { .. } => formatter
-                .write_str("enhanced graph word count differs from the bound token sentence"),
-        }
-    }
-}
-
-impl std::error::Error for BoundExecutionError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Resource(error) => Some(error),
-            _ => None,
-        }
-    }
 }
 
 impl CompiledCatalog {

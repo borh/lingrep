@@ -1,15 +1,4 @@
-// Exempt test/bench/example code from the workspace panic deny-floor (see docs/lint-policy.md).
-#![allow(
-    clippy::string_slice,
-    clippy::panic,
-    clippy::panic_in_result_fn,
-    clippy::todo,
-    clippy::unimplemented,
-    clippy::unreachable,
-    clippy::exit,
-    clippy::unchecked_time_subtraction,
-    clippy::unwrap_used
-)]
+#![allow(clippy::unwrap_used)]
 //! Golden fingerprint baseline for the prepared-artifact pipeline.
 //!
 //! Every literal here must remain byte-identical unless the corresponding
@@ -516,13 +505,7 @@ fn conllu_artifact_identity_is_pinned() {
     )
     .unwrap();
     let artifact = directory.path().join("s.lingcorpus");
-    let build = lingrep()
-        .args(["corpus", "build", "--output"])
-        .arg(&artifact)
-        .arg(&source)
-        .output()
-        .unwrap();
-    crate::support::assert_success(&build);
+    crate::support::build_corpus(&source, &artifact);
     let manifest: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(artifact.join("manifest.json")).unwrap()).unwrap();
     assert_eq!(

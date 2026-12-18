@@ -598,13 +598,7 @@ fn doctor_binding_probe_names_unavailable_attributes() {
     )
     .unwrap();
     let artifact = temp.path().join("one.lingcorpus");
-    let built = crate::support::lingrep()
-        .args(["corpus", "build", "--output"])
-        .arg(&artifact)
-        .arg(&input)
-        .output()
-        .unwrap();
-    crate::support::assert_success(&built);
+    crate::support::build_corpus(&input, &artifact);
     let catalog = temp.path().join("unidic.lx");
     std::fs::write(&catalog, "p := [unidic.pos1=名詞].\n").unwrap();
 

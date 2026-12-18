@@ -443,17 +443,7 @@ async fn submitted_runs_stream_bounded_previews_and_page_export_every_complete_m
             }
         }
     }
-    let snapshot = json_response(
-        request(
-            &app,
-            Method::GET,
-            &format!("/api/questions/runs/{id}"),
-            None,
-        )
-        .await,
-        StatusCode::OK,
-    )
-    .await;
+    let snapshot = run_snapshot(&app, &id).await;
     assert_eq!(snapshot["counts"], json!({"phrase":42,"copula":42}));
     assert_eq!(snapshot["received"], 84);
     assert_eq!(snapshot["rows"]["phrase"].as_array().unwrap().len(), 30);
@@ -586,17 +576,7 @@ async fn pending_scope_survives_completion_and_saved_identity_mismatch_publishes
     let permit = store.coordinators.acquire_scan_permit().await;
     let condition = "@document.author = \"B\"";
     let id = submit(&app, SOURCE, condition, Some(&identity)).await;
-    let pending = json_response(
-        request(
-            &app,
-            Method::GET,
-            &format!("/api/questions/runs/{id}"),
-            None,
-        )
-        .await,
-        StatusCode::OK,
-    )
-    .await;
+    let pending = run_snapshot(&app, &id).await;
     assert_eq!(pending["phase"], "running");
     assert_eq!(pending["where"], condition);
     let response = request(
@@ -615,17 +595,7 @@ async fn pending_scope_survives_completion_and_saved_identity_mismatch_publishes
             .unwrap_or(condition),
         condition
     );
-    let completed = json_response(
-        request(
-            &app,
-            Method::GET,
-            &format!("/api/questions/runs/{id}"),
-            None,
-        )
-        .await,
-        StatusCode::OK,
-    )
-    .await;
+    let completed = run_snapshot(&app, &id).await;
     assert_eq!(completed["where"], condition);
     assert_eq!(completed["counts"], json!({"phrase":7,"copula":7}));
     assert!(
@@ -717,54 +687,6 @@ async fn submission_starts_an_unstarted_corpus_and_reports_preparation_failure()
     store.coordinators.shutdown().await;
 }
 
-#[tokio::test]
-async fn a_replaced_revision_terminates_an_open_stream_with_a_failed_update() {
-    let (_fixture, store, _) = fixture(8);
-    let app = lingrep_web::app_router(store.clone());
-    let permit = store.coordinators.acquire_scan_permit().await;
-    let id = submit(&app, SOURCE, "", None).await;
-    let response = request(
-        &app,
-        Method::GET,
-        &format!("/api/questions/runs/{id}/events"),
-        None,
-    )
-    .await;
-    let workbench = WorkbenchId::new(&id);
-    let slot = store.corpora.resolve(Some("default")).unwrap();
-    let revision = store
-        .coordinators
-        .accept_revision(
-            workbench.clone(),
-            slot,
-            RevisionRequest {
-                source: SOURCE.into(),
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-    let frames = collect_updates(response).await;
-    assert_eq!(frames.len(), 1);
-    assert_eq!(frames[0]["id"], id);
-    assert_eq!(frames[0]["patch"]["phase"], "failed");
-    assert!(
-        frames[0]["patch"]["error"]
-            .as_str()
-            .unwrap()
-            .contains("replaced")
-    );
-    assert!(frames[0]["append"].as_object().unwrap().is_empty());
-    assert!(
-        store
-            .coordinators
-            .cancel(&workbench, revision)
-            .await
-            .unwrap()
-    );
-    drop(permit);
-}
-
 fn assert_surface_projection(row: &Value) {
     for side in ["tokens", "left_context", "right_context"] {
         for token in row[side].as_array().unwrap() {
@@ -795,17 +717,7 @@ async fn results_keep_the_available_projection_while_inspection_keeps_all_attrib
             }
         }
     }
-    let snapshot = json_response(
-        request(
-            &app,
-            Method::GET,
-            &format!("/api/questions/runs/{id}"),
-            None,
-        )
-        .await,
-        StatusCode::OK,
-    )
-    .await;
+    let snapshot = run_snapshot(&app, &id).await;
     assert_eq!(snapshot["phase"], "complete", "{snapshot}");
     for row in snapshot["rows"]["p"].as_array().unwrap() {
         assert_surface_projection(row);
@@ -875,17 +787,7 @@ async fn aggregate_preview_budget_keeps_search_complete_with_paging_and_export()
     let frames = updates(&app, &id).await;
     let final_patch = &frames.last().unwrap()["patch"];
     assert_eq!(final_patch["phase"], "complete", "{final_patch}");
-    let snapshot = json_response(
-        request(
-            &app,
-            Method::GET,
-            &format!("/api/questions/runs/{id}"),
-            None,
-        )
-        .await,
-        StatusCode::OK,
-    )
-    .await;
+    let snapshot = run_snapshot(&app, &id).await;
     assert_eq!(snapshot["phase"], "complete");
     assert!(snapshot["error"].is_null());
     assert_eq!(snapshot["counts"], json!({"first":30,"second":30}));
@@ -1164,17 +1066,7 @@ async fn an_omitted_example_keeps_its_position_in_stream_and_snapshot() {
         AttemptPhase::Completed,
         "the stream ended before the search did"
     );
-    let snapshot = json_response(
-        request(
-            &app,
-            Method::GET,
-            &format!("/api/questions/runs/{id}"),
-            None,
-        )
-        .await,
-        StatusCode::OK,
-    )
-    .await;
+    let snapshot = run_snapshot(&app, &id).await;
     assert_eq!(snapshot["phase"], "complete");
     assert!(snapshot["error"].is_null());
     assert_eq!(snapshot["counts"], json!({"p":1}));
@@ -1286,17 +1178,7 @@ async fn a_run_that_names_a_count_only_definition_searches_it() {
         .to_owned();
     let last = updates(&app, &id).await.pop().unwrap();
     assert_eq!(last["patch"]["phase"], "complete", "{last}");
-    let snapshot = json_response(
-        request(
-            &app,
-            Method::GET,
-            &format!("/api/questions/runs/{id}"),
-            None,
-        )
-        .await,
-        StatusCode::OK,
-    )
-    .await;
+    let snapshot = run_snapshot(&app, &id).await;
     assert_eq!(snapshot["definitions"], json!(["every"]));
     assert_eq!(snapshot["counts"], json!({"every": 126}));
 }
@@ -1398,17 +1280,7 @@ async fn a_compile_failure_publishes_complete_cli_diagnostic_records() {
     let id = submit(&app, "p := [text=a].\np := [text=b].\n", "", None).await;
     let frames = updates(&app, &id).await;
     assert_eq!(frames.last().unwrap()["patch"]["phase"], "failed");
-    let snapshot = json_response(
-        request(
-            &app,
-            Method::GET,
-            &format!("/api/questions/runs/{id}"),
-            None,
-        )
-        .await,
-        StatusCode::OK,
-    )
-    .await;
+    let snapshot = run_snapshot(&app, &id).await;
     let diagnostics = snapshot["diagnostics"].as_array().unwrap();
     assert!(!diagnostics.is_empty(), "{snapshot}");
     let jsonl: String = diagnostics

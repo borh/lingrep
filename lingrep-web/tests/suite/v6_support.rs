@@ -1,15 +1,4 @@
-// Exempt test/bench/example code from the workspace panic deny-floor (see docs/lint-policy.md).
-#![allow(
-    clippy::string_slice,
-    clippy::panic,
-    clippy::panic_in_result_fn,
-    clippy::todo,
-    clippy::unimplemented,
-    clippy::unreachable,
-    clippy::exit,
-    clippy::unchecked_time_subtraction,
-    clippy::unwrap_used
-)]
+#![allow(clippy::unwrap_used)]
 use std::{
     collections::HashMap,
     fs::OpenOptions,
@@ -497,4 +486,17 @@ pub fn full_sentence_source(artifact: &CorpusArtifact) -> PreparedSentenceSource
         .bind_projection(schema.keys().iter().cloned())
         .unwrap();
     artifact.bound_sentence_source(&projection).unwrap()
+}
+
+pub fn runtime_config(max_kwic: usize) -> lingrep_web::state::Config {
+    lingrep_web::state::Config {
+        dict_path: None,
+        corpora: Vec::new(),
+        input_format: None,
+        markdown: lingrep_core::corpus::MarkdownReaderConfig::new(
+            lingrep_core::corpus::SectionPolicy::default(),
+        ),
+        max_record_bytes: lingrep_core::execution::DEFAULT_MAX_INPUT_RECORD_BYTES,
+        detail_limits: lingrep_web::state::DetailLimits { max_kwic },
+    }
 }

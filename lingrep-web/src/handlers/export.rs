@@ -412,8 +412,8 @@ async fn export(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::export::sink::test_catalog;
     use crate::snapshot::Compounds;
+    use crate::snapshot::test_catalog;
     use lingrep_core::execution::{ExecutionError, RunOutcome};
     use lingrep_core::execution::{ExecutionLimits, PolicySelection, SentenceAdmission};
     use lingrep_core::testing::execution::execute_fixture;

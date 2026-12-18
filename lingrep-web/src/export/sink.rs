@@ -172,24 +172,9 @@ impl MatchSink for ExportSink<'_> {
 }
 
 #[cfg(test)]
-pub(crate) fn test_catalog(names: &[&str]) -> Vec<PatternDescriptor> {
-    names
-        .iter()
-        .enumerate()
-        .map(|(i, name)| PatternDescriptor {
-            key: PatternKey::new(i).unwrap(),
-            name: (*name).to_owned(),
-            exact_total: 0,
-            metadata: Box::default(),
-            metadata_conflicts: Box::default(),
-            origin: crate::snapshot::PatternOrigin::Authored { chained_total: 0 },
-        })
-        .collect()
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
+    use crate::snapshot::test_catalog;
     use compact_str::CompactString;
     use lingrep_core::token_match::TokenInfo;
 

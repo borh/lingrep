@@ -1,15 +1,4 @@
-// Exempt test/bench/example code from the workspace panic deny-floor (see docs/lint-policy.md).
-#![allow(
-    clippy::string_slice,
-    clippy::panic,
-    clippy::panic_in_result_fn,
-    clippy::todo,
-    clippy::unimplemented,
-    clippy::unreachable,
-    clippy::exit,
-    clippy::unchecked_time_subtraction,
-    clippy::unwrap_used
-)]
+#![allow(clippy::panic, clippy::unwrap_used)]
 //! Summaries and corpus builds at 1×, 10× and 100× one fixture, with the
 //! size thresholds of `lingrep_core::test_scale` lowered so the fixture
 //! reaches the spill, merge and retry paths, each under a fixed open-file

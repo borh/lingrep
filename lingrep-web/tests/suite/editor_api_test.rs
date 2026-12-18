@@ -1,15 +1,4 @@
-// Exempt test/bench/example code from the workspace panic deny-floor (see docs/lint-policy.md).
-#![allow(
-    clippy::string_slice,
-    clippy::panic,
-    clippy::panic_in_result_fn,
-    clippy::todo,
-    clippy::unimplemented,
-    clippy::unreachable,
-    clippy::exit,
-    clippy::unchecked_time_subtraction,
-    clippy::unwrap_used
-)]
+#![allow(clippy::string_slice, clippy::unwrap_used)]
 use axum::{
     body::Body,
     http::{Request, StatusCode},
@@ -230,19 +219,7 @@ fn morphology_store() -> (crate::v6_support::ArtifactFixture, RequestStore) {
                 .with_pos("NOUN"),
         ]],
     );
-    let store = RequestStore::with_runtime(
-        lingrep_web::state::Config {
-            dict_path: None,
-            corpora: Vec::new(),
-            input_format: None,
-            markdown: lingrep_core::corpus::MarkdownReaderConfig::new(
-                lingrep_core::corpus::SectionPolicy::default(),
-            ),
-            max_record_bytes: lingrep_core::execution::DEFAULT_MAX_INPUT_RECORD_BYTES,
-            detail_limits: lingrep_web::state::DetailLimits { max_kwic: 10 },
-        },
-        runtime,
-    );
+    let store = RequestStore::with_runtime(crate::v6_support::runtime_config(10), runtime);
     (fixture, store)
 }
 

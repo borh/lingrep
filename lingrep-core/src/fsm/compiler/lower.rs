@@ -1782,11 +1782,15 @@ impl<'a, 'src> Lowerer<'a, 'src> {
     }
 
     fn span_of(&self, node: Node<'_>) -> Result<SourceSpan, CompileError> {
+        self.named_span(node, "source")
+    }
+
+    fn named_span(&self, node: Node<'_>, kind: &str) -> Result<SourceSpan, CompileError> {
         SourceSpan::new(self.source_id, node.byte_range()).map_err(|_| {
             self.error(
                 node,
                 DiagnosticCode::LimitExceeded,
-                "source span exceeds the supported offset range",
+                format!("{kind} span exceeds the supported offset range"),
             )
         })
     }
@@ -2266,13 +2270,7 @@ impl<'a, 'src> Lowerer<'a, 'src> {
             metadata,
             key,
             skip_test,
-            span: SourceSpan::new(self.source_id, node.byte_range()).map_err(|_| {
-                self.error(
-                    node,
-                    DiagnosticCode::LimitExceeded,
-                    "source span exceeds the supported offset range",
-                )
-            })?,
+            span: self.span_of(node)?,
         };
         if self.value_binding_sites != value_binding_sites {
             definition.has_value_binding = super::value_variables::validate(
@@ -3588,13 +3586,7 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                 Ok(ParsedExpr::SameAs {
                     name: self.capture_name(capture)?,
                     projection,
-                    span: SourceSpan::new(self.source_id, node.byte_range()).map_err(|_| {
-                        self.error(
-                            node,
-                            DiagnosticCode::LimitExceeded,
-                            "span-equality source span exceeds the supported offset range",
-                        )
-                    })?,
+                    span: self.named_span(node, "span-equality source")?,
                 })
             }
             "pattern_reference" | "named_pattern_reference" => {
@@ -3616,13 +3608,7 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                         .child_by_field_name("instance")
                         .map(|alias| self.text(alias).map(CompactString::from))
                         .transpose()?,
-                    span: SourceSpan::new(self.source_id, node.byte_range()).map_err(|_| {
-                        self.error(
-                            node,
-                            DiagnosticCode::LimitExceeded,
-                            "reference span exceeds the supported offset range",
-                        )
-                    })?,
+                    span: self.named_span(node, "reference")?,
                 })
             }
             "pattern_sequence" => {
@@ -3641,26 +3627,14 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                 self.enter_expr(node, depth)?;
                 Ok(ParsedExpr::Intersection {
                     operands: self.lower_expression_children(node, depth + 1)?,
-                    span: SourceSpan::new(self.source_id, node.byte_range()).map_err(|_| {
-                        self.error(
-                            node,
-                            DiagnosticCode::LimitExceeded,
-                            "intersection span exceeds the supported offset range",
-                        )
-                    })?,
+                    span: self.named_span(node, "intersection")?,
                 })
             }
             "any_order" => {
                 self.enter_expr(node, depth)?;
                 Ok(ParsedExpr::AnyOrder {
                     operands: self.lower_expression_children(node, depth + 1)?,
-                    span: SourceSpan::new(self.source_id, node.byte_range()).map_err(|_| {
-                        self.error(
-                            node,
-                            DiagnosticCode::LimitExceeded,
-                            "any-order source span exceeds the supported offset range",
-                        )
-                    })?,
+                    span: self.named_span(node, "any-order source")?,
                 })
             }
             "parenthesized_pattern" => {
@@ -3691,13 +3665,7 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                 Ok(ParsedExpr::NamedGroup {
                     name: self.text(name)?.into(),
                     expr: Box::new(self.lower_expr(pattern, depth + 1)?),
-                    span: SourceSpan::new(self.source_id, node.byte_range()).map_err(|_| {
-                        self.error(
-                            node,
-                            DiagnosticCode::LimitExceeded,
-                            "capture source span exceeds the supported offset range",
-                        )
-                    })?,
+                    span: self.named_span(node, "capture source")?,
                 })
             }
             _ => Err(self.error(
@@ -3730,13 +3698,7 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                 "unknown lookaround body node",
             ));
         }
-        let span = SourceSpan::new(self.source_id, node.byte_range()).map_err(|_| {
-            self.error(
-                node,
-                DiagnosticCode::LimitExceeded,
-                "lookaround source span exceeds the supported offset range",
-            )
-        })?;
+        let span = self.named_span(node, "lookaround source")?;
         let scope = node
             .child_by_field_name("scope")
             .map(|scope| {

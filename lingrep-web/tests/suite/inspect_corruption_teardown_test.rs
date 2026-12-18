@@ -1,15 +1,4 @@
-// Exempt test/bench/example code from the workspace panic deny-floor (see docs/lint-policy.md).
-#![allow(
-    clippy::string_slice,
-    clippy::panic,
-    clippy::panic_in_result_fn,
-    clippy::todo,
-    clippy::unimplemented,
-    clippy::unreachable,
-    clippy::exit,
-    clippy::unchecked_time_subtraction,
-    clippy::unwrap_used
-)]
+#![allow(clippy::unwrap_used)]
 //! Handler-level teardown contract for `inspect` (Thread B follow-up).
 //!
 //! `cache_reader_test::corruption_is_a_pure_value_and_does_not_flip_readiness`
@@ -33,7 +22,7 @@ use http_body_util::BodyExt;
 use lingrep_core::token_match::TokenInfo;
 use lingrep_web::corpus_runtime::{CacheFailureCategory, CacheReadiness, CorpusRuntime};
 use lingrep_web::revision::{RevisionId, WorkbenchId};
-use lingrep_web::state::{Config, DetailLimits, RequestStore};
+use lingrep_web::state::RequestStore;
 use tower::ServiceExt;
 
 use crate::v6_support::runtime_fixture;
@@ -58,19 +47,8 @@ impl Fixture {
             ]],
         );
         let cache_path = fixture.path.join("tokens.v1.zst");
-        let store = RequestStore::with_runtime(
-            Config {
-                dict_path: None,
-                corpora: Vec::new(),
-                input_format: None,
-                markdown: lingrep_core::corpus::MarkdownReaderConfig::new(
-                    lingrep_core::corpus::SectionPolicy::default(),
-                ),
-                max_record_bytes: lingrep_core::execution::DEFAULT_MAX_INPUT_RECORD_BYTES,
-                detail_limits: DetailLimits { max_kwic: 10 },
-            },
-            Arc::clone(&runtime),
-        );
+        let store =
+            RequestStore::with_runtime(crate::v6_support::runtime_config(10), Arc::clone(&runtime));
         let workbench = WorkbenchId::new("wb");
         let slot = store
             .corpora

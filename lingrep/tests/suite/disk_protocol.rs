@@ -82,19 +82,6 @@ fn status_of<'a>(records: &'a [Value], path: &Path) -> &'a Value {
         .unwrap_or_else(|| panic!("{} is reported: {records:?}", path.display()))["status"]
 }
 
-fn copy_tree(from: &Path, to: &Path) {
-    fs::create_dir_all(to).unwrap();
-    for entry in fs::read_dir(from).unwrap() {
-        let entry = entry.unwrap();
-        let target = to.join(entry.file_name());
-        if entry.file_type().unwrap().is_dir() {
-            copy_tree(&entry.path(), &target);
-        } else {
-            fs::copy(entry.path(), target).unwrap();
-        }
-    }
-}
-
 /// Copies `from` to `name` beside it, applying `edit` to the copied manifest.
 pub(crate) fn sibling_with_manifest(
     from: &Path,
@@ -102,7 +89,7 @@ pub(crate) fn sibling_with_manifest(
     edit: impl FnOnce(&mut Value),
 ) -> PathBuf {
     let path = from.with_file_name(name);
-    copy_tree(from, &path);
+    crate::support::copy_tree(from, &path);
     let manifest_path = path.join("manifest.json");
     let mut manifest: Value = serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
     edit(&mut manifest);

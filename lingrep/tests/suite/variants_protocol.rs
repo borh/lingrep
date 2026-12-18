@@ -48,7 +48,7 @@ fn duplicate_realization(source: &Path, current: &Path) -> PathBuf {
         artifact.analysis_identity(),
         TrustClass::LocallyExecuted,
     );
-    copy_tree(current, &copy);
+    crate::support::copy_tree(current, &copy);
     copy
 }
 
@@ -60,19 +60,6 @@ fn variants_json(target: &Path) -> Vec<serde_json::Value> {
         .unwrap();
     crate::support::assert_success(&output);
     parse_jsonl(&output.stdout)
-}
-
-fn copy_tree(from: &Path, to: &Path) {
-    fs::create_dir_all(to).unwrap();
-    for entry in fs::read_dir(from).unwrap() {
-        let entry = entry.unwrap();
-        let target = to.join(entry.file_name());
-        if entry.file_type().unwrap().is_dir() {
-            copy_tree(&entry.path(), &target);
-        } else {
-            fs::copy(entry.path(), target).unwrap();
-        }
-    }
 }
 
 /// Two artifacts over one directory tree, read under different readers, are a
@@ -280,7 +267,7 @@ fn an_unreadable_realization_is_a_diagnostic_and_does_not_stop_the_report() {
         lingrep_corpus::CORPUS_ARTIFACT_FORMAT_GENERATION,
         "ab".repeat(32)
     ));
-    copy_tree(&good, &damaged);
+    crate::support::copy_tree(&good, &damaged);
     fs::write(damaged.join("manifest.json"), b"{ truncated").unwrap();
 
     let records = variants_json(&source);
@@ -414,7 +401,7 @@ fn sibling_with_manifest(
     edit: impl FnOnce(&mut serde_json::Value),
 ) -> PathBuf {
     let path = from.with_file_name(name);
-    copy_tree(from, &path);
+    crate::support::copy_tree(from, &path);
     let manifest_path = path.join("manifest.json");
     let mut manifest: serde_json::Value =
         serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();

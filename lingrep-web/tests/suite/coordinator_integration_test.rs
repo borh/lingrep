@@ -1,15 +1,4 @@
-// Exempt test/bench/example code from the workspace panic deny-floor (see docs/lint-policy.md).
-#![allow(
-    clippy::string_slice,
-    clippy::panic,
-    clippy::panic_in_result_fn,
-    clippy::todo,
-    clippy::unimplemented,
-    clippy::unreachable,
-    clippy::exit,
-    clippy::unchecked_time_subtraction,
-    clippy::unwrap_used
-)]
+#![allow(clippy::unchecked_time_subtraction, clippy::unwrap_used)]
 use crate::v6_support::RevisionTestExt;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
@@ -22,7 +11,7 @@ use lingrep_web::corpus_runtime::CorpusRuntime;
 use lingrep_web::corpus_set::{CorpusName, CorpusSlot};
 use lingrep_web::revision::{AttemptPhase, CancelReason};
 use lingrep_web::revision::{ErrorCategory, RevisionId, WorkbenchId};
-use lingrep_web::state::{Config, DetailLimits, RequestStore};
+use lingrep_web::state::RequestStore;
 use tempfile::tempdir;
 use tower::ServiceExt;
 
@@ -744,19 +733,7 @@ async fn a_closed_event_stream_connection_counts_as_no_subscriber() {
 
     let (_directory, runtime, _slot, _registry) = multi_batch_registry();
     let held = occupy(&runtime.context().pool());
-    let store = RequestStore::with_runtime(
-        Config {
-            dict_path: None,
-            corpora: Vec::new(),
-            input_format: None,
-            markdown: lingrep_core::corpus::MarkdownReaderConfig::new(
-                lingrep_core::corpus::SectionPolicy::default(),
-            ),
-            max_record_bytes: lingrep_core::execution::DEFAULT_MAX_INPUT_RECORD_BYTES,
-            detail_limits: DetailLimits { max_kwic: 5 },
-        },
-        runtime,
-    );
+    let store = RequestStore::with_runtime(crate::v6_support::runtime_config(5), runtime);
     let slot = store.corpora.resolve(None).unwrap();
     let registry = &store.coordinators;
     let scanning = WorkbenchId::new("scanning");
@@ -874,19 +851,7 @@ async fn coordinator_publishes_ordered_snapshot_from_parallel_cache_blocks() {
 #[tokio::test]
 async fn completed_snapshot_resolves_surface_and_kwic_lazily() {
     let (_directory, runtime, _slot, _registry) = ready_registry();
-    let store = RequestStore::with_runtime(
-        Config {
-            dict_path: None,
-            corpora: Vec::new(),
-            input_format: None,
-            markdown: lingrep_core::corpus::MarkdownReaderConfig::new(
-                lingrep_core::corpus::SectionPolicy::default(),
-            ),
-            max_record_bytes: lingrep_core::execution::DEFAULT_MAX_INPUT_RECORD_BYTES,
-            detail_limits: DetailLimits { max_kwic: 5 },
-        },
-        runtime,
-    );
+    let store = RequestStore::with_runtime(crate::v6_support::runtime_config(5), runtime);
     let workbench = WorkbenchId::new("details");
     let slot = store
         .corpora

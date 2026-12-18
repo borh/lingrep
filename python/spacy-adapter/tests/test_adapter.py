@@ -304,6 +304,77 @@ class AdapterMappingTests(unittest.TestCase):
         self.assertIn("/spacy-", loaded.runtime)
 
 
+def _header(
+    run_id: str,
+    attributes: list[dict],
+    *,
+    profile: str,
+    language: str,
+    normalization: str = "none",
+) -> dict:
+    zero = "00" * 32
+    return {
+        "record": "run_header",
+        "protocol": "lingrep.external-morphology/v1",
+        "run_id": run_id,
+        "family": "external",
+        "profile": profile,
+        "segmentation": "input",
+        "normalization": normalization,
+        "language_policy": language,
+        "boundary_policy": "input-v1",
+        "projection": attributes,
+        "implementation_digest": zero,
+        "resource_manifest_digest": zero,
+        "projection_policy_digest": zero,
+        "alignment_policy_digest": zero,
+        "component_closure": [
+            {"name": "adapter-command", "digest": zero},
+            {"name": "spacy-profile", "digest": zero},
+        ],
+        "output_config_digest": zero,
+        "protocol_limits": {
+            "max_record_bytes": 1_048_576,
+            "max_request_batch_bytes": 67_108_864,
+            "max_response_batch_bytes": 67_108_864,
+            "max_documents_per_batch": 2048,
+            "max_schema_keys": 255,
+            "max_schema_key_bytes": 256,
+            "max_warnings_per_sentence": 64,
+            "max_warning_message_bytes": 16_384,
+            "max_stderr_tail_bytes": 65_536,
+        },
+    }
+
+
+def _batch(header: dict, input_id: int, text: str, *, kind: str = "sentence") -> bytes:
+    zero = "00" * 32
+    document = {
+        "record": "document",
+        "batch_id": 0,
+        "document_ordinal": 0,
+        "input_id": input_id,
+        "kind": kind,
+        "text": text,
+        "provenance": {
+            "source_identity": zero,
+            "document_identity": 1,
+            "paragraph_identity": None,
+            "metadata_digest": zero,
+        },
+    }
+    records = [
+        header,
+        {"record": "batch_begin", "batch_id": 0, "document_count": 1},
+        document,
+        {"record": "batch_end", "batch_id": 0},
+    ]
+    return b"".join(
+        json.dumps(record, ensure_ascii=False, separators=(",", ":")).encode() + b"\n"
+        for record in records
+    )
+
+
 class AdapterProtocolTests(unittest.TestCase):
     def test_request_records_are_closed_and_typed(self) -> None:
         with self.assertRaisesRegex(ValueError, "wrong shape"):
@@ -346,54 +417,12 @@ class AdapterProtocolTests(unittest.TestCase):
         import spacy
 
         zero = "00" * 32
-        limits = {
-            "max_record_bytes": 1_048_576,
-            "max_request_batch_bytes": 67_108_864,
-            "max_response_batch_bytes": 67_108_864,
-            "max_documents_per_batch": 2048,
-            "max_schema_keys": 255,
-            "max_schema_key_bytes": 256,
-            "max_warnings_per_sentence": 64,
-            "max_warning_message_bytes": 16_384,
-            "max_stderr_tail_bytes": 65_536,
-        }
-        attributes = [{"key": "text", "kind": "scalar"}]
-        header = {
-            "record": "run_header",
-            "protocol": "lingrep.external-morphology/v1",
-            "run_id": "cli-smoke",
-            "family": "external",
-            "profile": "tokenize",
-            "segmentation": "input",
-            "normalization": "none",
-            "language_policy": "en",
-            "boundary_policy": "input-v1",
-            "projection": attributes,
-            "implementation_digest": zero,
-            "resource_manifest_digest": zero,
-            "projection_policy_digest": zero,
-            "alignment_policy_digest": zero,
-            "component_closure": [
-                {"name": "adapter-command", "digest": zero},
-                {"name": "spacy-profile", "digest": zero},
-            ],
-            "output_config_digest": zero,
-            "protocol_limits": limits,
-        }
-        document = {
-            "record": "document",
-            "batch_id": 0,
-            "document_ordinal": 0,
-            "input_id": 9,
-            "kind": "sentence",
-            "text": "Cats run.",
-            "provenance": {
-                "source_identity": zero,
-                "document_identity": 1,
-                "paragraph_identity": None,
-                "metadata_digest": zero,
-            },
-        }
+        header = _header(
+            "cli-smoke",
+            [{"key": "text", "kind": "scalar"}],
+            profile="tokenize",
+            language="en",
+        )
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             model = root / "model"
@@ -408,18 +437,10 @@ class AdapterProtocolTests(unittest.TestCase):
             header["output_config_digest"] = profile_digest
 
             def run(implementation_digest: str) -> subprocess.CompletedProcess:
-                records = [
+                encoded = _batch(
                     {**header, "implementation_digest": implementation_digest},
-                    {"record": "batch_begin", "batch_id": 0, "document_count": 1},
-                    document,
-                    {"record": "batch_end", "batch_id": 0},
-                ]
-                encoded = b"".join(
-                    json.dumps(
-                        record, ensure_ascii=False, separators=(",", ":")
-                    ).encode()
-                    + b"\n"
-                    for record in records
+                    9,
+                    "Cats run.",
                 )
                 return subprocess.run(
                     [
@@ -457,65 +478,8 @@ class AdapterProtocolTests(unittest.TestCase):
             {"key": attribute.key, "kind": attribute.kind} for attribute in projection()
         ]
         zero = "00" * 32
-        header = {
-            "record": "run_header",
-            "protocol": "lingrep.external-morphology/v1",
-            "run_id": "run-1",
-            "family": "external",
-            "profile": "morphology",
-            "segmentation": "input",
-            "normalization": "none",
-            "language_policy": "ja",
-            "boundary_policy": "input-v1",
-            "projection": attributes,
-            "implementation_digest": zero,
-            "resource_manifest_digest": zero,
-            "projection_policy_digest": zero,
-            "alignment_policy_digest": zero,
-            "component_closure": [
-                {"name": "adapter-command", "digest": zero},
-                {"name": "spacy-profile", "digest": zero},
-            ],
-            "output_config_digest": zero,
-            "protocol_limits": {
-                "max_record_bytes": 1_048_576,
-                "max_request_batch_bytes": 67_108_864,
-                "max_response_batch_bytes": 67_108_864,
-                "max_documents_per_batch": 2048,
-                "max_schema_keys": 255,
-                "max_schema_key_bytes": 256,
-                "max_warnings_per_sentence": 64,
-                "max_warning_message_bytes": 16_384,
-                "max_stderr_tail_bytes": 65_536,
-            },
-        }
-        document = {
-            "record": "document",
-            "batch_id": 0,
-            "document_ordinal": 0,
-            "input_id": 7,
-            "kind": "sentence",
-            "text": "猫 が",
-            "provenance": {
-                "source_identity": zero,
-                "document_identity": 1,
-                "paragraph_identity": None,
-                "metadata_digest": zero,
-            },
-        }
-        records = [
-            header,
-            {"record": "batch_begin", "batch_id": 0, "document_count": 1},
-            document,
-            {"record": "batch_end", "batch_id": 0},
-        ]
-        stdin = io.BytesIO(
-            b"".join(
-                json.dumps(record, ensure_ascii=False, separators=(",", ":")).encode()
-                + b"\n"
-                for record in records
-            )
-        )
+        header = _header("run-1", attributes, profile="morphology", language="ja")
+        stdin = io.BytesIO(_batch(header, 7, "猫 が"))
         stdout = io.BytesIO()
         loaded = []
 
@@ -557,70 +521,13 @@ class AdapterProtocolTests(unittest.TestCase):
         self,
     ) -> None:
         zero = "00" * 32
-        limits = {
-            "max_record_bytes": 1_048_576,
-            "max_request_batch_bytes": 67_108_864,
-            "max_response_batch_bytes": 67_108_864,
-            "max_documents_per_batch": 2048,
-            "max_schema_keys": 255,
-            "max_schema_key_bytes": 256,
-            "max_warnings_per_sentence": 64,
-            "max_warning_message_bytes": 16_384,
-            "max_stderr_tail_bytes": 65_536,
-        }
-        header = {
-            "record": "run_header",
-            "protocol": "lingrep.external-morphology/v1",
-            "run_id": "schema-subset",
-            "family": "external",
-            "profile": "morphology",
-            "segmentation": "input",
-            "normalization": "none",
-            "language_policy": "ja",
-            "boundary_policy": "input-v1",
-            "projection": [{"key": "text", "kind": "scalar"}],
-            "implementation_digest": zero,
-            "resource_manifest_digest": zero,
-            "projection_policy_digest": zero,
-            "alignment_policy_digest": zero,
-            "component_closure": [
-                {"name": "adapter-command", "digest": zero},
-                {"name": "spacy-profile", "digest": zero},
-            ],
-            "output_config_digest": zero,
-            "protocol_limits": limits,
-        }
-        document = {
-            "record": "document",
-            "batch_id": 0,
-            "document_ordinal": 0,
-            "input_id": 8,
-            "kind": "sentence",
-            "text": "猫 が",
-            "provenance": {
-                "source_identity": zero,
-                "document_identity": 1,
-                "paragraph_identity": None,
-                "metadata_digest": zero,
-            },
-        }
-
-        def transcript(requested_header: dict) -> io.BytesIO:
-            return io.BytesIO(
-                b"".join(
-                    json.dumps(
-                        record, ensure_ascii=False, separators=(",", ":")
-                    ).encode()
-                    + b"\n"
-                    for record in [
-                        requested_header,
-                        {"record": "batch_begin", "batch_id": 0, "document_count": 1},
-                        document,
-                        {"record": "batch_end", "batch_id": 0},
-                    ]
-                )
-            )
-
+        header = _header(
+            "schema-subset",
+            [{"key": "text", "kind": "scalar"}],
+            profile="morphology",
+            language="ja",
+        )
+        limits = header["protocol_limits"]
         loaded = LoadedPipeline(
             pipeline=FakePipeline([japanese_doc()], expected_batch_size=1),
             runtime="python-test/spacy-test",
@@ -633,17 +540,23 @@ class AdapterProtocolTests(unittest.TestCase):
             component_closure=({"name": "spacy-profile", "digest": zero},),
             output_config_digest=zero,
         )
-        stdout = io.BytesIO()
-        serve(
-            transcript(header),
-            stdout,
-            model_root="fake-model",
-            backend="cpu",
-            batch_size=1,
-            lock_digest="11" * 32,
-            load_pipeline=lambda *_: loaded,
-        )
-        ready = json.loads(stdout.getvalue().splitlines()[0])
+
+        def run(
+            request: dict, pipeline: LoadedPipeline = loaded, *, kind: str = "sentence"
+        ) -> bytes:
+            stdout = io.BytesIO()
+            serve(
+                io.BytesIO(_batch(request, 8, "猫 が", kind=kind)),
+                stdout,
+                model_root="fake-model",
+                backend="cpu",
+                batch_size=1,
+                lock_digest="11" * 32,
+                load_pipeline=lambda *_: pipeline,
+            )
+            return stdout.getvalue()
+
+        ready = json.loads(run(header).splitlines()[0])
         self.assertEqual(
             ready["schema"],
             [
@@ -655,15 +568,7 @@ class AdapterProtocolTests(unittest.TestCase):
 
         unavailable = {**header, "projection": [{"key": "xpos", "kind": "scalar"}]}
         with self.assertRaisesRegex(ValueError, "unavailable"):
-            serve(
-                transcript(unavailable),
-                io.BytesIO(),
-                model_root="fake-model",
-                backend="cpu",
-                batch_size=1,
-                lock_digest="11" * 32,
-                load_pipeline=lambda *_: loaded,
-            )
+            run(unavailable)
 
         for mismatch, message in (
             (replace(loaded, language="en"), "language"),
@@ -673,15 +578,7 @@ class AdapterProtocolTests(unittest.TestCase):
                 self.subTest(message=message),
                 self.assertRaisesRegex(ValueError, message),
             ):
-                serve(
-                    transcript(header),
-                    io.BytesIO(),
-                    model_root="fake-model",
-                    backend="cpu",
-                    batch_size=1,
-                    lock_digest="11" * 32,
-                    load_pipeline=lambda *_, value=mismatch: value,
-                )
+                run(header, mismatch)
 
         aggregate_header = {
             **header,
@@ -689,93 +586,28 @@ class AdapterProtocolTests(unittest.TestCase):
             "boundary_policy": "adapter-v1",
             "protocol_limits": {**limits, "max_response_batch_bytes": 350},
         }
-        document["kind"] = "segment"
         analyzer_loaded = replace(loaded, boundary_policy="adapter-v1")
         with self.assertRaisesRegex(ValueError, "wire bound"):
-            serve(
-                transcript(aggregate_header),
-                io.BytesIO(),
-                model_root="fake-model",
-                backend="cpu",
-                batch_size=1,
-                lock_digest="11" * 32,
-                load_pipeline=lambda *_: analyzer_loaded,
-            )
+            run(aggregate_header, analyzer_loaded, kind="segment")
         extra_header = {**header, "unexpected": True}
         with self.assertRaisesRegex(ValueError, "run_header has the wrong shape"):
-            serve(
-                transcript(extra_header),
-                io.BytesIO(),
-                model_root="fake-model",
-                backend="cpu",
-                batch_size=1,
-                lock_digest="11" * 32,
-                load_pipeline=lambda *_: loaded,
-            )
+            run(extra_header, kind="segment")
         small_header = {
             **header,
             "protocol_limits": {**limits, "max_record_bytes": 128},
         }
         with self.assertRaisesRegex(ValueError, "declared max_record_bytes"):
-            serve(
-                transcript(small_header),
-                io.BytesIO(),
-                model_root="fake-model",
-                backend="cpu",
-                batch_size=1,
-                lock_digest="11" * 32,
-                load_pipeline=lambda *_: loaded,
-            )
+            run(small_header, kind="segment")
 
     def test_nfc_header_analyzes_the_already_admitted_utf8_buffer(self) -> None:
         zero = "00" * 32
-        limits = {
-            "max_record_bytes": 1_048_576,
-            "max_request_batch_bytes": 67_108_864,
-            "max_response_batch_bytes": 67_108_864,
-            "max_documents_per_batch": 2048,
-            "max_schema_keys": 255,
-            "max_schema_key_bytes": 256,
-            "max_warnings_per_sentence": 64,
-            "max_warning_message_bytes": 16_384,
-            "max_stderr_tail_bytes": 65_536,
-        }
-        header = {
-            "record": "run_header",
-            "protocol": "lingrep.external-morphology/v1",
-            "run_id": "nfc-admitted-buffer",
-            "family": "external",
-            "profile": "tokenize",
-            "segmentation": "input",
-            "normalization": "nfc",
-            "language_policy": "fr",
-            "boundary_policy": "input-v1",
-            "projection": [{"key": "text", "kind": "scalar"}],
-            "implementation_digest": zero,
-            "resource_manifest_digest": zero,
-            "projection_policy_digest": zero,
-            "alignment_policy_digest": zero,
-            "component_closure": [
-                {"name": "adapter-command", "digest": zero},
-                {"name": "spacy-profile", "digest": zero},
-            ],
-            "output_config_digest": zero,
-            "protocol_limits": limits,
-        }
-        document = {
-            "record": "document",
-            "batch_id": 0,
-            "document_ordinal": 0,
-            "input_id": 9,
-            "kind": "sentence",
-            "text": "Café",
-            "provenance": {
-                "source_identity": zero,
-                "document_identity": 1,
-                "paragraph_identity": None,
-                "metadata_digest": zero,
-            },
-        }
+        header = _header(
+            "nfc-admitted-buffer",
+            [{"key": "text", "kind": "scalar"}],
+            profile="tokenize",
+            language="fr",
+            normalization="nfc",
+        )
         token = FakeToken("Café", 0, morph=FakeMorph({}))
         doc = FakeDoc("Café", [token], [FakeSpan((token,), 0, 4)])
         loaded = LoadedPipeline(
@@ -787,19 +619,7 @@ class AdapterProtocolTests(unittest.TestCase):
             component_closure=({"name": "spacy-profile", "digest": zero},),
             output_config_digest=zero,
         )
-        records = [
-            header,
-            {"record": "batch_begin", "batch_id": 0, "document_count": 1},
-            document,
-            {"record": "batch_end", "batch_id": 0},
-        ]
-        stdin = io.BytesIO(
-            b"".join(
-                json.dumps(record, ensure_ascii=False, separators=(",", ":")).encode()
-                + b"\n"
-                for record in records
-            )
-        )
+        stdin = io.BytesIO(_batch(header, 9, "Café"))
         stdout = io.BytesIO()
         serve(
             stdin,

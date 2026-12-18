@@ -5,7 +5,7 @@ use axum::{Router, body::Body, http::Request};
 use http_body_util::BodyExt;
 use lingrep_core::token_match::TokenInfo;
 use lingrep_web::revision::WorkbenchId;
-use lingrep_web::state::{Config, DetailLimits, RequestStore};
+use lingrep_web::state::RequestStore;
 use tower::ServiceExt;
 
 use crate::v6_support::runtime_fixture;
@@ -24,19 +24,8 @@ async fn compact_kwic_defers_token_inspection_and_decodes_retained_rows() {
                 .with_kana(""),
         ]],
     );
-    let store = RequestStore::with_runtime(
-        Config {
-            dict_path: None,
-            corpora: Vec::new(),
-            input_format: None,
-            markdown: lingrep_core::corpus::MarkdownReaderConfig::new(
-                lingrep_core::corpus::SectionPolicy::default(),
-            ),
-            max_record_bytes: lingrep_core::execution::DEFAULT_MAX_INPUT_RECORD_BYTES,
-            detail_limits: DetailLimits { max_kwic: 10 },
-        },
-        Arc::clone(&runtime),
-    );
+    let store =
+        RequestStore::with_runtime(crate::v6_support::runtime_config(10), Arc::clone(&runtime));
     let workbench = WorkbenchId::new("inspection");
     let slot = store
         .corpora

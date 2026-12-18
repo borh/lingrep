@@ -1143,13 +1143,7 @@ fn web_question_replays_pattern_document_and_vector_selections() {
         "# newdoc id = first\n1\twalk\twalk\tVERB\t_\t_\t0\troot\t_\t_\n\n# newdoc id = second\n1\tstroll\tstroll\tVERB\t_\t_\t0\troot\t_\t_\n"
     ).unwrap();
     fs::write(&vectors, "2 2\nwalk 1 0\nstroll 1 0\n").unwrap();
-    let build = lingrep()
-        .args(["corpus", "build", "--output"])
-        .arg(&artifact)
-        .arg(&corpus)
-        .output()
-        .unwrap();
-    assert_success(&build);
+    crate::support::build_corpus(&corpus, &artifact);
     let analysis = lingrep_corpus::CorpusArtifact::open(&artifact)
         .unwrap()
         .analysis_identity()
