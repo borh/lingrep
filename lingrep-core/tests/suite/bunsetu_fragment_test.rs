@@ -276,6 +276,82 @@ fn span_annotations_filter_candidates_before_longest_selection() {
     );
 }
 
+/// Matches `source` over 200 tokens under a right-branching chain as deep as
+/// the sentence, like a long treebank sentence: span `i` covers `[i, 200)`, is
+/// governed by span `i - 1`, and carries `features(i)`.
+fn match_deep_chain(
+    source: &str,
+    features: impl Fn(usize) -> Vec<String>,
+) -> Vec<lingrep_core::fsm::Match> {
+    use lingrep_core::token_match::{SentenceSpan, SpanAnnotations};
+    let tokens = 200;
+    let spans = (0..tokens)
+        .map(|start| SentenceSpan {
+            annotations: Some(Box::new(SpanAnnotations {
+                features: features(start),
+                ..SpanAnnotations::default()
+            })),
+            kind: "phrase".into(),
+            start,
+            end: tokens,
+            head: None,
+            governor: start.checked_sub(1),
+            label: Some("X".into()),
+        })
+        .collect();
+    let catalog = compile_catalog(
+        PatternSource::named("spans", source),
+        CompileLimits::default(),
+    )
+    .expect("the span catalog compiles")
+    .matcher;
+    let text = SchemaAttribute::new("text", AttributeKind::Scalar).expect("text is a portable key");
+    let bound = catalog
+        .bind(&TokenSchema::new([text]).expect("one attribute is a valid schema"))
+        .expect("the schema supplies text");
+    let words = BoundTokenSentence::from_projected_values(
+        bound.projection(),
+        tokens,
+        vec![Some("x".into()); tokens * bound.projection().len()],
+    )
+    .expect("the values follow the projection")
+    .with_spans(spans)
+    .expect("the chain is a valid span forest");
+    bound
+        .find_matches(&words)
+        .expect("the work budget admits the query")
+}
+
+#[test]
+fn span_path_work_per_candidate_scales_with_spans_satisfying_its_metadata() {
+    // Every token pair is a candidate; only spans 149 and 150 carry metadata.
+    let matches = match_deep_chain(
+        r#"edge := (?<g> []) []* (?<d> [])
+             where span(phrase, $g.inside[feature="g"] -> $d.inside[feature="d"])."#,
+        |start| match start {
+            149 => vec!["g".into()],
+            150 => vec!["d".into()],
+            _ => Vec::new(),
+        },
+    );
+    let expected: Vec<_> = (149..199)
+        .map(|g| matched("edge", g, 200, &[("g", g, g + 1), ("d", 199, 200)]))
+        .collect();
+    assert_eq!(matches, expected);
+}
+
+#[test]
+fn a_captured_whole_span_repeat_draws_candidates_from_the_spans() {
+    let matches = match_deep_chain(
+        r#"tagged := (?<s> []+) where span(phrase, $s.whole[feature="f=a"])."#,
+        |_| vec!["f=a".into()],
+    );
+    let expected: Vec<_> = (0..200)
+        .map(|start| matched("tagged", start, 200, &[("s", start, 200)]))
+        .collect();
+    assert_eq!(matches, expected);
+}
+
 #[test]
 fn a_span_constraint_written_on_a_fragment_is_reported_at_that_annotation() {
     let source = r#"defaults

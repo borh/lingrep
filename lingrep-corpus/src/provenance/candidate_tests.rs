@@ -6,7 +6,9 @@ use lingrep_core::analysis::{
     TextUnit, TextUnitKind,
 };
 
-use super::candidate::{CandidateSentence, CandidateSurface, decode, encode, from_analysis_batch};
+use super::candidate::{
+    CandidateSentence, CandidateSurface, decode, encode, from_analyzed_sentence,
+};
 
 fn fixture() -> Vec<CandidateSentence> {
     vec![
@@ -172,10 +174,16 @@ fn canonical_sudachi_batches_round_trip_through_candidate_provenance() {
                     let batch = session
                         .analyze_bounded_batch(vec![input], &projection)
                         .unwrap();
-                    let candidate = from_analysis_batch(&batch).unwrap();
+                    let [analyzed] = batch.inputs() else {
+                        panic!("expected one analyzed input");
+                    };
+                    let candidate = analyzed
+                        .sentences()
+                        .iter()
+                        .map(|sentence| from_analyzed_sentence(analyzed.input(), sentence).unwrap())
+                        .collect::<Vec<_>>();
                     assert_eq!(decode(&encode(&candidate).unwrap()).unwrap(), candidate);
 
-                    let analyzed = &batch.inputs()[0];
                     assert_eq!(candidate.len(), analyzed.sentences().len());
                     for (stored, sentence) in candidate.iter().zip(analyzed.sentences()) {
                         assert_eq!(
@@ -240,6 +248,7 @@ fn streamed_sentence_decode_returns_the_selected_value_within_its_limit(tc: hege
         _ => tc.draw(g::integers::<usize>()),
     };
     let encoded = encode(&sentences).unwrap();
+    assert_eq!(decode(&encoded).unwrap(), sentences);
     let actual =
         super::candidate::decode_sentence_bounded(&encoded[..], encoded.len(), selected, limit)
             .unwrap();
@@ -354,7 +363,7 @@ fn unselected_invalid_utf8_requires_full_verification(tc: hegel::TestCase) {
 }
 
 #[test]
-fn streamed_sentence_decode_rejects_invalid_counts_ranges_and_trailing_payloads() {
+fn both_decoders_reject_invalid_counts_ranges_and_trailing_payloads() {
     let cases: &[(&str, &[u8])] = &[
         ("noncanonical count", &[0x81, 0, 0, 0]),
         ("overflowing count", &[0xff; 10]),
@@ -372,11 +381,22 @@ fn streamed_sentence_decode_rejects_invalid_counts_ranges_and_trailing_payloads(
             "source end overflow",
             &[1, 1, b'a', 1, 0xff, 0xff, 0xff, 0xff, 0x0f, 1, 0, 1],
         ),
+        (
+            "word end overflow",
+            &[1, 1, b'a', 1, 0, 1, 0xff, 0xff, 0xff, 0xff, 0x0f, 1],
+        ),
+        (
+            "word start overflow",
+            &[
+                1, 2, b'a', b'b', 2, 0, 1, 0, 0xff, 0xff, 0xff, 0xff, 0x0f, 0, 1, 1, 1,
+            ],
+        ),
         ("mid-codepoint start", &[1, 2, 0xc3, 0xa9, 1, 1, 1, 0, 1]),
         ("trailing raw bytes", &[1, 0, 0, 0]),
     ];
     for (label, raw) in cases {
         let encoded = frame(raw);
+        assert!(decode(&encoded).is_err(), "{label}");
         assert!(
             super::candidate::decode_sentence_bounded(&encoded[..], encoded.len(), 0, usize::MAX,)
                 .is_err(),

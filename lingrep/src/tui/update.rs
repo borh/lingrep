@@ -1,9 +1,38 @@
-use crate::tui::command::Command;
+use crate::tui::command::{Command, IoJob, PageRequest};
 use crate::tui::message::{ExplorerMessage, UiMsg};
 use crate::tui::model::{Model, PlaygroundResult};
 use crate::tui::types::ErrorCode;
 use crate::tui::types::{AppMode, Detail, LoadStatus, PatternId, Tab, TaskKind};
 use crossterm::event::{KeyCode, KeyModifiers, MouseEventKind};
+
+impl PageRequest {
+    fn install<T: serde::de::DeserializeOwned>(
+        self,
+        rows: Result<Vec<T>, String>,
+        task: &mut crate::tui::model::SubTaskLoadState,
+        result: Option<&mut crate::tui::cache::PagedResult<T>>,
+        mode: &mut AppMode,
+    ) {
+        if task.active_request_id() != Some(self.key.0)
+            || task.page_request_id != Some(self.page_request_id)
+        {
+            return;
+        }
+        task.page_request_id = None;
+        match rows {
+            Ok(window) => {
+                if let Some(result) = result {
+                    result.install_window(self.start, window);
+                }
+            }
+            Err(error) => {
+                *mode = AppMode::Error {
+                    message: format!("failed to read result page: {error}"),
+                }
+            }
+        }
+    }
+}
 
 pub fn update(msg: ExplorerMessage, mut model: Model) -> (Model, Option<Command>) {
     match msg {
@@ -11,10 +40,10 @@ pub fn update(msg: ExplorerMessage, mut model: Model) -> (Model, Option<Command>
 
         ExplorerMessage::PatternFileChanged(change) => (
             model,
-            Some(Command::ReloadPatternFile {
+            Some(Command::Io(IoJob::ReloadPatternFile {
                 path: change.path,
                 reload_count: change.reload_count,
-            }),
+            })),
         ),
 
         ExplorerMessage::PatternFileLoaded {
@@ -58,22 +87,13 @@ pub fn update(msg: ExplorerMessage, mut model: Model) -> (Model, Option<Command>
             }
 
             model.tasks.pattern.displayed_request_id = Some(request_id);
-            if model.cache.frequencies.get(&request_id).is_none() {
-                model
-                    .cache
-                    .frequencies
-                    .put(request_id, std::collections::HashMap::new());
-            }
-
-            let pids: Vec<(crate::tui::types::PatternId, u64)> = delta_counts
-                .into_iter()
-                .map(|(name, count)| (model.patterns.intern(&name), count))
-                .collect();
-
-            if let Some(freqs) = model.cache.frequencies.get_mut(&request_id) {
-                for (pid, delta) in pids {
-                    *freqs.entry(pid).or_insert(0) += delta;
-                }
+            let freqs = model
+                .cache
+                .frequencies
+                .get_or_insert_mut(request_id, Default::default);
+            for (name, delta) in delta_counts {
+                let pid = model.patterns.intern(&name);
+                *freqs.entry(pid).or_default() += delta;
             }
 
             (model, None)
@@ -130,8 +150,7 @@ pub fn update(msg: ExplorerMessage, mut model: Model) -> (Model, Option<Command>
                 return (model, None);
             }
             model.tasks.surface.received_lines = result.len();
-            model.cache.surface.clear();
-            model.cache.surface.put((request_id, pattern_id), result);
+            model.cache.surface.show((request_id, pattern_id), result);
             model.scroll.surface.offset = 0;
             model.tasks.surface.page_request_id = None;
             model.tasks.surface.status = LoadStatus::Complete;
@@ -140,31 +159,13 @@ pub fn update(msg: ExplorerMessage, mut model: Model) -> (Model, Option<Command>
             (model, None)
         }
 
-        ExplorerMessage::SurfaceWindowLoaded {
-            request_id,
-            pattern_id,
-            page_request_id,
-            window_start,
-            result,
-        } => {
-            if model.tasks.surface.active_request_id() != Some(request_id)
-                || model.tasks.surface.page_request_id != Some(page_request_id)
-            {
-                return (model, None);
-            }
-            model.tasks.surface.page_request_id = None;
-            match result {
-                Ok(window) => {
-                    if let Some(entry) = model.cache.surface.get_mut(&(request_id, pattern_id)) {
-                        entry.install_window(window_start, window);
-                    }
-                }
-                Err(error) => {
-                    model.mode = AppMode::Error {
-                        message: format!("failed to read result page: {error}"),
-                    };
-                }
-            }
+        ExplorerMessage::SurfaceWindowLoaded(page, rows) => {
+            page.install(
+                rows,
+                &mut model.tasks.surface,
+                model.cache.surface.get_mut(page.key),
+                &mut model.mode,
+            );
             (model, None)
         }
 
@@ -177,8 +178,7 @@ pub fn update(msg: ExplorerMessage, mut model: Model) -> (Model, Option<Command>
                 return (model, None);
             }
             model.tasks.kwic.received_lines = result.len();
-            model.cache.kwic.clear();
-            model.cache.kwic.put((request_id, pattern_id), result);
+            model.cache.kwic.show((request_id, pattern_id), result);
             model.scroll.context.offset = 0;
             model.selected_kwic_line = 0;
             model.tasks.kwic.page_request_id = None;
@@ -188,31 +188,13 @@ pub fn update(msg: ExplorerMessage, mut model: Model) -> (Model, Option<Command>
             (model, None)
         }
 
-        ExplorerMessage::KwicWindowLoaded {
-            request_id,
-            pattern_id,
-            page_request_id,
-            window_start,
-            result,
-        } => {
-            if model.tasks.kwic.active_request_id() != Some(request_id)
-                || model.tasks.kwic.page_request_id != Some(page_request_id)
-            {
-                return (model, None);
-            }
-            model.tasks.kwic.page_request_id = None;
-            match result {
-                Ok(window) => {
-                    if let Some(entry) = model.cache.kwic.get_mut(&(request_id, pattern_id)) {
-                        entry.install_window(window_start, window);
-                    }
-                }
-                Err(error) => {
-                    model.mode = AppMode::Error {
-                        message: format!("failed to read result page: {error}"),
-                    };
-                }
-            }
+        ExplorerMessage::KwicWindowLoaded(page, rows) => {
+            page.install(
+                rows,
+                &mut model.tasks.kwic,
+                model.cache.kwic.get_mut(page.key),
+                &mut model.mode,
+            );
             (model, None)
         }
 
@@ -664,49 +646,8 @@ mod tests {
 
     fn run_window_command(model: Model, cmd: Option<Command>) -> Model {
         match cmd {
-            Some(Command::LoadKwicWindow {
-                request_id,
-                pattern_id,
-                page_request_id,
-                store,
-                start,
-            }) => {
-                let result = store
-                    .read_window(start as u64, crate::tui::paged_store::DEFAULT_PAGE_ROWS)
-                    .map_err(|error| error.to_string());
-                let (model, next) = update(
-                    ExplorerMessage::KwicWindowLoaded {
-                        request_id,
-                        pattern_id,
-                        page_request_id,
-                        window_start: start,
-                        result,
-                    },
-                    model,
-                );
-                assert!(next.is_none());
-                model
-            }
-            Some(Command::LoadSurfaceWindow {
-                request_id,
-                pattern_id,
-                page_request_id,
-                store,
-                start,
-            }) => {
-                let result = store
-                    .read_window(start as u64, crate::tui::paged_store::DEFAULT_PAGE_ROWS)
-                    .map_err(|error| error.to_string());
-                let (model, next) = update(
-                    ExplorerMessage::SurfaceWindowLoaded {
-                        request_id,
-                        pattern_id,
-                        page_request_id,
-                        window_start: start,
-                        result,
-                    },
-                    model,
-                );
+            Some(Command::Io(job)) => {
+                let (model, next) = update(job.execute(), model);
                 assert!(next.is_none());
                 model
             }
@@ -723,7 +664,7 @@ mod tests {
         model.selected_kwic_line = selected;
         model.scroll.context.offset = selected;
         model.tasks.kwic.displayed_request_id = Some(RequestId(90));
-        model.cache.kwic.put(
+        model.cache.kwic.show(
             (RequestId(90), pattern),
             PagedResult::from_rows(
                 &(0..rows)
@@ -769,7 +710,10 @@ mod tests {
         assert_eq!(model.scroll.context.offset, 256);
         assert!(matches!(
             cmd,
-            Some(Command::LoadKwicWindow { start: 256, .. })
+            Some(Command::Io(IoJob::LoadKwicWindow(
+                PageRequest { start: 256, .. },
+                _
+            )))
         ));
         let model = run_window_command(model, cmd);
         let view = crate::tui::model::derive_viewmodel(&model, 30);
@@ -782,7 +726,10 @@ mod tests {
         assert_eq!(model.scroll.context.offset, 255);
         assert!(matches!(
             cmd,
-            Some(Command::LoadKwicWindow { start: 255, .. })
+            Some(Command::Io(IoJob::LoadKwicWindow(
+                PageRequest { start: 255, .. },
+                _
+            )))
         ));
         let model = run_window_command(model, cmd);
         let view = crate::tui::model::derive_viewmodel(&model, 30);
@@ -824,7 +771,7 @@ mod tests {
             model,
         );
 
-        assert!(model.cache.surface.is_empty());
+        assert!(model.cache.surface.get((RequestId(7), pattern)).is_none());
         assert_eq!(model.tasks.surface.status, LoadStatus::Idle);
         assert_eq!(model.tasks.surface.displayed_request_id, None);
     }
@@ -887,8 +834,8 @@ mod tests {
                 model,
             );
         }
-        assert_eq!(model.cache.kwic.len(), 1);
-        assert!(model.cache.kwic.contains(&(RequestId(2), pattern)));
+        assert!(model.cache.kwic.get((RequestId(1), pattern)).is_none());
+        assert!(model.cache.kwic.get((RequestId(2), pattern)).is_some());
     }
 
     #[test]
@@ -927,7 +874,7 @@ mod tests {
     fn scrolling_back_to_the_resident_window_supersedes_the_pending_load() {
         let model = paged_kwic_model(300, 0);
         let (model, down) = update(ExplorerMessage::Ui(UiMsg::ScrollDown), model);
-        assert!(matches!(down, Some(Command::LoadKwicWindow { .. })));
+        assert!(matches!(down, Some(Command::Io(IoJob::LoadKwicWindow(..)))));
 
         let (model, up) = update(ExplorerMessage::Ui(UiMsg::ScrollUp), model);
 
@@ -939,29 +886,23 @@ mod tests {
     fn stale_window_load_reply_is_ignored_after_newer_scroll() {
         let model = paged_kwic_model(300, 10);
         let (model, cmd1) = update(ExplorerMessage::Ui(UiMsg::ScrollDown), model);
-        let Some(Command::LoadKwicWindow {
-            request_id,
-            pattern_id,
-            page_request_id: stale_page_id,
-            ..
-        }) = cmd1
-        else {
+        let Some(Command::Io(IoJob::LoadKwicWindow(stale, _))) = cmd1 else {
             panic!("expected first window command");
         };
         let (model, cmd2) = update(ExplorerMessage::Ui(UiMsg::ScrollDown), model);
         assert!(matches!(
             cmd2,
-            Some(Command::LoadKwicWindow { start: 12, .. })
+            Some(Command::Io(IoJob::LoadKwicWindow(
+                PageRequest { start: 12, .. },
+                _
+            )))
         ));
 
         // Stale reply from first scroll must not overwrite window or clear pending page id.
         let (model, _) = update(
-            ExplorerMessage::KwicWindowLoaded {
-                request_id,
-                pattern_id,
-                page_request_id: stale_page_id,
-                window_start: 11,
-                result: Ok(vec![KwicLine {
+            ExplorerMessage::KwicWindowLoaded(
+                stale,
+                Ok(vec![KwicLine {
                     sentence_ordinal: 0,
                     pre: "stale".into(),
                     key: "stale".into(),
@@ -969,7 +910,7 @@ mod tests {
                     match_start: 0,
                     match_end: 1,
                 }]),
-            },
+            ),
             model,
         );
         assert!(model.tasks.kwic.page_request_id.is_some());
@@ -1601,10 +1542,10 @@ mod tests {
         assert_eq!(model.pattern_draft, "old := [text=犬].");
         assert!(matches!(
             command,
-            Some(Command::ReloadPatternFile {
+            Some(Command::Io(IoJob::ReloadPatternFile {
                 path: ref cmd_path,
                 reload_count: 1,
-            }) if cmd_path == &path
+            })) if cmd_path == &path
         ));
 
         // Step 2: PatternFileLoaded(Ok) updates draft and emits StartPattern.

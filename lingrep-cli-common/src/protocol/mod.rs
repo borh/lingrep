@@ -35,37 +35,16 @@ macro_rules! define_protocol_envelope {
         $(, extra_derives = [$($extra:path),* $(,)?])?
         $(,)?
     ) => {
-        $(#[$meta])*
-        #[derive(
-            Clone,
-            Debug,
-            PartialEq,
-            $($($extra,)*)?
-            serde::Serialize,
-            serde::Deserialize,
-            schemars::JsonSchema,
-        )]
-        pub struct $name {
-            #[serde(deserialize_with = "deserialize_schema")]
-            pub schema: String,
-            #[serde(flatten)]
-            pub event: $event,
-        }
+        $crate::define_protocol_envelope!(
+            @define $(#[$meta])* $name, $event, $schema,
+            [$($($extra,)*)?], [#[serde(deserialize_with = "deserialize_schema")]],
+            event: $event => event
+        );
 
         fn deserialize_schema<'de, D: serde::Deserializer<'de>>(
             deserializer: D,
         ) -> Result<String, D::Error> {
             $crate::protocol::deserialize_expected_schema($schema, $error, deserializer)
-        }
-
-        impl $name {
-            #[must_use]
-            pub fn new(event: $event) -> Self {
-                Self {
-                    schema: $schema.into(),
-                    event,
-                }
-            }
         }
     };
     (
@@ -75,31 +54,10 @@ macro_rules! define_protocol_envelope {
         $(, extra_derives = [$($extra:path),* $(,)?])?
         $(,)?
     ) => {
-        $(#[$meta])*
-        #[derive(
-            Clone,
-            Debug,
-            PartialEq,
-            $($($extra,)*)?
-            serde::Serialize,
-            serde::Deserialize,
-            schemars::JsonSchema,
-        )]
-        pub struct $name {
-            pub schema: String,
-            #[serde(flatten)]
-            pub event: $event,
-        }
-
-        impl $name {
-            #[must_use]
-            pub fn new(data: $data) -> Self {
-                Self {
-                    schema: $schema.into(),
-                    event: $event::$variant(data),
-                }
-            }
-        }
+        $crate::define_protocol_envelope!(
+            @define $(#[$meta])* $name, $event, $schema,
+            [$($($extra,)*)?], [], data: $data => $event::$variant(data)
+        );
     };
     (
         $(#[$meta:meta])*
@@ -108,17 +66,27 @@ macro_rules! define_protocol_envelope {
         $(, extra_derives = [$($extra:path),* $(,)?])?
         $(,)?
     ) => {
+        $crate::define_protocol_envelope!(
+            @define $(#[$meta])* $name, $event, $schema,
+            [$($($extra,)*)?], [], event: $event => event
+        );
+    };
+    (
+        @define $(#[$meta:meta])* $name:ident, $event:ty, $schema:expr,
+        [$($extra:path,)*], [$(#[$attr:meta])*], $arg:ident: $input:ty => $value:expr
+    ) => {
         $(#[$meta])*
         #[derive(
             Clone,
             Debug,
             PartialEq,
-            $($($extra,)*)?
+            $($extra,)*
             serde::Serialize,
             serde::Deserialize,
             schemars::JsonSchema,
         )]
         pub struct $name {
+            $(#[$attr])*
             pub schema: String,
             #[serde(flatten)]
             pub event: $event,
@@ -126,10 +94,10 @@ macro_rules! define_protocol_envelope {
 
         impl $name {
             #[must_use]
-            pub fn new(event: $event) -> Self {
+            pub fn new($arg: $input) -> Self {
                 Self {
                     schema: $schema.into(),
-                    event,
+                    event: $value,
                 }
             }
         }

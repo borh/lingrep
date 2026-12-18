@@ -10,32 +10,17 @@ pub(crate) fn contract() -> super::discovery::ContractSpec {
         &["matches", "summarize"],
         "Canonical query run, definition, result, and completion records.",
         StreamShape::Phased {
-            phases: &[
-                StreamPhase {
-                    name: "run",
-                    events: &["run"],
-                    min: 1,
-                    max: Some(1),
-                },
-                StreamPhase {
-                    name: "definitions",
-                    events: &["definition"],
-                    min: 0,
-                    max: None,
-                },
-                StreamPhase {
-                    name: "results",
-                    events: &["match", "document", "section", "metadata_value", "summary"],
-                    min: 0,
-                    max: None,
-                },
-                StreamPhase {
-                    name: "complete",
-                    events: &["complete"],
-                    min: 1,
-                    max: Some(1),
-                },
-            ],
+            phases: const {
+                &[
+                    StreamPhase::RUN,
+                    StreamPhase::many("definitions", &["definition"]),
+                    StreamPhase::many(
+                        "results",
+                        &["match", "document", "section", "metadata_value", "summary"],
+                    ),
+                    StreamPhase::COMPLETE,
+                ]
+            },
         },
         Channel::Stdout,
         "Canonical corpus and authored-definition order.",

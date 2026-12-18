@@ -8,9 +8,32 @@ use crate::tui::paged_store::{DEFAULT_PAGE_ROWS, PagedStore};
 #[derive(Debug, Clone)]
 pub struct ResultCache {
     pub frequencies: LruCache<RequestId, HashMap<PatternId, u64>>,
-    pub(crate) surface: LruCache<(RequestId, PatternId), PagedResult<SurfaceEntry>>,
-    pub(crate) kwic: LruCache<(RequestId, PatternId), PagedResult<KwicLine>>,
+    pub(crate) surface: Displayed<SurfaceEntry>,
+    pub(crate) kwic: Displayed<KwicLine>,
     pub config: CacheConfig,
+}
+
+type DetailKey = (RequestId, PatternId);
+
+#[derive(Debug, Clone)]
+pub(crate) struct Displayed<T> {
+    current: Option<(DetailKey, PagedResult<T>)>,
+}
+
+impl<T> Displayed<T> {
+    pub(crate) fn show(&mut self, key: DetailKey, result: PagedResult<T>) {
+        self.current = Some((key, result));
+    }
+
+    pub(crate) fn get(&self, key: DetailKey) -> Option<&PagedResult<T>> {
+        let (active, result) = self.current.as_ref()?;
+        (*active == key).then_some(result)
+    }
+
+    pub(crate) fn get_mut(&mut self, key: DetailKey) -> Option<&mut PagedResult<T>> {
+        let (active, result) = self.current.as_mut()?;
+        (*active == key).then_some(result)
+    }
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
@@ -47,13 +70,6 @@ where
         usize::try_from(self.store.len()).unwrap_or(usize::MAX)
     }
 
-    /// Returns the clamped window start if `start` differs from the currently
-    /// loaded window, or `None` when the requested window is already resident.
-    pub(crate) fn window_start_to_load(&self, start: usize) -> Option<usize> {
-        let clamped = start.min(self.len().saturating_sub(1));
-        (clamped != self.window_start).then_some(clamped)
-    }
-
     pub(crate) fn install_window(&mut self, window_start: usize, window: Vec<T>) {
         self.window_start = window_start;
         self.window = window;
@@ -78,6 +94,7 @@ where
 #[derive(Debug, Clone)]
 pub struct CacheConfig {
     pub max_requests: usize,
+    /// Retained for API compatibility. Each detail view holds one result.
     pub max_patterns_per_request: usize,
 }
 
@@ -92,23 +109,12 @@ impl Default for CacheConfig {
 
 impl ResultCache {
     pub fn new(config: CacheConfig) -> Self {
-        // `NonZeroUsize::new(1)` is always `Some` (1 is non-zero); this single
-        // binding supplies every capacity fallback below without an unwrap.
-        #[expect(
-            clippy::unwrap_used,
-            reason = "1 is non-zero, so `NonZeroUsize::new(1)` is always `Some`"
-        )]
-        let one = NonZeroUsize::new(1).unwrap();
-        let pattern_cache_cap = config
-            .max_requests
-            .saturating_mul(config.max_patterns_per_request)
-            .max(1);
         Self {
             frequencies: LruCache::new(
-                NonZeroUsize::new(config.max_requests.max(1)).unwrap_or(one),
+                NonZeroUsize::new(config.max_requests).unwrap_or(NonZeroUsize::MIN),
             ),
-            surface: LruCache::new(NonZeroUsize::new(pattern_cache_cap).unwrap_or(one)),
-            kwic: LruCache::new(NonZeroUsize::new(pattern_cache_cap).unwrap_or(one)),
+            surface: Displayed { current: None },
+            kwic: Displayed { current: None },
             config,
         }
     }
@@ -160,56 +166,30 @@ mod tests {
     }
 
     #[test]
-    fn default_cache_applies_request_and_pattern_capacities() {
+    fn default_cache_retains_request_history_and_starts_without_details() {
         let cache = ResultCache::default();
         assert_eq!(cache.config.max_requests, 5);
         assert_eq!(cache.config.max_patterns_per_request, 50);
         assert_eq!(cache.frequencies.cap().get(), 5);
-        assert_eq!(cache.surface.cap().get(), 250);
-        assert_eq!(cache.kwic.cap().get(), 250);
+        assert!(cache.surface.current.is_none());
+        assert!(cache.kwic.current.is_none());
     }
 
     #[test]
-    fn test_surface_cache() {
+    fn displayed_rows_require_both_the_request_and_pattern() {
         let mut cache = make_cache();
-
-        let entry = SurfaceEntry {
-            form: "だ".to_string(),
-            count: 10,
-        };
-        cache.surface.put(
-            (RequestId(1), PatternId(0)),
-            PagedResult::from_rows(std::slice::from_ref(&entry)),
+        let key = (RequestId(1), PatternId(0));
+        cache.surface.show(
+            key,
+            PagedResult::from_rows(&[SurfaceEntry {
+                form: "だ".into(),
+                count: 10,
+            }]),
         );
-
-        let result = cache.surface.get(&(RequestId(1), PatternId(0)));
-        assert!(result.is_some());
-        let entries = result.unwrap();
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries.window[0].form, "だ");
-    }
-
-    #[test]
-    fn test_kwic_cache() {
-        let mut cache = make_cache();
-
-        let kwic = KwicLine {
-            sentence_ordinal: 0,
-            pre: "前".to_string(),
-            key: "だ".to_string(),
-            post: "後".to_string(),
-            match_start: 0,
-            match_end: 0,
-        };
-        cache.kwic.put(
-            (RequestId(1), PatternId(0)),
-            PagedResult::from_rows(&[kwic]),
-        );
-
-        let result = cache.kwic.get(&(RequestId(1), PatternId(0)));
-        assert!(result.is_some());
-        let lines = result.unwrap();
-        assert_eq!(lines.len(), 1);
-        assert_eq!(lines.window[0].key, "だ");
+        assert!(cache.surface.get((RequestId(2), key.1)).is_none());
+        assert!(cache.surface.get_mut((key.0, PatternId(1))).is_none());
+        let result = cache.surface.get(key).unwrap();
+        assert_eq!(result.len(), 1);
+        assert_eq!(result.window[0].form, "だ");
     }
 }

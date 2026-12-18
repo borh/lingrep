@@ -14,50 +14,17 @@ pub(crate) fn contract() -> super::discovery::ContractSpec {
         &["corpus disk"],
         "Sizes and status of prepared artifacts, count tables, staging leftovers and caches.",
         StreamShape::Phased {
-            phases: &[
-                StreamPhase {
-                    name: "run",
-                    events: &["run"],
-                    min: 1,
-                    max: Some(1),
-                },
-                StreamPhase {
-                    name: "sources",
-                    events: &["source"],
-                    min: 0,
-                    max: None,
-                },
-                StreamPhase {
-                    name: "realizations",
-                    events: &["realization"],
-                    min: 0,
-                    max: None,
-                },
-                StreamPhase {
-                    name: "tables",
-                    events: &["table"],
-                    min: 0,
-                    max: None,
-                },
-                StreamPhase {
-                    name: "leftovers",
-                    events: &["leftover"],
-                    min: 0,
-                    max: None,
-                },
-                StreamPhase {
-                    name: "caches",
-                    events: &["cache"],
-                    min: 0,
-                    max: None,
-                },
-                StreamPhase {
-                    name: "complete",
-                    events: &["complete"],
-                    min: 1,
-                    max: Some(1),
-                },
-            ],
+            phases: const {
+                &[
+                    StreamPhase::RUN,
+                    StreamPhase::many("sources", &["source"]),
+                    StreamPhase::many("realizations", &["realization"]),
+                    StreamPhase::many("tables", &["table"]),
+                    StreamPhase::many("leftovers", &["leftover"]),
+                    StreamPhase::many("caches", &["cache"]),
+                    StreamPhase::COMPLETE,
+                ]
+            },
         },
         Channel::Stdout,
         "Bytewise path order within each phase; sources by name.",

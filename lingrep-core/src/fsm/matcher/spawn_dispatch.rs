@@ -515,22 +515,18 @@ mod soundness_tests {
         tokens
     }
 
-    /// The lemma the whole dispatcher rests on. Scheme A's canonical atom is a
-    /// conjunct of its group's predicate — every `CompiledPredicate` is a
-    /// conjunction, because a multi-branch token test compiles to an
-    /// alternation of one-token branches — so an atom miss is a predicate
-    /// miss, and the dispatcher may skip the group without evaluating it.
     #[test]
-    fn canonical_atom_miss_implies_predicate_miss() {
-        let mut checked = 0usize;
+    fn dispatch_misses_and_proved_hits_agree_with_full_predicates() {
+        let mut misses = 0;
+        let mut proved_hits = 0;
         for (name, source) in crate::testing::catalogs::tracked_catalog_sources() {
             let compiled = compile_catalog(
                 PatternSource::named(&name, &source),
                 CompileLimits::default(),
             )
             .unwrap();
-            let predicates = compiled.matcher.predicates_for_test().clone();
-            let dense = compiled.matcher.dense_for_test().clone();
+            let predicates = compiled.matcher.predicates_for_test();
+            let dense = compiled.matcher.dense_for_test();
             let groups = dense.spawn_table.groups_for_test();
 
             let values: Vec<(TokenAttributeIndex, String)> = groups
@@ -547,80 +543,34 @@ mod soundness_tests {
 
             for token in probe_tokens(&values) {
                 let tokens = [token];
-                let session = PredicateSession::new_unmemoized(&predicates);
+                let session = PredicateSession::new_unmemoized(predicates);
                 for (predicate, descriptor) in &groups {
-                    let Some(atom) = descriptor.scheme_a.as_ref() else {
-                        continue;
-                    };
-                    if finite_atom_matches(atom, &tokens[0]) {
-                        continue;
-                    }
-                    assert!(
-                        !session.matches_at_spawn(*predicate, &tokens, 0),
-                        "{name}: canonical atom missed but the predicate matched: \
-                         {descriptor:?} on {:?}",
-                        tokens[0]
-                    );
-                    checked += 1;
-                }
-            }
-        }
-        assert!(checked > 100, "vacuous soundness check: {checked}");
-    }
-
-    /// Converse soundness lemma for `is_proved_by_dispatch`: whenever a spawn
-    /// group is marked dispatch-proved and its indexed `scheme_a` atom matches
-    /// (or it is an empty predicate), the full predicate must match without
-    /// re-evaluating `matches_at_spawn`.
-    #[test]
-    fn proved_by_dispatch_hit_implies_predicate_match() {
-        let mut checked = 0usize;
-        for (name, source) in crate::testing::catalogs::tracked_catalog_sources() {
-            let compiled = compile_catalog(
-                PatternSource::named(&name, &source),
-                CompileLimits::default(),
-            )
-            .unwrap();
-            let predicates = compiled.matcher.predicates_for_test().clone();
-            let dense = compiled.matcher.dense_for_test().clone();
-            let groups = dense.spawn_table.groups_for_test();
-
-            let values: Vec<(TokenAttributeIndex, String)> = groups
-                .iter()
-                .filter_map(|(_, descriptor)| descriptor.scheme_a.as_ref())
-                .flat_map(|atom| {
-                    let attribute = TokenAttributeIndex::from_attribute_key(atom.attribute.key())
-                        .expect("test predicates use physical fixture keys");
-                    atom.values
-                        .iter()
-                        .map(move |value| (attribute, value.to_string()))
-                })
-                .collect();
-
-            for token in probe_tokens(&values) {
-                let tokens = [token];
-                let session = PredicateSession::new_unmemoized(&predicates);
-                for (predicate, descriptor) in &groups {
-                    if !predicates.is_proved_by_dispatch(*predicate) {
+                    let hit = descriptor
+                        .scheme_a
+                        .as_ref()
+                        .is_none_or(|atom| finite_atom_matches(atom, &tokens[0]));
+                    // Every indexed atom is a required conjunct. A hit alone
+                    // suffices only for predicates proved by dispatch.
+                    if !hit {
+                        misses += 1;
+                    } else if predicates.is_proved_by_dispatch(*predicate) {
+                        proved_hits += 1;
+                    } else {
                         continue;
                     }
-                    let dispatch_hit = match descriptor.scheme_a.as_ref() {
-                        Some(atom) => finite_atom_matches(atom, &tokens[0]),
-                        None => true,
-                    };
-                    if !dispatch_hit {
-                        continue;
-                    }
-                    assert!(
+                    assert_eq!(
                         session.matches_at_spawn(*predicate, &tokens, 0),
-                        "{name}: dispatch-proved group hit but predicate missed: \
-                         {descriptor:?} on {:?}",
+                        hit,
+                        "{name}: {descriptor:?} on {:?}",
                         tokens[0]
                     );
-                    checked += 1;
                 }
             }
         }
-        assert!(checked > 100, "vacuous proved-by-dispatch check: {checked}");
+        assert!(misses > 100, "vacuous soundness check: {misses}");
+        assert!(
+            proved_hits > 100,
+            "vacuous proved-by-dispatch check: {proved_hits}"
+        );
     }
 }

@@ -15,38 +15,15 @@ pub(crate) fn contract() -> super::discovery::ContractSpec {
         &["contrast"],
         "Read a count table and rank each pattern's entries by G², UCREL's two-cell log-likelihood, between the document scopes selected by --where and --versus. Each row includes occurrences, rates per million tokens and document counts for both scopes.",
         StreamShape::Phased {
-            phases: &[
-                StreamPhase {
-                    name: "run",
-                    events: &["run"],
-                    min: 1,
-                    max: Some(1),
-                },
-                StreamPhase {
-                    name: "scopes",
-                    events: &["scopes"],
-                    min: 1,
-                    max: Some(1),
-                },
-                StreamPhase {
-                    name: "patterns",
-                    events: &["pattern"],
-                    min: 0,
-                    max: None,
-                },
-                StreamPhase {
-                    name: "rows",
-                    events: &["row"],
-                    min: 0,
-                    max: None,
-                },
-                StreamPhase {
-                    name: "complete",
-                    events: &["complete"],
-                    min: 1,
-                    max: Some(1),
-                },
-            ],
+            phases: const {
+                &[
+                    StreamPhase::RUN,
+                    StreamPhase::once("scopes", &["scopes"]),
+                    StreamPhase::many("patterns", &["pattern"]),
+                    StreamPhase::many("rows", &["row"]),
+                    StreamPhase::COMPLETE,
+                ]
+            },
         },
         Channel::Stdout,
         "One pattern record per pattern in catalog order, then rows: patterns in catalog order; within a pattern, descending g2 with null last, then descending where.count + versus.count, then the group order of `ling summarize`.",

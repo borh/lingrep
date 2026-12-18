@@ -14,62 +14,24 @@ pub(crate) fn contract() -> super::discovery::ContractSpec {
         &["table"],
         "Per-pattern counts under a --where clause, or with --entry (JSON only) one entry's counts per document-metadata value as metadata_value records, or with --by-document the full sparse document-by-entry matrix, read from a count table.",
         StreamShape::Phased {
-            phases: &[
-                StreamPhase {
-                    name: "run",
-                    events: &["run"],
-                    min: 1,
-                    max: Some(1),
-                },
-                StreamPhase {
-                    name: "patterns",
-                    events: &["pattern"],
-                    min: 0,
-                    max: None,
-                },
-                StreamPhase {
-                    name: "subset",
-                    events: &["subset"],
-                    min: 0,
-                    max: Some(1),
-                },
-                StreamPhase {
-                    name: "rows",
-                    events: &["row"],
-                    min: 0,
-                    max: None,
-                },
-                StreamPhase {
-                    name: "metadata_values",
-                    events: &["metadata_value"],
-                    min: 0,
-                    max: None,
-                },
-                StreamPhase {
-                    name: "documents",
-                    events: &["document"],
-                    min: 0,
-                    max: None,
-                },
-                StreamPhase {
-                    name: "entries",
-                    events: &["entry"],
-                    min: 0,
-                    max: None,
-                },
-                StreamPhase {
-                    name: "cells",
-                    events: &["cell"],
-                    min: 0,
-                    max: None,
-                },
-                StreamPhase {
-                    name: "complete",
-                    events: &["complete"],
-                    min: 1,
-                    max: Some(1),
-                },
-            ],
+            phases: const {
+                &[
+                    StreamPhase::RUN,
+                    StreamPhase::many("patterns", &["pattern"]),
+                    StreamPhase {
+                        name: "subset",
+                        events: &["subset"],
+                        min: 0,
+                        max: Some(1),
+                    },
+                    StreamPhase::many("rows", &["row"]),
+                    StreamPhase::many("metadata_values", &["metadata_value"]),
+                    StreamPhase::many("documents", &["document"]),
+                    StreamPhase::many("entries", &["entry"]),
+                    StreamPhase::many("cells", &["cell"]),
+                    StreamPhase::COMPLETE,
+                ]
+            },
         },
         Channel::Stdout,
         "One pattern record per pattern in catalog order (only the --select pattern under --select), then under --key one subset record, then rows: patterns in catalog order; within a pattern, descending count, then the group order of `ling summarize`. Under --entry, the records between run and complete are metadata_value records, in the value order of `ling summarize --by-metadata`. Under --by-document: admitted documents in corpus order, every entry in table order, then nonzero cells in entry order and ascending stable document ID.",

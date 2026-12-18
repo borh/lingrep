@@ -1,7 +1,7 @@
 //! `ling table`: per-pattern counts under `--where`, read from a count table.
 
 use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::Instant;
@@ -35,25 +35,21 @@ use crate::protocol::table::{
 use crate::protocol::{write_jsonl, write_jsonl_buffered};
 use crate::terminal::TerminalArbiter;
 
-const RESIDENT_ROWS: usize = 1 << 20;
-const MERGE_FAN_IN: usize = 16;
+pub(super) const TABLE_SPILL: SpillPolicy = SpillPolicy {
+    max_pending_bytes: usize::MAX,
+    max_pending_keys: 1 << 20,
+    merge_fan_in: 16,
+};
 
-pub(super) fn table_error(error: CountTableError) -> CliError {
-    CliError::from(error)
+pub(super) struct PreparedTable {
+    pub(super) table: CountTable,
+    pub(super) artifact: CorpusArtifact,
+    pub(super) key: CountTableKey,
+    pub(super) table_name: String,
+    _scratch: Option<tempfile::TempDir>,
 }
 
-pub(super) fn count_table_key(
-    artifact: &CorpusArtifact,
-    catalog_fingerprint: &str,
-) -> CountTableKey {
-    CountTableKey {
-        analysis_identity: *artifact.analysis_identity(),
-        catalog_fingerprint: catalog_fingerprint.to_owned(),
-        matcher_revision: lingrep_core::fsm::MATCHER_SEMANTICS_IDENTITY.to_owned(),
-    }
-}
-
-pub(super) fn open_table(
+fn open_table(
     path: &Path,
     artifact: &CorpusArtifact,
     key: &CountTableKey,
@@ -89,62 +85,81 @@ impl<'a> CountTableInput<'a> {
             },
         }
     }
-}
 
-pub(super) enum TableSource<'a> {
-    Existing(&'a Path),
-    Recomputed {
-        path: PathBuf,
-        _scratch: tempfile::TempDir,
-    },
-}
-
-impl TableSource<'_> {
-    pub(super) fn path(&self) -> &Path {
-        match self {
-            Self::Existing(path) => path,
-            Self::Recomputed { path, .. } => path,
-        }
+    pub(super) fn prepare(
+        self,
+        corpus: &Path,
+        catalog: &LoadedCatalog,
+        terminal: &TerminalArbiter,
+        max_temp_bytes: u64,
+        output: OutputMode,
+    ) -> Result<Result<PreparedTable, CommandOutcome>, CliError> {
+        let artifact = CorpusArtifact::open(corpus)?;
+        let key = CountTableKey {
+            analysis_identity: *artifact.analysis_identity(),
+            catalog_fingerprint: catalog.fingerprint.clone(),
+            matcher_revision: lingrep_core::fsm::MATCHER_SEMANTICS_IDENTITY.to_owned(),
+        };
+        let (table, table_name, scratch) = match self {
+            Self::Existing(path) => (
+                open_table(path, &artifact, &key, catalog)?,
+                path.display().to_string(),
+                None,
+            ),
+            Self::Recompute { expected } => {
+                if let Some((field, saved, actual)) =
+                    expected.and_then(|expected| expected.first_difference(&key))
+                {
+                    return Err(CliError::InvalidArgs(format!(
+                        "Cannot recompute counts with a different {field}. The command records {saved} but the local inputs give {actual}."
+                    )));
+                }
+                if terminal.cancellation().is_cancelled() {
+                    return Ok(Err(CommandOutcome::Cancelled));
+                }
+                let scratch = tempfile::tempdir()?;
+                let outcome = recompute_table(
+                    scratch.path(),
+                    corpus,
+                    catalog,
+                    terminal,
+                    max_temp_bytes,
+                    output,
+                )?;
+                if outcome != CommandOutcome::Success {
+                    return Ok(Err(outcome));
+                }
+                let path = scratch.path().join("counts.lingtable");
+                (
+                    open_table(&path, &artifact, &key, catalog)?,
+                    String::new(),
+                    Some(scratch),
+                )
+            }
+        };
+        Ok(Ok(PreparedTable {
+            table,
+            artifact,
+            key,
+            table_name,
+            _scratch: scratch,
+        }))
     }
-
-    pub(super) fn display_name(&self) -> String {
-        match self {
-            Self::Existing(path) => path.display().to_string(),
-            Self::Recomputed { .. } => String::new(),
-        }
-    }
 }
 
-pub(super) fn table_source<'a>(
-    input: CountTableInput<'a>,
+fn recompute_table(
+    scratch: &Path,
     corpus: &Path,
     catalog: &LoadedCatalog,
-    key: &CountTableKey,
     terminal: &TerminalArbiter,
     max_temp_bytes: u64,
     output: OutputMode,
-) -> Result<Result<TableSource<'a>, CommandOutcome>, CliError> {
-    let expected = match input {
-        CountTableInput::Existing(path) => return Ok(Ok(TableSource::Existing(path))),
-        CountTableInput::Recompute { expected } => expected,
-    };
-    if let Some((field, saved, actual)) =
-        expected.and_then(|expected| expected.first_difference(key))
-    {
-        return Err(CliError::InvalidArgs(format!(
-            "Cannot recompute counts with a different {field}. The command records {saved} but the local inputs give {actual}."
-        )));
-    }
-
-    if terminal.cancellation().is_cancelled() {
-        return Ok(Err(CommandOutcome::Cancelled));
-    }
-    let scratch = tempfile::tempdir()?;
+) -> Result<CommandOutcome, CliError> {
     let corpus = std::path::absolute(corpus)?;
-    std::fs::write(scratch.path().join("inline.lx"), &catalog.source.text)?;
+    std::fs::write(scratch.join("inline.lx"), &catalog.source.text)?;
     let mut build = Command::new(std::env::current_exe()?);
     build
-        .current_dir(scratch.path())
+        .current_dir(scratch)
         .args([
             "summarize",
             "--write-table",
@@ -166,14 +181,7 @@ pub(super) fn table_source<'a>(
         build.arg("--json");
     }
     let mut child = build.stdin(Stdio::null()).stdout(Stdio::null()).spawn()?;
-    let outcome = super::query_support::wait_for_child(&mut child, terminal)?;
-    if outcome != CommandOutcome::Success {
-        return Ok(Err(outcome));
-    }
-    Ok(Ok(TableSource::Recomputed {
-        path: scratch.path().join("counts.lingtable"),
-        _scratch: scratch,
-    }))
+    super::query_support::wait_for_child(&mut child, terminal)
 }
 
 fn only_documents(option: &str) -> CliError {
@@ -309,22 +317,23 @@ pub fn run(
     );
     let catalog = load_and_compile(&args.catalog.catalog_input()?)?;
     let clause = document_clause("table --where", args.clause.as_deref())?;
-    let artifact = CorpusArtifact::open(&args.corpus)?;
-    let key = count_table_key(&artifact, &catalog.fingerprint);
-    let source = match table_source(
-        input,
+    let prepared = match input.prepare(
         &args.corpus,
         &catalog,
-        &key,
         terminal,
         args.max_temp_bytes,
         output,
     )? {
-        Ok(source) => source,
+        Ok(prepared) => prepared,
         Err(outcome) => return Ok(outcome),
     };
-    let table = open_table(source.path(), &artifact, &key, &catalog)?;
-    let table_name = source.display_name();
+    let PreparedTable {
+        artifact,
+        key,
+        table,
+        table_name,
+        ..
+    } = prepared;
 
     match mode {
         TableMode::ByDocument { metadata } => {
@@ -369,7 +378,7 @@ pub fn run(
                 let documents = document_values(
                     &reader,
                     by_metadata,
-                    MERGE_FAN_IN,
+                    TABLE_SPILL.merge_fan_in,
                     Arc::new(TempBudget::new(args.max_temp_bytes)),
                     terminal.cancellation(),
                 )?;
@@ -382,7 +391,7 @@ pub fn run(
                         {
                             CliError::Aggregation(error)
                         }
-                        error => table_error(error),
+                        error => CliError::from(error),
                     })?;
                 Ok((admission, rows, queried))
             };
@@ -393,7 +402,7 @@ pub fn run(
                 }
                 Err(error) => return Err(error),
             };
-            let group = group_data(&table.group(entry).map_err(table_error)?);
+            let group = group_data(&table.group(entry)?);
             let query_millis = (lookup + queried.elapsed())
                 .as_millis()
                 .try_into()
@@ -492,9 +501,7 @@ pub fn run(
                 })
                 .transpose()?;
             if let Some(pattern) = selected
-                && let Err(error) = table
-                    .check_key_equals(pattern, &key_equals)
-                    .map_err(table_error)?
+                && let Err(error) = table.check_key_equals(pattern, &key_equals)?
             {
                 return Err(CliError::InvalidArgs(format!("table --key: {error}")));
             }
@@ -512,10 +519,10 @@ pub fn run(
             };
             let mask = table.mask(admits);
             let queried = Instant::now();
-            let totals = table.pattern_totals(&mask).map_err(table_error)?;
+            let totals = table.pattern_totals(&mask)?;
             let (admission, mut rows): (Admission, Box<dyn Iterator<Item = _>>) =
                 if let Some(pattern) = selected {
-                    let admission = table.top(&mask, 0).map_err(table_error)?;
+                    let admission = table.top(&mask, 0)?;
                     let admission = Admission {
                         documents_admitted: admission.documents_admitted,
                         sentences_admitted: admission.sentences_admitted,
@@ -525,21 +532,14 @@ pub fn run(
                         .ranked_pattern_rows(
                             pattern,
                             &mask,
-                            SpillPolicy {
-                                max_pending_bytes: usize::MAX,
-                                max_pending_keys: RESIDENT_ROWS,
-                                merge_fan_in: MERGE_FAN_IN,
-                            },
+                            TABLE_SPILL,
                             Arc::new(TempBudget::new(args.max_temp_bytes)),
                             terminal.cancellation(),
-                        )
-                        .map_err(table_error)?
+                        )?
                         .map(move |row| row.map(|row| (pattern, row)));
                     (admission, Box::new(rows))
                 } else if let Some(top) = top {
-                    let result = table
-                        .top(&mask, usize::try_from(top).unwrap_or(usize::MAX))
-                        .map_err(table_error)?;
+                    let result = table.top(&mask, usize::try_from(top).unwrap_or(usize::MAX))?;
                     let admission = Admission {
                         documents_admitted: result.documents_admitted,
                         sentences_admitted: result.sentences_admitted,
@@ -552,17 +552,11 @@ pub fn run(
                     });
                     (admission, Box::new(rows))
                 } else {
-                    let rows = table
-                        .rows(
-                            &mask,
-                            SpillPolicy {
-                                max_pending_bytes: usize::MAX,
-                                max_pending_keys: RESIDENT_ROWS,
-                                merge_fan_in: MERGE_FAN_IN,
-                            },
-                            Arc::new(TempBudget::new(args.max_temp_bytes)),
-                        )
-                        .map_err(table_error)?;
+                    let rows = table.rows(
+                        &mask,
+                        TABLE_SPILL,
+                        Arc::new(TempBudget::new(args.max_temp_bytes)),
+                    )?;
                     (rows.admission(), Box::new(rows))
                 };
 
@@ -637,8 +631,7 @@ pub fn run(
             let subset = match selected.filter(|_| !key_equals.is_empty()) {
                 Some(pattern) => Some(
                     table
-                        .key_subset(pattern, &mask, &key_equals, terminal.cancellation())
-                        .map_err(table_error)?
+                        .key_subset(pattern, &mask, &key_equals, terminal.cancellation())?
                         .map_err(|error| CliError::InvalidArgs(format!("table --key: {error}")))?,
                 ),
                 None => None,
@@ -683,14 +676,13 @@ pub fn run(
                 if terminal.cancellation().is_cancelled() {
                     return Ok(CommandOutcome::Cancelled);
                 }
-                let (pattern, row) = row.map_err(table_error)?;
+                let (pattern, row) = row?;
                 if selected.is_some() {
                     if top.is_some_and(|top| emitted >= top) {
                         break;
                     }
                     if !table
-                        .key_admits(pattern, row.entry, &key_equals)
-                        .map_err(table_error)?
+                        .key_admits(pattern, row.entry, &key_equals)?
                         .map_err(|error| CliError::InvalidArgs(format!("table --key: {error}")))?
                     {
                         continue;
@@ -706,7 +698,7 @@ pub fn run(
                     rank = 0;
                 }
                 rank += 1;
-                let group = table.group(row.entry).map_err(table_error)?;
+                let group = table.group(row.entry)?;
                 emitted += 1;
                 if jsonl {
                     emit_buffered(
@@ -906,7 +898,7 @@ fn export_documents(
         ));
     }
     for (pattern, name) in table.pattern_names().enumerate() {
-        for entry in table.pattern_range(pattern).map_err(table_error)? {
+        for entry in table.pattern_range(pattern)? {
             if terminal.cancellation().is_cancelled() {
                 return Ok(CommandOutcome::Cancelled);
             }
@@ -918,7 +910,7 @@ fn export_documents(
                 TableEvent::Entry(TableEntry {
                     entry,
                     pattern: name.to_owned(),
-                    group: group_data(&table.group(entry).map_err(table_error)?),
+                    group: group_data(&table.group(entry)?),
                 }),
             )?;
         }
@@ -930,7 +922,7 @@ fn export_documents(
         }
         let entry = u32::try_from(entry)
             .map_err(|_| CliError::Corpus("count table entry ID exceeds u32".into()))?;
-        for row in table.entry_document_counts(entry).map_err(table_error)? {
+        for row in table.entry_document_counts(entry)? {
             if terminal.cancellation().is_cancelled() {
                 return Ok(CommandOutcome::Cancelled);
             }
@@ -1081,7 +1073,7 @@ fn find_entry<'a>(
     let key = EntryKey::parse(entry_key)?;
     let mut found = None;
     for group in key.candidates(table.schemas()) {
-        let Some(entry) = table.find_entry(pattern, &group).map_err(table_error)? else {
+        let Some(entry) = table.find_entry(pattern, &group)? else {
             continue;
         };
         if found.is_some_and(|found| found != entry) {

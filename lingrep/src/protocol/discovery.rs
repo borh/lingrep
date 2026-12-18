@@ -153,6 +153,29 @@ pub struct StreamPhase {
     pub max: Option<u64>,
 }
 
+impl StreamPhase {
+    pub(super) const RUN: Self = Self::once("run", &["run"]);
+    pub(super) const COMPLETE: Self = Self::once("complete", &["complete"]);
+
+    pub(super) const fn once(name: &'static str, events: &'static [&'static str]) -> Self {
+        Self {
+            name,
+            events,
+            min: 1,
+            max: Some(1),
+        }
+    }
+
+    pub(super) const fn many(name: &'static str, events: &'static [&'static str]) -> Self {
+        Self {
+            name,
+            events,
+            min: 0,
+            max: None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StreamShape {
     Single { events: &'static [&'static str] },

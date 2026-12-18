@@ -18,26 +18,13 @@ pub(crate) fn contract() -> super::discovery::ContractSpec {
         &["corpus variants"],
         "Prepared realizations beside one source, and how each differs.",
         StreamShape::Phased {
-            phases: &[
-                StreamPhase {
-                    name: "run",
-                    events: &["run"],
-                    min: 1,
-                    max: Some(1),
-                },
-                StreamPhase {
-                    name: "variants",
-                    events: &["variant"],
-                    min: 0,
-                    max: None,
-                },
-                StreamPhase {
-                    name: "complete",
-                    events: &["complete"],
-                    min: 1,
-                    max: Some(1),
-                },
-            ],
+            phases: const {
+                &[
+                    StreamPhase::RUN,
+                    StreamPhase::many("variants", &["variant"]),
+                    StreamPhase::COMPLETE,
+                ]
+            },
         },
         Channel::Stdout,
         "Bytewise artifact path order.",

@@ -455,37 +455,9 @@ mod tests {
             words.char_span(1),
             Some(crate::token_match::CharSpan { start: 2, end: 3 })
         );
+        assert_eq!(words.spans(), [inner_span()]);
     }
-    #[test]
-    fn annotated_words_keep_the_inner_sentence_spans() {
-        let base = TokenSchema::from_keys(["text"]).unwrap();
-        let schema = crate::corpus::tei::annotated_schema(&base).unwrap();
-        let projection = schema
-            .bind_projection(schema.keys().iter().cloned())
-            .unwrap();
-        let mut analyzer = AnnotatedAnalysisSession::new(
-            TwoWords {
-                schema: base,
-                multiword: false,
-            },
-            schema,
-            32 * 1024 * 1024,
-        );
-        let input = TextUnit::annotated(
-            InputUnitId::new(0),
-            TextUnitKind::Sentence,
-            annotated("猫猫犬", 3..9),
-            NormalizationPolicy::None,
-        )
-        .unwrap();
-        let result = analyzer
-            .analyze_bounded_batch(vec![input], &projection)
-            .unwrap();
-        assert_eq!(
-            result.inputs()[0].sentences()[0].words().spans(),
-            [inner_span()]
-        );
-    }
+
     #[hegel::test(test_cases = 300, derandomize = true)]
     fn normalized_annotation_ranges_match_independent_prefix_and_suffix_normalization(
         tc: hegel::TestCase,

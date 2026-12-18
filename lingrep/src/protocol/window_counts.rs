@@ -14,26 +14,13 @@ pub(crate) fn contract() -> super::discovery::ContractSpec {
         &["summarize"],
         "Counts by sentence-aligned document window, selected by --by-window.",
         StreamShape::Phased {
-            phases: &[
-                StreamPhase {
-                    name: "run",
-                    events: &["run"],
-                    min: 1,
-                    max: Some(1),
-                },
-                StreamPhase {
-                    name: "windows",
-                    events: &["window"],
-                    min: 0,
-                    max: None,
-                },
-                StreamPhase {
-                    name: "complete",
-                    events: &["complete"],
-                    min: 1,
-                    max: Some(1),
-                },
-            ],
+            phases: const {
+                &[
+                    StreamPhase::RUN,
+                    StreamPhase::many("windows", &["window"]),
+                    StreamPhase::COMPLETE,
+                ]
+            },
         },
         Channel::Stdout,
         "Ascending document ordinal, then ascending window ordinal.",

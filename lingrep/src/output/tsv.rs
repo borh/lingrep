@@ -188,6 +188,10 @@ struct Column<R> {
     value: for<'r> fn(&'r R) -> Cow<'r, str>,
 }
 
+const fn column<R>(name: &'static str, value: fn(&R) -> Cow<'_, str>) -> Column<R> {
+    Column { name, value }
+}
+
 /// The contract columns of `columns`, in order.
 const fn specs<R, const N: usize>(columns: &[Column<R>; N]) -> [ColumnSpec; N] {
     let mut specs = [ColumnSpec {
@@ -214,240 +218,101 @@ fn optional(value: Option<&str>) -> Cow<'_, str> {
 }
 
 const MATCH_COLUMNS: [Column<MatchTsvRow>; 11] = [
-    Column {
-        name: "sequence",
-        value: |row| number(row.sequence),
-    },
-    Column {
-        name: "pattern",
-        value: |row| Cow::Borrowed(&row.pattern),
-    },
-    Column {
-        name: "source_name",
-        value: |row| Cow::Borrowed(&row.source_name),
-    },
-    Column {
-        name: "document_ordinal",
-        value: |row| number(row.document_ordinal),
-    },
-    Column {
-        name: "document_sentence_ordinal",
-        value: |row| number(row.document_sentence_ordinal),
-    },
-    Column {
-        name: "corpus_sentence_ordinal",
-        value: |row| number(row.corpus_sentence_ordinal),
-    },
-    Column {
-        name: "match_start",
-        value: |row| number(row.match_start),
-    },
-    Column {
-        name: "match_end",
-        value: |row| number(row.match_end),
-    },
-    Column {
-        name: "left_surface",
-        value: |row| optional(row.left_surface.as_deref()),
-    },
-    Column {
-        name: "surface",
-        value: |row| Cow::Borrowed(&row.surface),
-    },
-    Column {
-        name: "right_surface",
-        value: |row| optional(row.right_surface.as_deref()),
-    },
+    column("sequence", |row| number(row.sequence)),
+    column("pattern", |row| Cow::Borrowed(&row.pattern)),
+    column("source_name", |row| Cow::Borrowed(&row.source_name)),
+    column("document_ordinal", |row| number(row.document_ordinal)),
+    column("document_sentence_ordinal", |row| {
+        number(row.document_sentence_ordinal)
+    }),
+    column("corpus_sentence_ordinal", |row| {
+        number(row.corpus_sentence_ordinal)
+    }),
+    column("match_start", |row| number(row.match_start)),
+    column("match_end", |row| number(row.match_end)),
+    column("left_surface", |row| optional(row.left_surface.as_deref())),
+    column("surface", |row| Cow::Borrowed(&row.surface)),
+    column("right_surface", |row| {
+        optional(row.right_surface.as_deref())
+    }),
 ];
 const MATCH_SPECS: [ColumnSpec; 11] = specs(&MATCH_COLUMNS);
 
 const fn evidence_columns<'a>() -> [Column<EvidenceTsvRow<'a>>; 19] {
     [
-        Column {
-            name: "sequence",
-            value: |row| number(row.sequence),
-        },
-        Column {
-            name: "pattern",
-            value: |row| Cow::Borrowed(row.pattern),
-        },
-        Column {
-            name: "source_name",
-            value: |row| Cow::Borrowed(row.source_name),
-        },
-        Column {
-            name: "document_ordinal",
-            value: |row| number(row.document_ordinal),
-        },
-        Column {
-            name: "document_sentence_ordinal",
-            value: |row| number(row.document_sentence_ordinal),
-        },
-        Column {
-            name: "corpus_sentence_ordinal",
-            value: |row| number(row.corpus_sentence_ordinal),
-        },
-        Column {
-            name: "match_start",
-            value: |row| number(row.match_start),
-        },
-        Column {
-            name: "match_end",
-            value: |row| number(row.match_end),
-        },
-        Column {
-            name: "word",
-            value: |row| number(row.word.word),
-        },
-        Column {
-            name: "roles",
-            value: |row| Cow::Owned(row.word.roles.join(",")),
-        },
-        Column {
-            name: "in_span",
-            value: |row| Cow::Owned(row.word.in_span.to_string()),
-        },
-        Column {
-            name: "text",
-            value: |row| optional(row.word.text.as_deref()),
-        },
-        Column {
-            name: "lemma",
-            value: |row| optional(row.word.lemma.as_deref()),
-        },
-        Column {
-            name: "norm",
-            value: |row| optional(row.word.norm.as_deref()),
-        },
-        Column {
-            name: "upos",
-            value: |row| optional(row.word.upos.as_deref()),
-        },
-        Column {
-            name: "xpos",
-            value: |row| optional(row.word.xpos.as_deref()),
-        },
-        Column {
-            name: "head",
-            value: |row| optional(row.word.head.as_deref()),
-        },
-        Column {
-            name: "rel",
-            value: |row| optional(row.word.rel.as_deref()),
-        },
-        Column {
-            name: "sentence",
-            value: |row| Cow::Borrowed(row.sentence),
-        },
+        column("sequence", |row| number(row.sequence)),
+        column("pattern", |row| Cow::Borrowed(row.pattern)),
+        column("source_name", |row| Cow::Borrowed(row.source_name)),
+        column("document_ordinal", |row| number(row.document_ordinal)),
+        column("document_sentence_ordinal", |row| {
+            number(row.document_sentence_ordinal)
+        }),
+        column("corpus_sentence_ordinal", |row| {
+            number(row.corpus_sentence_ordinal)
+        }),
+        column("match_start", |row| number(row.match_start)),
+        column("match_end", |row| number(row.match_end)),
+        column("word", |row| number(row.word.word)),
+        column("roles", |row| Cow::Owned(row.word.roles.join(","))),
+        column("in_span", |row| Cow::Owned(row.word.in_span.to_string())),
+        column("text", |row| optional(row.word.text.as_deref())),
+        column("lemma", |row| optional(row.word.lemma.as_deref())),
+        column("norm", |row| optional(row.word.norm.as_deref())),
+        column("upos", |row| optional(row.word.upos.as_deref())),
+        column("xpos", |row| optional(row.word.xpos.as_deref())),
+        column("head", |row| optional(row.word.head.as_deref())),
+        column("rel", |row| optional(row.word.rel.as_deref())),
+        column("sentence", |row| Cow::Borrowed(row.sentence)),
     ]
 }
 const EVIDENCE_SPECS: [ColumnSpec; 19] = specs(&evidence_columns());
 
 const SUMMARY_COLUMNS: [Column<SummaryTsvRow>; 4] = [
-    Column {
-        name: "pattern",
-        value: |row| Cow::Borrowed(&row.pattern),
-    },
-    Column {
-        name: "rank",
-        value: |row| number(row.rank),
-    },
-    Column {
-        name: "group",
-        value: |row| Cow::Borrowed(&row.group),
-    },
-    Column {
-        name: "count",
-        value: |row| number(row.count),
-    },
+    column("pattern", |row| Cow::Borrowed(&row.pattern)),
+    column("rank", |row| number(row.rank)),
+    column("group", |row| Cow::Borrowed(&row.group)),
+    column("count", |row| number(row.count)),
 ];
 const SUMMARY_SPECS: [ColumnSpec; 4] = specs(&SUMMARY_COLUMNS);
 
 const TOKENIZE_COLUMNS: [Column<TokenizeTsvRow>; 9] = [
-    Column {
-        name: "corpus_sentence_ordinal",
-        value: |row| number(row.corpus_sentence_ordinal),
-    },
-    Column {
-        name: "source_name",
-        value: |row| Cow::Borrowed(&row.source_name),
-    },
-    Column {
-        name: "document_ordinal",
-        value: |row| number(row.document_ordinal),
-    },
-    Column {
-        name: "document_sentence_ordinal",
-        value: |row| number(row.document_sentence_ordinal),
-    },
-    Column {
-        name: "token_index",
-        value: |row| number(row.token_index),
-    },
-    Column {
-        name: "orth",
-        value: |row| Cow::Borrowed(&row.orth),
-    },
-    Column {
-        name: "lemma",
-        value: |row| Cow::Borrowed(&row.lemma),
-    },
-    Column {
-        name: "pos",
-        value: |row| Cow::Borrowed(&row.pos),
-    },
-    Column {
-        name: "cform",
-        value: |row| Cow::Borrowed(&row.cform),
-    },
+    column("corpus_sentence_ordinal", |row| {
+        number(row.corpus_sentence_ordinal)
+    }),
+    column("source_name", |row| Cow::Borrowed(&row.source_name)),
+    column("document_ordinal", |row| number(row.document_ordinal)),
+    column("document_sentence_ordinal", |row| {
+        number(row.document_sentence_ordinal)
+    }),
+    column("token_index", |row| number(row.token_index)),
+    column("orth", |row| Cow::Borrowed(&row.orth)),
+    column("lemma", |row| Cow::Borrowed(&row.lemma)),
+    column("pos", |row| Cow::Borrowed(&row.pos)),
+    column("cform", |row| Cow::Borrowed(&row.cform)),
 ];
 const TOKENIZE_SPECS: [ColumnSpec; 9] = specs(&TOKENIZE_COLUMNS);
 
 const ATTRIBUTES_COLUMNS: [Column<AttributesTsvRow>; 5] = [
-    Column {
-        name: "attribute",
-        value: |row| Cow::Borrowed(&row.attribute),
-    },
-    Column {
-        name: "present",
-        value: |row| number(row.present),
-    },
-    Column {
-        name: "unspecified",
-        value: |row| number(row.unspecified),
-    },
-    Column {
-        name: "absent",
-        value: |row| number(row.absent),
-    },
-    Column {
-        name: "admitted_tokens",
-        value: |row| number(row.admitted_tokens),
-    },
+    column("attribute", |row| Cow::Borrowed(&row.attribute)),
+    column("present", |row| number(row.present)),
+    column("unspecified", |row| number(row.unspecified)),
+    column("absent", |row| number(row.absent)),
+    column("admitted_tokens", |row| number(row.admitted_tokens)),
 ];
 const ATTRIBUTES_SPECS: [ColumnSpec; 5] = specs(&ATTRIBUTES_COLUMNS);
 
 const SOURCE_COLUMNS: [Column<SourceTsvRow>; 5] = [
-    Column {
-        name: "ordinal",
-        value: |row| number(row.ordinal),
-    },
-    Column {
-        name: "logical_name",
-        value: |row| Cow::Borrowed(&row.logical_name),
-    },
-    Column {
-        name: "target_group_ordinal",
-        value: |row| number(row.target_group_ordinal),
-    },
-    Column {
-        name: "external_target",
-        value: |row| Cow::Owned(row.external_target.to_string()),
-    },
-    Column {
-        name: "target_multiplicity",
-        value: |row| row.target_multiplicity.map_or(Cow::Borrowed(""), number),
-    },
+    column("ordinal", |row| number(row.ordinal)),
+    column("logical_name", |row| Cow::Borrowed(&row.logical_name)),
+    column("target_group_ordinal", |row| {
+        number(row.target_group_ordinal)
+    }),
+    column("external_target", |row| {
+        Cow::Owned(row.external_target.to_string())
+    }),
+    column("target_multiplicity", |row| {
+        row.target_multiplicity.map_or(Cow::Borrowed(""), number)
+    }),
 ];
 const SOURCE_SPECS: [ColumnSpec; 5] = specs(&SOURCE_COLUMNS);
 

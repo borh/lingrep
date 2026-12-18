@@ -9,10 +9,10 @@ use lingrep_core::execution::{CancellationFlag, ExecutionError};
 
 use crate::direct_source::MissingRequiredAttribute;
 
-use crate::tui::cache::{KwicLine, SurfaceEntry};
+use crate::tui::command::IoJob;
 use crate::tui::message::ExplorerMessage;
-use crate::tui::paged_store::{DEFAULT_PAGE_ROWS, PagedStore};
-use crate::tui::types::{Detail, PatternId, RequestId};
+use crate::tui::paged_store::DEFAULT_PAGE_ROWS;
+use crate::tui::types::{Detail, RequestId};
 use crate::tui::watcher::PatternWatcher;
 
 mod detail;
@@ -54,27 +54,6 @@ impl TaskHandle {
             thread,
         }
     }
-}
-
-pub(crate) enum IoJob {
-    ReloadPatternFile {
-        path: PathBuf,
-        reload_count: u64,
-    },
-    LoadSurfaceWindow {
-        request_id: RequestId,
-        pattern_id: PatternId,
-        page_request_id: u64,
-        store: Arc<PagedStore<SurfaceEntry>>,
-        start: usize,
-    },
-    LoadKwicWindow {
-        request_id: RequestId,
-        pattern_id: PatternId,
-        page_request_id: u64,
-        store: Arc<PagedStore<KwicLine>>,
-        start: usize,
-    },
 }
 
 pub(crate) struct Scan {
@@ -182,7 +161,7 @@ impl TaskHandles {
             let reply_tx = reply_tx.clone();
             self.io_thread = Some(std::thread::spawn(move || {
                 while let Ok(job) = rx.recv() {
-                    let message = execute_io_job(job);
+                    let message = job.execute();
                     if reply_tx.send(message).is_err() {
                         break;
                     }
@@ -194,52 +173,30 @@ impl TaskHandles {
     }
 }
 
-fn execute_io_job(job: IoJob) -> ExplorerMessage {
-    match job {
-        IoJob::ReloadPatternFile { path, reload_count } => {
-            let result =
-                lingrep_core::text_input::read_utf8_file(&path).map_err(|error| error.to_string());
-            ExplorerMessage::PatternFileLoaded {
-                path,
-                reload_count,
-                result,
+impl IoJob {
+    pub(crate) fn execute(self) -> ExplorerMessage {
+        match self {
+            IoJob::ReloadPatternFile { path, reload_count } => {
+                let result = lingrep_core::text_input::read_utf8_file(&path)
+                    .map_err(|error| error.to_string());
+                ExplorerMessage::PatternFileLoaded {
+                    path,
+                    reload_count,
+                    result,
+                }
             }
-        }
-        IoJob::LoadSurfaceWindow {
-            request_id,
-            pattern_id,
-            page_request_id,
-            store,
-            start,
-        } => {
-            let result = store
-                .read_window(start as u64, DEFAULT_PAGE_ROWS)
-                .map_err(|error| error.to_string());
-            ExplorerMessage::SurfaceWindowLoaded {
-                request_id,
-                pattern_id,
-                page_request_id,
-                window_start: start,
-                result,
-            }
-        }
-        IoJob::LoadKwicWindow {
-            request_id,
-            pattern_id,
-            page_request_id,
-            store,
-            start,
-        } => {
-            let result = store
-                .read_window(start as u64, DEFAULT_PAGE_ROWS)
-                .map_err(|error| error.to_string());
-            ExplorerMessage::KwicWindowLoaded {
-                request_id,
-                pattern_id,
-                page_request_id,
-                window_start: start,
-                result,
-            }
+            IoJob::LoadSurfaceWindow(page, store) => ExplorerMessage::SurfaceWindowLoaded(
+                page,
+                store
+                    .read_window(page.start as u64, DEFAULT_PAGE_ROWS)
+                    .map_err(|error| error.to_string()),
+            ),
+            IoJob::LoadKwicWindow(page, store) => ExplorerMessage::KwicWindowLoaded(
+                page,
+                store
+                    .read_window(page.start as u64, DEFAULT_PAGE_ROWS)
+                    .map_err(|error| error.to_string()),
+            ),
         }
     }
 }
@@ -290,6 +247,7 @@ impl Drop for WatcherGuard {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tui::types::PatternId;
 
     #[test]
     fn detail_catalog_is_the_submitted_scan_and_survives_replacement() {

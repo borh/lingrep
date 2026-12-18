@@ -696,9 +696,8 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn test_index_page_renders_full_layout_via_inheritance() {
-        let page = IndexPage {
+    fn index_page() -> IndexPage {
+        IndexPage {
             sample_analyzer_choices: Vec::new(),
             sample_vibrato_available: true,
             search_scope: Default::default(),
@@ -719,7 +718,30 @@ mod tests {
             retained_options: crate::state::retention_offers(1_000),
             retained_default: 1_000,
             run_controls: Default::default(),
-        };
+        }
+    }
+
+    fn empty_explorer() -> ResultsExplorer<'static> {
+        ResultsExplorer {
+            policy_drops: None,
+            definition_coverage: None,
+            search_scope: None,
+            excluded_sentences: 0,
+            cli_arguments: "",
+            workbench_id: "wb",
+            revision: 1,
+            results: &[],
+            has_results: false,
+            grouping_fields: &[],
+            default_grouping_field: "",
+            coverage: None,
+            section_analysis: None,
+        }
+    }
+
+    #[test]
+    fn test_index_page_renders_full_layout_via_inheritance() {
+        let page = index_page();
         let html = page.render().unwrap();
         // An empty seed leaves the editor blank (placeholder shows), so nothing
         // sits between the textarea tags.
@@ -739,26 +761,8 @@ mod tests {
     #[test]
     fn the_index_keeps_the_editor_separate_from_streaming_results() {
         let page = IndexPage {
-            sample_analyzer_choices: Vec::new(),
-            sample_vibrato_available: true,
-            search_scope: Default::default(),
-            corpora: vec![],
-            workbench_id: "test-tab".into(),
-            current_page: "corpus",
-            frequency_view: false,
-            seed_pattern: String::new(),
-            auto_run: false,
-            run_when_ready: false,
-            link_banner: None,
-            link_notice: None,
-            corpus_context: crate::corpus_context::CorpusContextView::preparing(
-                "test-corpus".into(),
-                Some(42),
-            ),
-            catalog_keys: vec![],
             retained_options: crate::state::retention_offers(10_000),
-            retained_default: 1_000,
-            run_controls: Default::default(),
+            ..index_page()
         };
         let html = page.render().unwrap();
         let band = html
@@ -820,27 +824,9 @@ mod tests {
     #[test]
     fn test_index_page_renders() {
         let page = IndexPage {
-            sample_analyzer_choices: Vec::new(),
-            sample_vibrato_available: true,
-            search_scope: Default::default(),
-            corpora: vec![],
-            workbench_id: "test-tab".into(),
-            current_page: "corpus",
-            frequency_view: false,
             // `&` and `<` exercise the textarea's HTML escaping (lingrep patterns uses `&`).
             seed_pattern: "seed := [lemma=だ & orth=そう].\n<b>".into(),
-            auto_run: false,
-            run_when_ready: false,
-            link_banner: None,
-            link_notice: None,
-            corpus_context: crate::corpus_context::CorpusContextView::preparing(
-                "test-corpus".into(),
-                Some(42),
-            ),
-            catalog_keys: vec![],
-            retained_options: crate::state::retention_offers(1_000),
-            retained_default: 1_000,
-            run_controls: Default::default(),
+            ..index_page()
         };
         let html = page.render().unwrap();
         assert!(html.contains("hx-post"));
@@ -1046,19 +1032,8 @@ message_args: None,
         };
         let section_analysis = section_fragment(Some(&comparison), None, None);
         let html = ResultsExplorer {
-            policy_drops: None,
-            definition_coverage: None,
-            search_scope: None,
-            excluded_sentences: 0,
-            cli_arguments: "",
-            workbench_id: "wb",
-            revision: 1,
-            results: &[],
-            has_results: false,
-            grouping_fields: &[],
-            default_grouping_field: "",
-            coverage: None,
             section_analysis: Some(&section_analysis),
+            ..empty_explorer()
         }
         .render()
         .unwrap();
@@ -1141,19 +1116,8 @@ message_args: None,
         let dendrogram = SectionDendrogram::new(&comparison).expect("three patterns cluster");
         let section_analysis = section_fragment(Some(&comparison), Some(&dendrogram), None);
         let html = ResultsExplorer {
-            policy_drops: None,
-            definition_coverage: None,
-            search_scope: None,
-            excluded_sentences: 0,
-            cli_arguments: "",
-            workbench_id: "wb",
-            revision: 1,
-            results: &[],
-            has_results: false,
-            grouping_fields: &[],
-            default_grouping_field: "",
-            coverage: None,
             section_analysis: Some(&section_analysis),
+            ..empty_explorer()
         }
         .render()
         .unwrap();
@@ -1244,19 +1208,8 @@ message_args: None,
             SectionDendrogram::by_pattern_profile(&comparison).expect("three sections cluster");
         let section_analysis = section_fragment(Some(&comparison), None, Some(&sections));
         let html = ResultsExplorer {
-            policy_drops: None,
-            definition_coverage: None,
-            search_scope: None,
-            excluded_sentences: 0,
-            cli_arguments: "",
-            workbench_id: "wb",
-            revision: 1,
-            results: &[],
-            has_results: false,
-            grouping_fields: &[],
-            default_grouping_field: "",
-            coverage: None,
             section_analysis: Some(&section_analysis),
+            ..empty_explorer()
         }
         .render()
         .unwrap();
@@ -1286,23 +1239,7 @@ message_args: None,
 
     #[test]
     fn a_run_with_nothing_to_compare_renders_no_comparison_band() {
-        let html = ResultsExplorer {
-            policy_drops: None,
-            definition_coverage: None,
-            search_scope: None,
-            excluded_sentences: 0,
-            cli_arguments: "",
-            workbench_id: "wb",
-            revision: 1,
-            results: &[],
-            has_results: false,
-            grouping_fields: &[],
-            default_grouping_field: "",
-            coverage: None,
-            section_analysis: None,
-        }
-        .render()
-        .unwrap();
+        let html = empty_explorer().render().unwrap();
         assert!(!html.contains("section-comparison"), "{html}");
         assert!(!html.contains("section-dendrogram"), "{html}");
     }
@@ -1320,19 +1257,10 @@ message_args: None,
             coincident: None,
         }];
         let html = ResultsExplorer {
-            policy_drops: None,
-            definition_coverage: None,
-            search_scope: None,
-            excluded_sentences: 0,
-            cli_arguments: "",
-            workbench_id: "wb",
             revision: 7,
             results: &results,
             has_results: true,
-            grouping_fields: &[],
-            default_grouping_field: "",
-            coverage: None,
-            section_analysis: None,
+            ..empty_explorer()
         }
         .render()
         .unwrap();
@@ -1376,19 +1304,8 @@ message_args: None,
     #[test]
     fn empty_explorer_is_current_and_idle() {
         let html = ResultsExplorer {
-            policy_drops: None,
-            definition_coverage: None,
-            search_scope: None,
-            excluded_sentences: 0,
-            cli_arguments: "",
-            workbench_id: "wb",
             revision: 8,
-            results: &[],
-            has_results: false,
-            grouping_fields: &[],
-            default_grouping_field: "",
-            coverage: None,
-            section_analysis: None,
+            ..empty_explorer()
         }
         .render()
         .unwrap();
@@ -1425,19 +1342,9 @@ message_args: None,
             },
         ];
         let html = ResultsExplorer {
-            policy_drops: None,
-            definition_coverage: None,
-            search_scope: None,
-            excluded_sentences: 0,
-            cli_arguments: "",
-            workbench_id: "wb",
-            revision: 1,
             results: &results,
             has_results: true,
-            grouping_fields: &[],
-            default_grouping_field: "",
-            coverage: None,
-            section_analysis: None,
+            ..empty_explorer()
         }
         .render()
         .unwrap();
@@ -1454,19 +1361,10 @@ message_args: None,
     #[test]
     fn results_explorer_renders_export_download_link() {
         let explorer = ResultsExplorer {
-            policy_drops: None,
-            definition_coverage: None,
-            search_scope: None,
-            excluded_sentences: 0,
-            cli_arguments: "",
             workbench_id: "wb1",
             revision: 5,
-            results: &[],
             has_results: true,
-            grouping_fields: &[],
-            default_grouping_field: "",
-            coverage: None,
-            section_analysis: None,
+            ..empty_explorer()
         };
         let html = explorer.render().expect("renders");
         assert!(

@@ -4442,6 +4442,134 @@ fn conllu_native_phrase_edges_survive_preparation_without_word_dependencies() {
 }
 
 #[test]
+fn npcmj_phrase_spans_answer_dominance_function_and_covert_child_queries() {
+    // `adapter.py import-npcmj` output for
+    // `(IP-MAT (PP-SBJ (NP (IP-REL (NP-SBJ *T*) (VB 泣く)) (N 子)) (P-ROLE が)) (VB 寝る))`.
+    let directory = TempDir::new().unwrap();
+    let input = directory.path().join("npcmj.conllu");
+    std::fs::write(
+        &input,
+        concat!(
+            "# newdoc id = misc_test\n",
+            "# sent_id = 1_misc_test\n",
+            r#"# lingrep_spans = [{"kind":"npcmj.phrase","start":0,"end":4,"label":"IP-MAT","head":3,"#,
+            r#""annotations":{"features":["category=IP-MAT"]}},"#,
+            r#"{"kind":"npcmj.phrase","start":0,"end":3,"label":"PP-SBJ","head":1,"#,
+            r#""annotations":{"features":["category=PP","function=SBJ"]},"governor":0},"#,
+            r#"{"kind":"npcmj.phrase","start":0,"end":2,"label":"NP","head":1,"#,
+            r#""annotations":{"features":["category=NP"]},"governor":1},"#,
+            r#"{"kind":"npcmj.phrase","start":0,"end":1,"label":"IP-REL","head":0,"#,
+            r#""annotations":{"features":["category=IP-REL","covert=NP-SBJ *T*"]},"governor":2}]"#,
+            "\n",
+            "1\t泣く\t_\t_\tVB\t_\t_\t_\t_\tSpaceAfter=No\n",
+            "2\t子\t_\t_\tN\t_\t_\t_\t_\tSpaceAfter=No\n",
+            "3\tが\t_\t_\tP-ROLE\t_\t_\t_\t_\tSpaceAfter=No\n",
+            "4\t寝る\t_\t_\tVB\t_\t_\t_\t_\tSpaceAfter=No\n\n",
+        ),
+    )
+    .unwrap();
+    // `grandparent` names a non-parent ancestor and must not match.
+    let catalog = concat!(
+        "parent := v:[xpos=VB] n:[xpos=N]\n",
+        "  where span(npcmj.phrase, $n.inside@NP -> $v.inside@\"IP-REL\").\n",
+        "grandparent := v:[xpos=VB] n:[xpos=N]\n",
+        "  where span(npcmj.phrase, $n.inside@\"PP-SBJ\" -> $v.inside@\"IP-REL\").\n",
+        "within_span: {kind: \"npcmj.phrase\", label: \"PP-SBJ\", position: \"whole\"}\n",
+        "subject := []+.\n",
+        "by_function := (?<s> []+)\n",
+        "  where span(npcmj.phrase, $s.whole[feature=\"function=SBJ\"]).\n",
+        "head_noun := v:[] n:[]\n",
+        "  where span(npcmj.phrase, $n.head@NP -> $v.head@\"IP-REL\").\n",
+        "subject_gap := v:[xpos=VB]\n",
+        "  where span(npcmj.phrase, $v.inside@\"IP-REL\"[feature=\"covert=NP-SBJ *T*\"]).\n",
+    );
+    let query = |prepared: Option<&Path>| {
+        let mut command = lingrep();
+        command.args(["--json", "matches", "--pattern", catalog, "--limit", "all"]);
+        if let Some(artifact) = prepared {
+            command.arg("--corpus").arg(artifact);
+        } else {
+            command.arg(&input);
+        }
+        let output = command.output().unwrap();
+        crate::support::assert_success(&output);
+        match_events(&output)
+            .into_iter()
+            .map(|mut event| {
+                event["data"].as_object_mut().unwrap().remove("source_name");
+                event["data"].take()
+            })
+            .collect::<Vec<_>>()
+    };
+    let words = [
+        ("泣く", "VB", 0, 2),
+        ("子", "N", 2, 3),
+        ("が", "P-ROLE", 3, 4),
+    ];
+    let record = |sequence: usize,
+                  pattern: &str,
+                  end: usize,
+                  span_ids: &[usize],
+                  whole: usize,
+                  captures: &[(&str, usize, usize)]| {
+        let chars = |start: usize, end: usize| serde_json::json!({"start": words[start].2, "end": words[end - 1].3});
+        serde_json::json!({
+            "sequence": sequence,
+            "pattern": pattern,
+            "definition": pattern,
+            "span": {"start": 0, "end": end},
+            "span_ids": span_ids,
+            "whole_span_ids": {"npcmj.phrase": [whole]},
+            "char_span": chars(0, end),
+            "captures": captures.iter().map(|&(name, start, end)| serde_json::json!({
+                "name": name,
+                "hygienic_path": format!("{pattern}/{name}"),
+                "span": {"start": start, "end": end},
+                "char_span": chars(start, end),
+            })).collect::<Vec<_>>(),
+            "corpus_sentence_ordinal": 0,
+            "document_ordinal": 0,
+            "document_sentence_ordinal": 0,
+            "surface": words[..end].iter().map(|w| w.0).collect::<String>(),
+            "tokens": words[..end].iter().enumerate().map(|(index, w)| serde_json::json!({
+                "index": index,
+                "attributes": {"text": w.0, "xpos": w.1},
+            })).collect::<Vec<_>>(),
+            "left_context": null,
+            "right_context": null,
+        })
+    };
+    let direct = query(None);
+    assert_eq!(
+        direct,
+        vec![
+            record(0, "subject_gap", 1, &[0, 1, 2, 3], 3, &[("v", 0, 1)]),
+            record(
+                1,
+                "head_noun",
+                2,
+                &[0, 1, 2],
+                2,
+                &[("v", 0, 1), ("n", 1, 2)]
+            ),
+            record(2, "parent", 2, &[0, 1, 2], 2, &[("v", 0, 1), ("n", 1, 2)]),
+            record(3, "by_function", 3, &[0, 1], 1, &[("s", 0, 3)]),
+            record(4, "subject", 3, &[0, 1], 1, &[]),
+        ]
+    );
+
+    let artifact = directory.path().join("npcmj.lingcorpus");
+    let built = lingrep()
+        .args(["corpus", "build", "--output"])
+        .arg(&artifact)
+        .arg(&input)
+        .output()
+        .unwrap();
+    crate::support::assert_success(&built);
+    assert_eq!(query(Some(&artifact)), direct);
+}
+
+#[test]
 fn native_document_relations_resolve_in_both_directions_inside_the_artifact() {
     use lingrep_core::corpus::document_relations::{RelationLayer, RelationTarget};
 

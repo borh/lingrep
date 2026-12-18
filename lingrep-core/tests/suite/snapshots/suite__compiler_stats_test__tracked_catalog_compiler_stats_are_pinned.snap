@@ -120,6 +120,9 @@ patterns/lexicon/pos-distributions.lx
 patterns/lexicon/sketch-grammar.lx
   catalog  definitions=22 lexicon-members=0 expressions=105 references=30 depth=4 regex-bytes=0 metadata-bytes=2195 expansion-work=158 nfa-states=139 transitions=180 source-bytes=6293
   document definitions=22 lexicon-members=0 expressions=105 references=30 depth=4 regex-bytes=0 metadata-bytes=2195 expansion-work=158 nfa-states=139 transitions=180 source-bytes=6293
+patterns/phrase-structure/npcmj-constructions.lx
+  catalog  definitions=19 lexicon-members=0 expressions=72 references=0 depth=3 regex-bytes=0 metadata-bytes=1239 expansion-work=0 nfa-states=0 transitions=0 source-bytes=5275
+  document definitions=19 lexicon-members=0 expressions=72 references=0 depth=3 regex-bytes=0 metadata-bytes=1239 expansion-work=0 nfa-states=0 transitions=0 source-bytes=5275
 patterns/processing/english-agreement.lx
   catalog  definitions=8 lexicon-members=0 expressions=16 references=0 depth=2 regex-bytes=0 metadata-bytes=1166 expansion-work=0 nfa-states=0 transitions=0 source-bytes=4209
   document definitions=8 lexicon-members=0 expressions=16 references=0 depth=2 regex-bytes=0 metadata-bytes=1166 expansion-work=0 nfa-states=0 transitions=0 source-bytes=4209

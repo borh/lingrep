@@ -168,14 +168,13 @@ async fn selected(
     Ok((runtime, ready))
 }
 
-async fn corrupt(runtime: &CorpusRuntime, ready: &ReadyCorpus) -> Response {
+async fn corrupt(runtime: &CorpusRuntime, ready: &ReadyCorpus) -> ApiError {
     runtime.invalidator().invalidate_corrupt(ready).await;
     ApiError::new(
         StatusCode::SERVICE_UNAVAILABLE,
         "Corpus data could not be read. Try again or ask the server operator to check this corpus."
             .into(),
     )
-    .into_response()
 }
 
 #[derive(Deserialize)]
@@ -236,20 +235,19 @@ async fn tokens(
     State(store): State<RequestStore>,
     Path(corpus): Path<String>,
     query: Result<Query<TokenQuery>, axum::extract::rejection::QueryRejection>,
-) -> Response {
-    let Ok(Query(query)) = query else {
-        return ApiError::new(
+) -> Result<impl IntoResponse, ApiError> {
+    let Query(query) = query.map_err(|_| {
+        ApiError::new(
             StatusCode::BAD_REQUEST,
             "Choose a valid sentence number.".into(),
         )
-        .into_response();
-    };
-    let (runtime, ready) = match selected(&store, &corpus).await {
-        Ok(value) => value,
-        Err(error) => return error.into_response(),
-    };
+    })?;
+    let (runtime, ready) = selected(&store, &corpus).await?;
     if query.sentence >= ready.artifact.sentence_count() {
-        return ApiError::new(StatusCode::NOT_FOUND, "Sentence not found.".into()).into_response();
+        return Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            "Sentence not found.".into(),
+        ));
     }
     let permit = store.coordinators.acquire_reading_permit().await;
     let Some(reader) = ready
@@ -257,11 +255,11 @@ async fn tokens(
         .ok()
         .and_then(|reader| reader.bind(&ready.identity))
     else {
-        return corrupt(&runtime, &ready).await;
+        return Err(corrupt(&runtime, &ready).await);
     };
     let schema = match ready.artifact.token_schema() {
         Ok(schema) => schema,
-        Err(_) => return corrupt(&runtime, &ready).await,
+        Err(_) => return Err(corrupt(&runtime, &ready).await),
     };
     let identity = ready.identity.as_str().to_owned();
     let result = tokio::task::spawn_blocking(move || {
@@ -278,31 +276,29 @@ async fn tokens(
             })
     })
     .await;
-    match result {
-        Ok(Ok(Some(sentence))) => match serde_json::to_vec(&sentence) {
-            Ok(bytes) if bytes.len() <= MAX_JSON_BYTES => (
-                [(axum::http::header::CONTENT_TYPE, "application/json")],
-                bytes,
-            )
-                .into_response(),
-            _ => ApiError::new(
+    let sentence = match result {
+        Ok(Ok(sentence)) => sentence,
+        Ok(Err(_)) => return Err(corrupt(&runtime, &ready).await),
+        Err(_) => {
+            return Err(ApiError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Sentence inspection is unavailable. Try again.".into(),
+            ));
+        }
+    };
+    let bytes = sentence
+        .and_then(|sentence| serde_json::to_vec(&sentence).ok())
+        .filter(|bytes| bytes.len() <= MAX_JSON_BYTES)
+        .ok_or_else(|| {
+            ApiError::new(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "This sentence is too large to inspect. Choose another match.".into(),
             )
-            .into_response(),
-        },
-        Ok(Ok(None)) => ApiError::new(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "This sentence is too large to inspect. Choose another match.".into(),
-        )
-        .into_response(),
-        Ok(Err(_)) => corrupt(&runtime, &ready).await,
-        Err(_) => ApiError::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Sentence inspection is unavailable. Try again.".into(),
-        )
-        .into_response(),
-    }
+        })?;
+    Ok((
+        [(axum::http::header::CONTENT_TYPE, "application/json")],
+        bytes,
+    ))
 }
 
 #[derive(Default, Deserialize)]
@@ -646,85 +642,59 @@ async fn metadata(
     State(store): State<RequestStore>,
     Path(corpus): Path<String>,
     query: Result<Query<MetadataQuery>, axum::extract::rejection::QueryRejection>,
-) -> Response {
-    let Ok(Query(query)) = query else {
-        return ApiError::new(
-            StatusCode::BAD_REQUEST,
-            "Choose a valid metadata query.".into(),
-        )
-        .into_response();
-    };
-    if let Err(message) = query.validate() {
-        return ApiError::new(StatusCode::BAD_REQUEST, message.into()).into_response();
-    }
-    let (runtime, ready) = match selected(&store, &corpus).await {
-        Ok(value) => value,
-        Err(error) => return error.into_response(),
-    };
-    let provenance = match ready.provenance().await {
-        Ok(view) => view,
-        Err(_) => return corrupt(&runtime, &ready).await,
-    };
-    let cached = match load_metadata_summary(&store, &ready, Arc::clone(&provenance)).await {
-        Ok(Ok(summary)) => summary,
-        Ok(Err(message)) => {
-            return ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, message.into()).into_response();
-        }
-        Err(_) => return corrupt(&runtime, &ready).await,
-    };
-    if let Some(field) = query.field.as_deref()
-        && cached.oversized_fields.contains(field)
-    {
-        return ApiError::new(
+) -> Result<Json<MetadataResult>, ApiError> {
+    let bad_query = |message: &'static str| ApiError::new(StatusCode::BAD_REQUEST, message.into());
+    let oversized = || {
+        ApiError::new(
             StatusCode::UNPROCESSABLE_ENTITY,
             "A metadata value exceeds the display limit.".into(),
         )
-        .into_response();
-    }
-    let mut result = MetadataResult {
-        fields: cached.fields.to_vec(),
-        documents: cached.documents,
-        values: Vec::new(),
-        next: None,
     };
-    if let Some(field) = query.field.as_deref() {
+    let Query(query) = query.map_err(|_| bad_query("Choose a valid metadata query."))?;
+    query.validate().map_err(bad_query)?;
+    let (runtime, ready) = selected(&store, &corpus).await?;
+    let provenance = match ready.provenance().await {
+        Ok(view) => view,
+        Err(_) => return Err(corrupt(&runtime, &ready).await),
+    };
+    let cached = match load_metadata_summary(&store, &ready, Arc::clone(&provenance)).await {
+        Ok(summary) => summary
+            .map_err(|message| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, message.into()))?,
+        Err(_) => return Err(corrupt(&runtime, &ready).await),
+    };
+    let (values, next) = if let Some(field) = query.field.as_deref() {
+        if cached.oversized_fields.contains(field) {
+            return Err(oversized());
+        }
         let _permit = store.coordinators.acquire_reading_permit().await;
-        match collect_distribution(
+        collect_distribution(
             provenance.document_metadata_distribution(field),
             &query,
             store.frequency.labels(),
         )
         .await
-        {
-            Ok((values, next)) => {
-                result.values = values;
-                result.next = next;
+        .map_err(|error| match error {
+            DistributionError::InvalidCursor => {
+                bad_query("This metadata page is no longer valid. Start from the first page.")
             }
-            Err(DistributionError::InvalidCursor) => {
-                return ApiError::new(
-                    StatusCode::BAD_REQUEST,
-                    "This metadata page is no longer valid. Start from the first page.".into(),
-                )
-                .into_response();
-            }
-            Err(DistributionError::OversizedValue) => {
-                return ApiError::new(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "A metadata value exceeds the display limit.".into(),
-                )
-                .into_response();
-            }
-            Err(DistributionError::Corpus(cause)) => {
+            DistributionError::OversizedValue => oversized(),
+            DistributionError::Corpus(cause) => {
                 tracing::warn!(%cause,"metadata distribution could not be read");
-                return ApiError::new(
+                ApiError::new(
                     StatusCode::SERVICE_UNAVAILABLE,
                     "Metadata values could not be loaded. Try again.".into(),
                 )
-                .into_response();
             }
-        }
-    }
-    Json(result).into_response()
+        })?
+    } else {
+        (Vec::new(), None)
+    };
+    Ok(Json(MetadataResult {
+        fields: cached.fields.to_vec(),
+        documents: cached.documents,
+        values,
+        next,
+    }))
 }
 
 #[cfg(test)]
@@ -732,6 +702,20 @@ mod tests {
     use super::*;
     use http_body_util::BodyExt;
     use tower::ServiceExt;
+
+    async fn request(app: &Router, path: &str, expected: StatusCode) -> Response {
+        let request = axum::http::Request::get(path)
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), expected, "{path}");
+        response
+    }
+
+    async fn get_json(app: &Router, path: &str, expected: StatusCode) -> Value {
+        let response = request(app, path, expected).await;
+        serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap()
+    }
 
     #[tokio::test]
     async fn question_configuration_includes_custom_key_and_value_labels() {
@@ -743,20 +727,7 @@ mod tests {
         let store = RequestStore::default().with_frequency(Arc::new(
             crate::frequency::FrequencyViews::default().with_labels(labels),
         ));
-        let response = routes()
-            .with_state(store)
-            .oneshot(
-                axum::http::Request::builder()
-                    .uri("/config")
-                    .body(axum::body::Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        let body: Value =
-            serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes())
-                .unwrap();
+        let body = get_json(&routes().with_state(store), "/config", StatusCode::OK).await;
         assert_eq!(body["labels"]["@document.author"]["labels"]["ja"], "執筆者");
         assert_eq!(
             body["labels"]["@document.subject"]["values"]["lit"]["labels"]["ja"],
@@ -778,19 +749,7 @@ mod tests {
         let store = RequestStore::default().with_default_pattern(
             "key: [upos]\npos := [].\nphrase := [lemma=cat] [text=is].\nset S := {a}.\nword := [upos=NOUN].\n",
         );
-        let response = routes()
-            .with_state(store)
-            .oneshot(
-                axum::http::Request::builder()
-                    .uri("/config")
-                    .body(axum::body::Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        let body: Value =
-            serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes())
-                .unwrap();
+        let body = get_json(&routes().with_state(store), "/config", StatusCode::OK).await;
         assert_eq!(
             body["definitions"],
             serde_json::json!([
@@ -804,19 +763,12 @@ mod tests {
     #[tokio::test]
     async fn question_configuration_publishes_the_served_catalogs_fingerprint() {
         let source = "word := [upos=NOUN].\n";
-        let response = routes()
-            .with_state(RequestStore::default().with_default_pattern(source))
-            .oneshot(
-                axum::http::Request::builder()
-                    .uri("/config")
-                    .body(axum::body::Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        let body: Value =
-            serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes())
-                .unwrap();
+        let body = get_json(
+            &routes().with_state(RequestStore::default().with_default_pattern(source)),
+            "/config",
+            StatusCode::OK,
+        )
+        .await;
         assert_eq!(body["source"], source);
         assert_eq!(
             body["catalog_fingerprint"],
@@ -842,20 +794,7 @@ mod tests {
             "/data/default/metadata?field=author",
             "/data/default/tokens?sentence=0",
         ] {
-            let response = app
-                .clone()
-                .oneshot(
-                    axum::http::Request::builder()
-                        .uri(path)
-                        .body(axum::body::Body::empty())
-                        .unwrap(),
-                )
-                .await
-                .unwrap();
-            assert_eq!(response.status(), StatusCode::OK);
-            let body: Value =
-                serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes())
-                    .unwrap();
+            let body = get_json(&app, path, StatusCode::OK).await;
             if path == "/config" {
                 assert_eq!(body["datasets"]["default"]["readiness"], "ready");
                 assert_eq!(body["datasets"]["default"]["analysis_identity"], identity);
@@ -998,38 +937,12 @@ mod tests {
         let expected = runtime.ready().await.unwrap().identity.as_str().to_owned();
         let config = store.config.clone();
         let app = routes().with_state(RequestStore::with_runtime(config, Arc::new(runtime)));
-        let response = app
-            .clone()
-            .oneshot(
-                axum::http::Request::builder()
-                    .uri("/data/default/tokens?sentence=0")
-                    .body(axum::body::Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        let body: Value =
-            serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes())
-                .unwrap();
+        let body = get_json(&app, "/data/default/tokens?sentence=0", StatusCode::OK).await;
         assert_eq!(body["analysis_identity"], expected);
         assert_eq!(body["sentence"], 0);
         assert_eq!(body["tokens"][0]["attributes"]["text"], "か");
         assert_eq!(body["tokens"][0]["attributes"]["unidic.cform"], "基本形");
-        let response = app
-            .clone()
-            .oneshot(
-                axum::http::Request::builder()
-                    .uri("/data/default/metadata")
-                    .body(axum::body::Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        let body: Value =
-            serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes())
-                .unwrap();
+        let body = get_json(&app, "/data/default/metadata", StatusCode::OK).await;
         assert_eq!(body["documents"], 1);
         assert_eq!(body["fields"], serde_json::json!([]));
         for (path, status) in [
@@ -1039,17 +952,7 @@ mod tests {
                 StatusCode::BAD_REQUEST,
             ),
         ] {
-            let response = app
-                .clone()
-                .oneshot(
-                    axum::http::Request::builder()
-                        .uri(path)
-                        .body(axum::body::Body::empty())
-                        .unwrap(),
-                )
-                .await
-                .unwrap();
-            assert_eq!(response.status(), status);
+            request(&app, path, status).await;
         }
     }
 
@@ -1076,32 +979,20 @@ mod tests {
             store.config.clone(),
             Arc::clone(&runtime),
         ));
-        let response = app
-            .clone()
-            .oneshot(
-                axum::http::Request::builder()
-                    .uri("/data/default/tokens?sentence=0")
-                    .body(axum::body::Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        request(
+            &app,
+            "/data/default/tokens?sentence=0",
+            StatusCode::PAYLOAD_TOO_LARGE,
+        )
+        .await;
         assert_eq!(ready.decoded_block_count(), 0);
         std::fs::remove_file(directory.path().join("unit.lingcorpus/provenance.sqlite")).unwrap();
-        let response = app
-            .oneshot(
-                axum::http::Request::builder()
-                    .uri("/data/default/metadata")
-                    .body(axum::body::Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-        let body: Value =
-            serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes())
-                .unwrap();
+        let body = get_json(
+            &app,
+            "/data/default/metadata",
+            StatusCode::SERVICE_UNAVAILABLE,
+        )
+        .await;
         assert!(
             body["error"]
                 .as_str()
@@ -1322,54 +1213,21 @@ mod tests {
     async fn config_observes_pending_corpus_and_unknown_data_returns_json() {
         let store = RequestStore::default().with_default_pattern("word := [upos=VERB].");
         let app = routes().with_state(store);
-        let response = app
-            .clone()
-            .oneshot(
-                axum::http::Request::builder()
-                    .uri("/config")
-                    .body(axum::body::Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        let body: Value =
-            serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes())
-                .unwrap();
+        let body = get_json(&app, "/config", StatusCode::OK).await;
         assert_eq!(body["source"], "word := [upos=VERB].");
         assert_eq!(body["datasets"]["default"]["readiness"], "checking");
         assert!(body["datasets"]["default"]["documents"].is_null());
         assert!(body["datasets"]["default"]["analysis_identity"].is_null());
         for path in ["/data/unknown/tokens?sentence=0", "/data/unknown/metadata"] {
-            let response = app
-                .clone()
-                .oneshot(
-                    axum::http::Request::builder()
-                        .uri(path)
-                        .body(axum::body::Body::empty())
-                        .unwrap(),
-                )
-                .await
-                .unwrap();
-            assert_eq!(response.status(), StatusCode::NOT_FOUND);
-            let body: Value =
-                serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes())
-                    .unwrap();
+            let body = get_json(&app, path, StatusCode::NOT_FOUND).await;
             assert_eq!(body["error"], "Unknown corpus.");
         }
-        let response = app
-            .oneshot(
-                axum::http::Request::builder()
-                    .uri("/data/default/metadata")
-                    .body(axum::body::Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-        let body: Value =
-            serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes())
-                .unwrap();
+        let body = get_json(
+            &app,
+            "/data/default/metadata",
+            StatusCode::SERVICE_UNAVAILABLE,
+        )
+        .await;
         assert_eq!(body["error"], "The corpus is not ready. Try again shortly.");
     }
 
@@ -1516,17 +1374,7 @@ mod tests {
         let app = routes().with_state(store);
 
         // First call populates cache; querying `author` succeeds even though `huge` has >4 KiB value.
-        let r1 = app
-            .clone()
-            .oneshot(
-                axum::http::Request::builder()
-                    .uri("/data/default/metadata?field=author")
-                    .body(axum::body::Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(r1.status(), StatusCode::OK);
+        let r1 = request(&app, "/data/default/metadata?field=author", StatusCode::OK).await;
         let b1 = r1.into_body().collect().await.unwrap().to_bytes();
         let cached_ptr = {
             let guard = ready.metadata_summary_cache().lock().await;
@@ -1541,17 +1389,7 @@ mod tests {
         };
 
         // Second call reuses the exact same cached Arc and returns identical bytes.
-        let r2 = app
-            .clone()
-            .oneshot(
-                axum::http::Request::builder()
-                    .uri("/data/default/metadata?field=author")
-                    .body(axum::body::Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(r2.status(), StatusCode::OK);
+        let r2 = request(&app, "/data/default/metadata?field=author", StatusCode::OK).await;
         let b2 = r2.into_body().collect().await.unwrap().to_bytes();
         assert_eq!(b1, b2);
         {
@@ -1563,16 +1401,12 @@ mod tests {
         }
 
         // Querying the oversized field still returns 422 from the cached oversized_fields set.
-        let r3 = app
-            .oneshot(
-                axum::http::Request::builder()
-                    .uri("/data/default/metadata?field=huge")
-                    .body(axum::body::Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(r3.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        request(
+            &app,
+            "/data/default/metadata?field=huge",
+            StatusCode::UNPROCESSABLE_ENTITY,
+        )
+        .await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

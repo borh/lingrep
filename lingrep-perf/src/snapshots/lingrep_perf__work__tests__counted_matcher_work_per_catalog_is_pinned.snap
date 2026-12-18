@@ -183,6 +183,12 @@ patterns/lexicon/sketch-grammar.lx
   candidates: 217/217
   assertion: state_visits=0 max_frontier_states=0
   policy: candidate_visits=0 records_dropped=0 records_narrowed=0 captures_dropped=0
+patterns/phrase-structure/npcmj-constructions.lx
+  work: sentences=17 predicate_calls=0 predicate_evaluations=0 row_queries=0 row_materializations=0 edge_inspections=0
+  publication: canonical_records=0 canonical_capture_boxes=0 canonical_capture_elements=0 published_records=0 records_unkeyed=0
+  candidates: 0/0
+  assertion: state_visits=0 max_frontier_states=0
+  policy: candidate_visits=0 records_dropped=0 records_narrowed=0 captures_dropped=0
 patterns/processing/english-agreement.lx
   work: sentences=5 predicate_calls=272 predicate_evaluations=272 row_queries=0 row_materializations=0 edge_inspections=0
   publication: canonical_records=0 canonical_capture_boxes=0 canonical_capture_elements=0 published_records=0 records_unkeyed=0

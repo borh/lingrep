@@ -1,7 +1,5 @@
 use crate::CorpusError;
 use lingrep_core::analysis::AnalyzedSentence;
-#[cfg(test)]
-use lingrep_core::analysis::ValidatedAnalysisBatch;
 use std::io::{self, BufReader, Read};
 
 const COMPONENT: &str = "candidate V1 provenance";
@@ -68,60 +66,6 @@ pub(super) fn from_bound(
         }
     }
     Ok(surfaces)
-}
-
-#[cfg(test)]
-pub(super) fn from_analysis_batch(
-    batch: &ValidatedAnalysisBatch,
-) -> Result<Vec<CandidateSentence>, CorpusError> {
-    let sentence_count = batch
-        .inputs()
-        .iter()
-        .try_fold(0_usize, |count, input| {
-            count.checked_add(input.sentences().len())
-        })
-        .ok_or_else(|| invalid("candidate sentence count overflow"))?;
-    if sentence_count > MAX_ITEMS {
-        return Err(invalid("too many candidate sentences"));
-    }
-    let mut candidates = Vec::with_capacity(sentence_count);
-    for analyzed_input in batch.inputs() {
-        for sentence in analyzed_input.sentences() {
-            let sentence_start = sentence.source_range().start();
-            let text = analyzed_input
-                .input()
-                .slice(sentence.source_range())
-                .map_err(|_| invalid("canonical sentence range is invalid"))?
-                .to_owned();
-            let surfaces = sentence
-                .surface_tokens()
-                .iter()
-                .map(|surface| {
-                    let source_start =
-                        surface
-                            .source_range()
-                            .start()
-                            .checked_sub(sentence_start)
-                            .ok_or_else(|| invalid("surface begins before its sentence"))?;
-                    let source_end = surface
-                        .source_range()
-                        .end()
-                        .checked_sub(sentence_start)
-                        .ok_or_else(|| invalid("surface ends before its sentence"))?;
-                    let word_range = surface.word_range();
-                    Ok(CandidateSurface {
-                        source_start,
-                        source_end,
-                        word_start: word_range.start,
-                        word_end: word_range.end,
-                    })
-                })
-                .collect::<Result<Vec<_>, CorpusError>>()?;
-            candidates.push(CandidateSentence { text, surfaces });
-        }
-    }
-    validate(&candidates)?;
-    Ok(candidates)
 }
 
 pub(super) fn from_analyzed_sentence(
@@ -217,48 +161,38 @@ pub(super) fn decode_bounded(
     if raw.len() != raw_len {
         return Err(invalid("decompressed length differs from its header"));
     }
-    let mut reader = Reader::new(&raw);
+    let mut reader = raw.as_slice();
     let sentence_count = reader.count("sentence count")?;
-    if sentence_count > reader.bytes.len().saturating_sub(reader.offset) / 2 {
+    if sentence_count > reader.len() / 2 {
         return Err(invalid("sentence count exceeds payload"));
     }
     let mut sentences = Vec::with_capacity(sentence_count);
     for _ in 0..sentence_count {
-        let text = std::str::from_utf8(reader.bytes("sentence text")?)
+        let len = usize_from_u64(reader.varint("sentence text length")?)?;
+        let Some((bytes, remaining)) = reader.split_at_checked(len) else {
+            if (raw_len - reader.len()).checked_add(len).is_none() {
+                return Err(invalid("sentence text length overflow"));
+            }
+            return Err(invalid("truncated sentence text"));
+        };
+        reader = remaining;
+        let text = std::str::from_utf8(bytes)
             .map_err(|_| invalid("sentence text is not UTF-8"))?
             .to_owned();
         let surface_count = reader.count("surface count")?;
-        if surface_count > reader.bytes.len().saturating_sub(reader.offset) / 4 {
+        if surface_count > reader.len() / 4 {
             return Err(invalid("surface count exceeds payload"));
         }
         let mut surfaces = Vec::with_capacity(surface_count);
-        let mut prior_source_end = 0_u32;
-        let mut prior_word_end = 0_u32;
-        for _ in 0..surface_count {
-            let source_start = prior_source_end
-                .checked_add(reader.u32("source gap")?)
-                .ok_or_else(|| invalid("source start overflow"))?;
-            let source_end = source_start
-                .checked_add(reader.u32("source length")?)
-                .ok_or_else(|| invalid("source end overflow"))?;
-            let word_start = prior_word_end
-                .checked_add(reader.u32("word gap")?)
-                .ok_or_else(|| invalid("word start overflow"))?;
-            let word_end = word_start
-                .checked_add(reader.u32("word length")?)
-                .ok_or_else(|| invalid("word end overflow"))?;
-            surfaces.push(CandidateSurface {
-                source_start,
-                source_end,
-                word_start,
-                word_end,
-            });
-            prior_source_end = source_end;
-            prior_word_end = word_end;
-        }
+        reader.surfaces(surface_count, |surface| {
+            surfaces.push(surface);
+            Ok(())
+        })?;
         sentences.push(CandidateSentence { text, surfaces });
     }
-    reader.finish()?;
+    if !reader.is_empty() {
+        return Err(invalid("trailing raw payload bytes"));
+    }
     validate(&sentences)?;
     Ok(Some(sentences))
 }
@@ -310,24 +244,13 @@ fn usize_from_u64(value: u64) -> Result<usize, CorpusError> {
     usize::try_from(value).map_err(|_| invalid("stored length exceeds usize"))
 }
 
-struct Reader<'a> {
-    bytes: &'a [u8],
-    offset: usize,
-}
-
-impl<'a> Reader<'a> {
-    const fn new(bytes: &'a [u8]) -> Self {
-        Self { bytes, offset: 0 }
-    }
+trait CandidateReader {
+    fn byte(&mut self, label: &str) -> Result<u8, CorpusError>;
 
     fn varint(&mut self, label: &str) -> Result<u64, CorpusError> {
         let mut value = 0_u64;
         for shift in (0..=63).step_by(7) {
-            let byte = *self
-                .bytes
-                .get(self.offset)
-                .ok_or_else(|| invalid(format!("truncated {label}")))?;
-            self.offset += 1;
+            let byte = self.byte(label)?;
             if shift == 63 && byte > 1 {
                 return Err(invalid(format!("overflowing {label}")));
             }
@@ -354,25 +277,46 @@ impl<'a> Reader<'a> {
         u32::try_from(self.varint(label)?).map_err(|_| invalid(format!("{label} exceeds u32")))
     }
 
-    fn bytes(&mut self, label: &str) -> Result<&'a [u8], CorpusError> {
-        let len = usize_from_u64(self.varint(&format!("{label} length"))?)?;
-        let end = self
-            .offset
-            .checked_add(len)
-            .ok_or_else(|| invalid(format!("{label} length overflow")))?;
-        let value = self
-            .bytes
-            .get(self.offset..end)
-            .ok_or_else(|| invalid(format!("truncated {label}")))?;
-        self.offset = end;
-        Ok(value)
-    }
-
-    fn finish(self) -> Result<(), CorpusError> {
-        if self.offset != self.bytes.len() {
-            return Err(invalid("trailing raw payload bytes"));
+    fn surfaces(
+        &mut self,
+        surface_count: usize,
+        mut accept: impl FnMut(CandidateSurface) -> Result<(), CorpusError>,
+    ) -> Result<(), CorpusError> {
+        let mut prior_source_end = 0_u32;
+        let mut prior_word_end = 0_u32;
+        for _ in 0..surface_count {
+            let source_start = prior_source_end
+                .checked_add(self.u32("source gap")?)
+                .ok_or_else(|| invalid("source start overflow"))?;
+            let source_end = source_start
+                .checked_add(self.u32("source length")?)
+                .ok_or_else(|| invalid("source end overflow"))?;
+            let word_start = prior_word_end
+                .checked_add(self.u32("word gap")?)
+                .ok_or_else(|| invalid("word start overflow"))?;
+            let word_end = word_start
+                .checked_add(self.u32("word length")?)
+                .ok_or_else(|| invalid("word end overflow"))?;
+            accept(CandidateSurface {
+                source_start,
+                source_end,
+                word_start,
+                word_end,
+            })?;
+            prior_source_end = source_end;
+            prior_word_end = word_end;
         }
         Ok(())
+    }
+}
+
+impl CandidateReader for &[u8] {
+    fn byte(&mut self, label: &str) -> Result<u8, CorpusError> {
+        let (&byte, rest) = self
+            .split_first()
+            .ok_or_else(|| invalid(format!("truncated {label}")))?;
+        *self = rest;
+        Ok(byte)
     }
 }
 
@@ -451,38 +395,18 @@ pub(super) fn decode_sentence_bounded(
             return Ok(None);
         }
         let mut surfaces = Vec::with_capacity(if index == selected { surface_count } else { 0 });
-        let mut prior_source_end = 0_u32;
-        let mut prior_word_end = 0_u32;
-        for _ in 0..surface_count {
-            let source_start = prior_source_end
-                .checked_add(reader.u32("source gap")?)
-                .ok_or_else(|| invalid("source start overflow"))?;
-            let source_end = source_start
-                .checked_add(reader.u32("source length")?)
-                .ok_or_else(|| invalid("source end overflow"))?;
-            let word_start = prior_word_end
-                .checked_add(reader.u32("word gap")?)
-                .ok_or_else(|| invalid("word start overflow"))?;
-            let word_end = word_start
-                .checked_add(reader.u32("word length")?)
-                .ok_or_else(|| invalid("word end overflow"))?;
-            if source_start >= source_end
-                || source_end as usize > text_len
-                || word_start >= word_end
+        reader.surfaces(surface_count, |surface| {
+            if surface.source_start >= surface.source_end
+                || surface.source_end as usize > text_len
+                || surface.word_start >= surface.word_end
             {
                 return Err(invalid("invalid source range or word alignment"));
             }
             if index == selected {
-                surfaces.push(CandidateSurface {
-                    source_start,
-                    source_end,
-                    word_start,
-                    word_end,
-                });
+                surfaces.push(surface);
             }
-            prior_source_end = source_end;
-            prior_word_end = word_end;
-        }
+            Ok(())
+        })?;
         if let Some(text) = text {
             let sentence = CandidateSentence { text, surfaces };
             validate(std::slice::from_ref(&sentence))?;
@@ -529,28 +453,13 @@ impl<R: Read> StreamReader<R> {
         }
         Ok(())
     }
+}
 
-    fn varint(&mut self, label: &str) -> Result<u64, CorpusError> {
-        let mut bytes = [0_u8; 10];
-        for end in 1..=bytes.len() {
-            self.read_exact(&mut bytes[end - 1..end])?;
-            if bytes[end - 1] < 128 {
-                return Reader::new(&bytes[..end]).varint(label);
-            }
-        }
-        Err(invalid(format!("overflowing {label}")))
-    }
-
-    fn count(&mut self, label: &str) -> Result<usize, CorpusError> {
-        let count = usize_from_u64(self.varint(label)?)?;
-        if count > MAX_ITEMS {
-            return Err(invalid(format!("{label} exceeds limit")));
-        }
-        Ok(count)
-    }
-
-    fn u32(&mut self, label: &str) -> Result<u32, CorpusError> {
-        u32::try_from(self.varint(label)?).map_err(|_| invalid(format!("{label} exceeds u32")))
+impl<R: Read> CandidateReader for StreamReader<R> {
+    fn byte(&mut self, _label: &str) -> Result<u8, CorpusError> {
+        let mut byte = [0];
+        self.read_exact(&mut byte)?;
+        Ok(byte[0])
     }
 }
 

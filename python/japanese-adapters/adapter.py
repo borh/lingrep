@@ -236,6 +236,21 @@ def knp_sentence(lines, *, import_misc=False):
     phrase = base = None
     phrase_heads, base_heads = [], []
     sent_id = None
+
+    def finish_base():
+        if base is not None:
+            start, parent, annotations = base
+            flush_span(
+                bases, "knp.base_phrase", start, len(words), base_heads, parent, annotations
+            )
+
+    def finish_phrase():
+        if phrase is not None:
+            start, parent, annotations = phrase
+            flush_span(
+                phrases, "bunsetsu", start, len(words), phrase_heads, parent, annotations
+            )
+
     for line in lines:
         if line.startswith("#"):
             if line.startswith("# S-ID:"):
@@ -251,28 +266,10 @@ def knp_sentence(lines, *, import_misc=False):
             kind, index, target, features = header.groups()
             parent = int(target[:-1]) if target else None
             annotations = knp_span_annotations(target, features)
-            if base is not None:
-                flush_span(
-                    bases,
-                    "knp.base_phrase",
-                    base[0],
-                    len(words),
-                    base_heads,
-                    base[1],
-                    base[2],
-                )
-                base, base_heads = None, []
+            finish_base()
+            base, base_heads = None, []
             if kind == "*":
-                if phrase is not None:
-                    flush_span(
-                        phrases,
-                        "bunsetsu",
-                        phrase[0],
-                        len(words),
-                        phrase_heads,
-                        phrase[1],
-                        phrase[2],
-                    )
+                finish_phrase()
                 phrase, phrase_heads = (len(words), parent, annotations), []
                 expected = len(phrases)
             else:
@@ -313,20 +310,8 @@ def knp_sentence(lines, *, import_misc=False):
             if misc:
                 word["misc"] = misc
         words.append(word)
-    if base is not None:
-        flush_span(
-            bases, "knp.base_phrase", base[0], len(words), base_heads, base[1], base[2]
-        )
-    if phrase is not None:
-        flush_span(
-            phrases,
-            "bunsetsu",
-            phrase[0],
-            len(words),
-            phrase_heads,
-            phrase[1],
-            phrase[2],
-        )
+    finish_base()
+    finish_phrase()
     return words, link_spans(phrases, bases), sent_id
 
 
@@ -751,7 +736,36 @@ def aligned_knp_records(records, original_text):
     yield from document
 
 
-def import_document_relations(source, document_type):
+def knp_documents(source, sentence_type):
+    """Group consecutive KNP records by the document ID rhoknp derives from S-ID.
+
+    A record without a document ID stays in the current document.
+    """
+    doc_id, records = None, []
+    for record in source:
+        probe = sentence_type()
+        if record[3] is not None:
+            probe.comment = f"# S-ID:{record[3]}"
+        if records and probe.doc_id and probe.doc_id != doc_id:
+            yield doc_id, records
+            records = []
+        if probe.doc_id:
+            doc_id = probe.doc_id
+        records.append(record)
+    if records:
+        yield doc_id, records
+
+
+def import_document_relations(source, document_type, sentence_type):
+    used_ids = set()
+    generated_ids = (f"lingrep-anonymous-{ordinal}" for ordinal in count(1))
+    for doc_id, document in knp_documents(source, sentence_type):
+        write_document_relations(
+            doc_id, document, document_type, used_ids, generated_ids
+        )
+
+
+def write_document_relations(doc_id, source, document_type, used_ids, generated_ids):
     from relation_import import document_relations
 
     records, frames = [], []
@@ -763,15 +777,12 @@ def import_document_relations(source, document_type):
         size += len(frame.encode("utf-8"))
         if size > (64 << 20):
             raise ValueError(
-                "semantic relation import supports one KNP document up to 64 MiB"
+                "semantic relation import supports KNP documents up to 64 MiB"
             )
         records.append((words, spans, sent_id))
         frames.append(frame)
-    if not records:
-        return
     document = document_type.from_knp("".join(frames))
-    used_ids = {sent_id for _, _, sent_id in records if sent_id is not None}
-    generated_ids = (f"lingrep-anonymous-{ordinal}" for ordinal in count(1))
+    used_ids.update(sent_id for _, _, sent_id in records if sent_id is not None)
     annotations = []
     for (words, spans, source_id), sentence in zip(
         records, document.sentences, strict=True
@@ -783,13 +794,17 @@ def import_document_relations(source, document_type):
             sent_id = next(
                 generated for generated in generated_ids if generated not in used_ids
             )
+            used_ids.add(sent_id)
         spans.extend(annotation_spans(sentence, words, sent_id, spans))
         annotations.append((sent_id, spans))
     edges, memberships = document_relations(document, annotations)
+    newdoc = f"# newdoc id = {conllu_token(doc_id)}\n".encode() if doc_id else b""
     for (words, spans, _), (sent_id, _) in zip(records, annotations, strict=True):
         sys.stdout.buffer.write(
-            conllu_sentence(words, spans, sent_id, edges[sent_id], memberships[sent_id])
+            newdoc
+            + conllu_sentence(words, spans, sent_id, edges[sent_id], memberships[sent_id])
         )
+        newdoc = b""
 
 
 def import_knp(args):
@@ -811,13 +826,36 @@ def import_knp(args):
         if args.original_text is not None:
             records = aligned_knp_records(records, args.original_text)
         if args.semantic_relations:
-            import_document_relations(records, Document)
+            import_document_relations(records, Document, Sentence)
             return
         for lines, words, spans, sent_id in records:
             if args.semantic_spans and words:
                 sentence = Sentence.from_knp(rhoknp_frame(lines))
                 spans.extend(annotation_spans(sentence, words, sent_id, spans))
             sys.stdout.buffer.write(conllu_sentence(words, spans, sent_id))
+
+
+def import_npcmj(args):
+    from npcmj_import import sentence, trees
+
+    for path in args.input:
+        with open(path, encoding="utf-8") as source:
+            text = source.read()
+        newdoc = f"# newdoc id = {conllu_token(Path(path).stem)}\n".encode()
+        done = 0
+        try:
+            for tree in trees(text):
+                sent_id, words, spans, warnings = sentence(tree)
+                for warning in warnings:
+                    print(f"warning: {path}: {sent_id}: {warning}", file=sys.stderr)
+                if words:
+                    sys.stdout.buffer.write(
+                        newdoc + conllu_sentence(words, spans, sent_id)
+                    )
+                    newdoc = b""
+                done += 1
+        except ValueError as error:
+            raise ValueError(f"{path}: tree {done + 1}: {error}") from None
 
 
 def main():
@@ -869,9 +907,18 @@ def main():
         action="store_true",
         help="include semantic spans and document relations in the CoNLL-U stream using rhoknp",
     )
+    npcmj = modes.add_parser("import-npcmj")
+    npcmj.add_argument(
+        "input", nargs="+", help="UTF-8 NPCMJ .psd file; each becomes a document"
+    )
     args = parser.parse_args()
     try:
-        {"setup": setup, "run": run, "import-knp": import_knp}[args.mode](args)
+        {
+            "setup": setup,
+            "run": run,
+            "import-knp": import_knp,
+            "import-npcmj": import_npcmj,
+        }[args.mode](args)
     except (OSError, ValueError, csv.Error) as error:
         print(f"Japanese analyzer: {error}", file=sys.stderr)
         sys.exit(1)

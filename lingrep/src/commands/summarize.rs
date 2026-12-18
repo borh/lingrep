@@ -31,7 +31,7 @@ use super::query_scope::{document_values, parse_scope};
 use super::query_support::{
     Finished, QueryRunFields, attribute_key, execution_output_error, execution_output_io,
     match_progress, projection_keys, publication, publish_run_and_definitions, query_run,
-    with_run_id, write_vectors_notice, write_warning,
+    with_run_id, write_vectors_notice,
 };
 use crate::catalog_input::load_and_compile_with_vectors;
 use crate::cli::{ExecutionCliConfig, SummarizeArgs};
@@ -1018,16 +1018,12 @@ impl<'a> SummaryPlan<'a> {
     ) -> Result<(SummaryAccumulator<'a>, Option<GroupingTally>), CliError> {
         let SpillPlan { layout, warning } = self.spills?;
         if let Some(message) = warning {
-            write_warning(
-                &config.stderr,
-                config.diagnostic_format,
+            config.warn(
                 DiagnosticStage::Aggregation,
                 "open_file_limit",
                 message,
                 Some(run_id),
-                Vec::new(),
-            )
-            .map_err(CliError::Io)?;
+            )?;
         }
         let accumulator = self
             .prepared
@@ -2427,16 +2423,12 @@ fn write_alias_warning(
         inventory.documents,
         inventory.distinct_targets
     );
-    write_warning(
-        &config.stderr,
-        config.diagnostic_format,
+    config.warn(
         DiagnosticStage::Aggregation,
         "aliased_source_documents",
         message,
         Some(run_id),
-        Vec::new(),
     )
-    .map_err(CliError::Io)
 }
 
 #[cfg(test)]

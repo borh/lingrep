@@ -435,6 +435,12 @@ pub fn catalog_campaign_descriptors() -> Vec<CatalogDescriptor> {
             "capture-key publication and mixed repetition",
         ),
         (
+            "patterns/phrase-structure/npcmj-constructions.lx",
+            Substantive,
+            &[Capture, CaptureKeyedPublication][..],
+            "NPCMJ phrase spans by function, empty category and content head",
+        ),
+        (
             "patterns/processing/english-agreement.lx",
             Substantive,
             &[Relations, Capture, CaptureKeyedPublication][..],

@@ -3,7 +3,7 @@ use crate::tui::message::{ExplorerMessage, UiMsg};
 use crate::tui::model::{Model, PlaygroundMatch, PlaygroundResult};
 use crate::tui::types::{AppMode, Detail, LoadStatus, Tab, TaskKind};
 use crate::tui::update::update;
-use crate::tui::workers::{IoJob, Scan, TaskHandles, WatcherGuard};
+use crate::tui::workers::{Scan, TaskHandles, WatcherGuard};
 use crossbeam_channel::{Receiver, Sender};
 use crossterm::event::{self, Event, KeyCode, KeyModifiers};
 use lingrep_cli_common::sanitize_terminal;
@@ -297,45 +297,7 @@ fn run_command(
                 let _ = tx.send(message);
             });
         }
-        Command::ReloadPatternFile { path, reload_count } => {
-            handles.dispatch_io(IoJob::ReloadPatternFile { path, reload_count }, tx);
-        }
-        Command::LoadSurfaceWindow {
-            request_id,
-            pattern_id,
-            page_request_id,
-            store,
-            start,
-        } => {
-            handles.dispatch_io(
-                IoJob::LoadSurfaceWindow {
-                    request_id,
-                    pattern_id,
-                    page_request_id,
-                    store,
-                    start,
-                },
-                tx,
-            );
-        }
-        Command::LoadKwicWindow {
-            request_id,
-            pattern_id,
-            page_request_id,
-            store,
-            start,
-        } => {
-            handles.dispatch_io(
-                IoJob::LoadKwicWindow {
-                    request_id,
-                    pattern_id,
-                    page_request_id,
-                    store,
-                    start,
-                },
-                tx,
-            );
-        }
+        Command::Io(job) => handles.dispatch_io(job, tx),
     }
 }
 
@@ -906,6 +868,7 @@ mod tests {
     use super::*;
     use crate::tui::cache::{KwicLine, PagedResult, SurfaceEntry};
     use crate::tui::command::Command;
+    use crate::tui::command::{IoJob, PageRequest};
     use crate::tui::types::{PatternId, RequestId};
     use crate::tui::workers::TaskHandles;
     use crossterm::event::{KeyEvent, KeyModifiers};
@@ -1173,7 +1136,7 @@ mod tests {
         model.tasks.kwic.displayed_request_id = Some(request);
         model.selected_kwic_line = 256;
         model.scroll.context.offset = 256;
-        model.cache.kwic.put(
+        model.cache.kwic.show(
             (request, pattern),
             PagedResult::from_rows(
                 &(0..300)
@@ -1188,29 +1151,12 @@ mod tests {
                     .collect::<Vec<_>>(),
             ),
         );
-        let Some(Command::LoadKwicWindow {
-            request_id: load_req,
-            pattern_id: load_pat,
-            page_request_id,
-            store,
-            start,
-        }) = model.clamp_scroll_and_plan_window_load()
+        let Some(Command::Io(job @ IoJob::LoadKwicWindow(..))) =
+            model.clamp_scroll_and_plan_window_load()
         else {
             panic!("expected kwic window load command");
         };
-        let loaded = store
-            .read_window(start as u64, crate::tui::paged_store::DEFAULT_PAGE_ROWS)
-            .unwrap();
-        let (model, _) = crate::tui::update::update(
-            ExplorerMessage::KwicWindowLoaded {
-                request_id: load_req,
-                pattern_id: load_pat,
-                page_request_id,
-                window_start: start,
-                result: Ok(loaded),
-            },
-            model,
-        );
+        let (model, _) = crate::tui::update::update(job.execute(), model);
 
         let backend = TestBackend::new(160, 30);
         let mut terminal = Terminal::new(backend).unwrap();
@@ -1303,14 +1249,14 @@ mod tests {
             .cache
             .frequencies
             .put(request_id, [(pattern_id, 1)].into());
-        model.cache.surface.put(
+        model.cache.surface.show(
             (request_id, pattern_id),
             PagedResult::from_rows(&[SurfaceEntry {
                 form: hostile.into(),
                 count: 1,
             }]),
         );
-        model.cache.kwic.put(
+        model.cache.kwic.show(
             (request_id, pattern_id),
             PagedResult::from_rows(&[KwicLine {
                 sentence_ordinal: 0,
@@ -1492,10 +1438,10 @@ mod tests {
 
         let mut handles = TaskHandles::default();
         run_command(
-            Command::ReloadPatternFile {
+            Command::Io(IoJob::ReloadPatternFile {
                 path: path.clone(),
                 reload_count: 3,
-            },
+            }),
             &tx,
             &mut handles,
             &execution,
@@ -1520,13 +1466,14 @@ mod tests {
         ])
         .store;
         run_command(
-            Command::LoadKwicWindow {
-                request_id: RequestId(7),
-                pattern_id: PatternId(2),
-                page_request_id: 5,
+            Command::Io(IoJob::LoadKwicWindow(
+                PageRequest {
+                    key: (RequestId(7), PatternId(2)),
+                    page_request_id: 5,
+                    start: 1,
+                },
                 store,
-                start: 1,
-            },
+            )),
             &tx,
             &mut handles,
             &execution,
@@ -1549,13 +1496,9 @@ mod tests {
             .expect("io worker delivers loaded kwic window");
         assert!(matches!(
             window_msg,
-            ExplorerMessage::KwicWindowLoaded {
-                request_id: RequestId(7),
-                pattern_id: PatternId(2),
-                page_request_id: 5,
-                window_start: 1,
-                result: Ok(ref rows),
-            } if rows.len() == 1 && rows[0].key == "k1"
+            ExplorerMessage::KwicWindowLoaded(PageRequest {
+                key: (RequestId(7), PatternId(2)), page_request_id: 5, start: 1,
+            }, Ok(ref rows)) if rows.len() == 1 && rows[0].key == "k1"
         ));
     }
 }

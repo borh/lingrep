@@ -7,26 +7,13 @@ pub(crate) fn contract() -> super::discovery::ContractSpec {
         &["diff"],
         "Occurrences shared by two `ling matches` runs over one corpus, and those only one run has.",
         StreamShape::Phased {
-            phases: &[
-                StreamPhase {
-                    name: "run",
-                    events: &["run"],
-                    min: 1,
-                    max: Some(1),
-                },
-                StreamPhase {
-                    name: "definitions",
-                    events: &["definition", "occurrence"],
-                    min: 0,
-                    max: None,
-                },
-                StreamPhase {
-                    name: "complete",
-                    events: &["complete"],
-                    min: 1,
-                    max: Some(1),
-                },
-            ],
+            phases: const {
+                &[
+                    StreamPhase::RUN,
+                    StreamPhase::many("definitions", &["definition", "occurrence"]),
+                    StreamPhase::COMPLETE,
+                ]
+            },
         },
         Channel::Stdout,
         "Definition pairs by name; each pair's occurrences follow it in corpus order, A-only before B-only.",

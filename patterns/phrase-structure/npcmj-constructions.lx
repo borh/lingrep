@@ -1,0 +1,128 @@
+# Japanese constructions over NPCMJ phrase structure, imported with
+# `adapter.py import-npcmj`. Each phrase is an `npcmj.phrase` span whose
+# governor is its parent phrase. docs/cli-usage-guide.md, Import NPCMJ
+# treebank trees, defines the `category=`, `function=` and `covert=` features
+# and the head. Of two matching phrases that share a start, a definition
+# publishes only the longer, so a nested conjunct of left-branching
+# coordination is not counted.
+
+defaults
+  status: "experimental"
+end
+
+schema
+  pattern construction: string required in {"clause-linkage", "argument-marking", "null-argument", "relative-clause", "complementation", "floating-quantifier"}
+  status: string required in {"experimental"}
+end
+
+# Adverbial clauses by their final word, the clause-linking particle or
+# inflection: ば, たら, て, ながら, し.
+
+construction: "clause-linkage"
+key: [$clause.last.text]
+pattern conditional_clause := (?<clause> []+)
+  where span(npcmj.phrase, $clause.whole[feature="category=IP-ADV" & feature="function=CND"]).
+
+construction: "clause-linkage"
+key: [$clause.last.text]
+pattern subordinate_clause := (?<clause> []+)
+  where span(npcmj.phrase, $clause.whole[feature="category=IP-ADV" & feature="function=SCON"]).
+
+construction: "clause-linkage"
+key: [$clause.last.text]
+pattern coordinate_clause := (?<clause> []+)
+  where span(npcmj.phrase, $clause.whole[feature="category=IP-ADV" & feature="function=CONJ"]).
+
+# Argument phrases by their final particle: が, は, の for subjects; を, が
+# for objects; に, によって for passive agents; を, に for causees.
+
+construction: "argument-marking"
+key: [$phrase.last.text]
+pattern subject_marking := (?<phrase> []+)
+  where span(npcmj.phrase, $phrase.whole[feature="category=PP" & feature="function=SBJ"]).
+
+construction: "argument-marking"
+key: [$phrase.last.text]
+pattern object_marking := (?<phrase> []+)
+  where span(npcmj.phrase, $phrase.whole[feature="category=PP" & feature="function=OB1"]).
+
+construction: "argument-marking"
+key: [$phrase.last.text]
+pattern passive_agent_marking := (?<phrase> []+)
+  where span(npcmj.phrase, $phrase.whole[feature="category=PP" & feature="function=LGS"]).
+
+construction: "argument-marking"
+key: [$phrase.last.text]
+pattern causee_marking := (?<phrase> []+)
+  where span(npcmj.phrase, $phrase.whole[feature="category=PP" & feature="function=CZZ"]).
+
+# The head word of each clause with an empty subject or object, by the
+# empty category's referent.
+
+construction: "null-argument"
+key: [$predicate.text]
+pattern null_subject_pro := predicate:[]
+  where span(npcmj.phrase, $predicate.head[feature="covert=NP-SBJ *pro*"]).
+
+construction: "null-argument"
+key: [$predicate.text]
+pattern null_subject_speaker := predicate:[]
+  where span(npcmj.phrase, $predicate.head[feature="covert=NP-SBJ *speaker*"]).
+
+construction: "null-argument"
+key: [$predicate.text]
+pattern null_subject_hearer := predicate:[]
+  where span(npcmj.phrase, $predicate.head[feature="covert=NP-SBJ *hearer*"]).
+
+construction: "null-argument"
+key: [$predicate.text]
+pattern null_subject_arbitrary := predicate:[]
+  where span(npcmj.phrase, $predicate.head[feature="covert=NP-SBJ *arb*"]).
+
+construction: "null-argument"
+key: [$predicate.text]
+pattern null_object_pro := predicate:[]
+  where span(npcmj.phrase, $predicate.head[feature="covert=NP-OB1 *pro*"]).
+
+# The head noun modified by a relative clause, by the relativized position
+# that the clause's `*T*` trace occupies.
+
+construction: "relative-clause"
+key: [$noun.text]
+pattern relative_subject_gap := predicate:[] []* noun:[]
+  where span(npcmj.phrase, $noun.head[feature="category=NP"] -> $predicate.head[feature="category=IP-REL" & feature="covert=NP-SBJ *T*"]).
+
+construction: "relative-clause"
+key: [$noun.text]
+pattern relative_object_gap := predicate:[] []* noun:[]
+  where span(npcmj.phrase, $noun.head[feature="category=NP"] -> $predicate.head[feature="category=IP-REL" & feature="covert=NP-OB1 *T*"]).
+
+construction: "relative-clause"
+key: [$noun.text]
+pattern relative_location_gap := predicate:[] []* noun:[]
+  where span(npcmj.phrase, $noun.head[feature="category=NP"] -> $predicate.head[feature="category=IP-REL" & feature="covert=NP-LOC *T*"]).
+
+# The predicate taking a と or か clause as its object.
+
+construction: "complementation"
+key: [$predicate.text]
+pattern that_complement := complement:[] []* predicate:[]
+  where span(npcmj.phrase, $predicate.head -> $complement.head[feature="category=CP-THT" & feature="function=OB1"]).
+
+construction: "complementation"
+key: [$predicate.text]
+pattern question_complement := complement:[] []* predicate:[]
+  where span(npcmj.phrase, $predicate.head -> $complement.head[feature="category=CP-QUE" & feature="function=OB1"]).
+
+# A quantifier phrase separated from the subject or object it quantifies,
+# which NPCMJ marks with the sort `*SBJ*` or `*OB1*`.
+
+construction: "floating-quantifier"
+key: [$quantifier.span.text]
+pattern floating_subject_quantifier := (?<quantifier> []+)
+  where span(npcmj.phrase, $quantifier.whole[memo="*SBJ*"]).
+
+construction: "floating-quantifier"
+key: [$quantifier.span.text]
+pattern floating_object_quantifier := (?<quantifier> []+)
+  where span(npcmj.phrase, $quantifier.whole[memo="*OB1*"]).

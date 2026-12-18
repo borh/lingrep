@@ -6,17 +6,17 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use lingrep_core::scope::ScopeClause;
-use lingrep_core::spill::{SpillPolicy, TempBudget};
+use lingrep_core::spill::TempBudget;
 use lingrep_corpus::{
-    Admission, BlockingProvenance, ContrastRow, CorpusArtifact, CountTable, CountTableError,
-    DocumentMask, ScopeRelation,
+    Admission, BlockingProvenance, ContrastRow, CountTable, CountTableError, DocumentMask,
+    ScopeRelation,
 };
 
 use super::CommandOutcome;
 use super::query_support::{execution_output_error, execution_output_io};
 use super::table::{
-    CountTableInput, count_table_key, document_admission, document_clause, group_data,
-    group_display, open_table, table_error, table_source,
+    CountTableInput, PreparedTable, TABLE_SPILL, document_admission, document_clause, group_data,
+    group_display,
 };
 use crate::catalog_input::load_and_compile;
 use crate::cli::{ContrastArgs, ExecutionCliConfig};
@@ -29,9 +29,6 @@ use crate::protocol::contrast::{
 };
 use crate::protocol::{write_jsonl, write_jsonl_buffered};
 use crate::terminal::TerminalArbiter;
-
-const RESIDENT_ROWS: usize = 1 << 20;
-const MERGE_FAN_IN: usize = 16;
 
 fn scope_mask(
     table: &CountTable,
@@ -114,22 +111,23 @@ pub fn run(
     {
         return Err(unknown_pattern(selected));
     }
-    let artifact = CorpusArtifact::open(&args.corpus)?;
-    let key = count_table_key(&artifact, &catalog.fingerprint);
-    let source = match table_source(
-        input,
+    let prepared = match input.prepare(
         &args.corpus,
         &catalog,
-        &key,
         terminal,
         args.max_temp_bytes,
         output,
     )? {
-        Ok(source) => source,
+        Ok(prepared) => prepared,
         Err(outcome) => return Ok(outcome),
     };
-    let table = open_table(source.path(), &artifact, &key, &catalog)?;
-    let table_name = source.display_name();
+    let PreparedTable {
+        artifact,
+        key,
+        table,
+        table_name,
+        ..
+    } = prepared;
     let reader = (where_clause.is_some() || versus_clause.is_some())
         .then(|| artifact.provenance_reader())
         .transpose()?;
@@ -151,16 +149,16 @@ pub fn run(
     ];
 
     let queried = Instant::now();
-    let scopes = table.scopes([&masks[0], &masks[1]]).map_err(table_error)?;
+    let scopes = table.scopes([&masks[0], &masks[1]])?;
     let totals = [
-        table.pattern_totals(&masks[0]).map_err(table_error)?,
-        table.pattern_totals(&masks[1]).map_err(table_error)?,
+        table.pattern_totals(&masks[0])?,
+        table.pattern_totals(&masks[1])?,
     ];
     let budget = Arc::new(TempBudget::new(args.max_temp_bytes));
     let cancellation = terminal.cancellation();
     let resident = top
         .and_then(|top| usize::try_from(top).ok())
-        .filter(|top| *top <= RESIDENT_ROWS);
+        .filter(|top| *top <= TABLE_SPILL.max_pending_keys);
     let names = table.pattern_names().collect::<Vec<_>>();
     let selected = args
         .select
@@ -186,11 +184,7 @@ pub fn run(
                 let rows = table.ranked_contrast_rows(
                     pattern,
                     &scopes,
-                    SpillPolicy {
-                        max_pending_bytes: usize::MAX,
-                        max_pending_keys: RESIDENT_ROWS,
-                        merge_fan_in: MERGE_FAN_IN,
-                    },
+                    TABLE_SPILL,
                     Arc::clone(&budget),
                     cancellation,
                 )?;
@@ -205,7 +199,7 @@ pub fn run(
     if cancellation.is_cancelled() {
         return Ok(CommandOutcome::Cancelled);
     }
-    let rankings = rankings.map_err(table_error)?;
+    let rankings = rankings?;
 
     let stdout = io::stdout();
     let mut writer = io::BufWriter::with_capacity(256 * 1024, stdout.lock());
@@ -317,8 +311,8 @@ pub fn run(
             if cancellation.is_cancelled() {
                 return Ok(CommandOutcome::Cancelled);
             }
-            let row = row.map_err(table_error)?;
-            let group = table.group(row.entry).map_err(table_error)?;
+            let row = row?;
+            let group = table.group(row.entry)?;
             emitted += 1;
             if jsonl {
                 emit_buffered(

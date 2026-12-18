@@ -28,27 +28,23 @@ pub(crate) enum Command {
         request_id: RequestId,
         ordinal: u64,
     },
-    ReloadPatternFile {
-        path: PathBuf,
-        reload_count: u64,
-    },
-    LoadSurfaceWindow {
-        request_id: RequestId,
-        pattern_id: PatternId,
-        page_request_id: u64,
-        store: Arc<PagedStore<SurfaceEntry>>,
-        start: usize,
-    },
-    LoadKwicWindow {
-        request_id: RequestId,
-        pattern_id: PatternId,
-        page_request_id: u64,
-        store: Arc<PagedStore<KwicLine>>,
-        start: usize,
-    },
-
+    Io(IoJob),
     Cancel {
         kind: TaskKind,
         request_id: RequestId,
     },
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PageRequest {
+    pub key: (RequestId, PatternId),
+    pub page_request_id: u64,
+    pub start: usize,
+}
+
+#[derive(Debug)]
+pub(crate) enum IoJob {
+    ReloadPatternFile { path: PathBuf, reload_count: u64 },
+    LoadSurfaceWindow(PageRequest, Arc<PagedStore<SurfaceEntry>>),
+    LoadKwicWindow(PageRequest, Arc<PagedStore<KwicLine>>),
 }

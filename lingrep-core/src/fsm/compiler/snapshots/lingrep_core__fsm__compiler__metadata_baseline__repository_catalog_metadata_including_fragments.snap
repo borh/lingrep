@@ -2234,6 +2234,84 @@ expression: baseline
             "status": "\"experimental\"",
         },
     },
+    "patterns/phrase-structure/npcmj-constructions.lx": {
+        "pattern causee_marking": {
+            "construction": "\"argument-marking\"",
+            "status": "\"experimental\"",
+        },
+        "pattern conditional_clause": {
+            "construction": "\"clause-linkage\"",
+            "status": "\"experimental\"",
+        },
+        "pattern coordinate_clause": {
+            "construction": "\"clause-linkage\"",
+            "status": "\"experimental\"",
+        },
+        "pattern floating_object_quantifier": {
+            "construction": "\"floating-quantifier\"",
+            "status": "\"experimental\"",
+        },
+        "pattern floating_subject_quantifier": {
+            "construction": "\"floating-quantifier\"",
+            "status": "\"experimental\"",
+        },
+        "pattern null_object_pro": {
+            "construction": "\"null-argument\"",
+            "status": "\"experimental\"",
+        },
+        "pattern null_subject_arbitrary": {
+            "construction": "\"null-argument\"",
+            "status": "\"experimental\"",
+        },
+        "pattern null_subject_hearer": {
+            "construction": "\"null-argument\"",
+            "status": "\"experimental\"",
+        },
+        "pattern null_subject_pro": {
+            "construction": "\"null-argument\"",
+            "status": "\"experimental\"",
+        },
+        "pattern null_subject_speaker": {
+            "construction": "\"null-argument\"",
+            "status": "\"experimental\"",
+        },
+        "pattern object_marking": {
+            "construction": "\"argument-marking\"",
+            "status": "\"experimental\"",
+        },
+        "pattern passive_agent_marking": {
+            "construction": "\"argument-marking\"",
+            "status": "\"experimental\"",
+        },
+        "pattern question_complement": {
+            "construction": "\"complementation\"",
+            "status": "\"experimental\"",
+        },
+        "pattern relative_location_gap": {
+            "construction": "\"relative-clause\"",
+            "status": "\"experimental\"",
+        },
+        "pattern relative_object_gap": {
+            "construction": "\"relative-clause\"",
+            "status": "\"experimental\"",
+        },
+        "pattern relative_subject_gap": {
+            "construction": "\"relative-clause\"",
+            "status": "\"experimental\"",
+        },
+        "pattern subject_marking": {
+            "construction": "\"argument-marking\"",
+            "status": "\"experimental\"",
+        },
+        "pattern subordinate_clause": {
+            "construction": "\"clause-linkage\"",
+            "status": "\"experimental\"",
+        },
+        "pattern that_complement": {
+            "construction": "\"complementation\"",
+            "status": "\"experimental\"",
+        },
+    },
     "patterns/processing/english-agreement.lx": {
         "pattern auxiliary_plural_plural": {
             "carrier": "\"auxiliary\"",

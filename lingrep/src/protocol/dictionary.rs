@@ -201,26 +201,13 @@ pub(crate) fn search_contract() -> super::discovery::ContractSpec {
         &["dictionary search", "dictionary candidates"],
         "Stored UniDic entries selected by a literal field search or a prepared token.",
         StreamShape::Phased {
-            phases: &[
-                StreamPhase {
-                    name: "run",
-                    events: &["run"],
-                    min: 1,
-                    max: Some(1),
-                },
-                StreamPhase {
-                    name: "entries",
-                    events: &["entry"],
-                    min: 0,
-                    max: None,
-                },
-                StreamPhase {
-                    name: "completion",
-                    events: &["complete"],
-                    min: 1,
-                    max: Some(1),
-                },
-            ],
+            phases: const {
+                &[
+                    StreamPhase::RUN,
+                    StreamPhase::many("entries", &["entry"]),
+                    StreamPhase::once("completion", &["complete"]),
+                ]
+            },
         },
         Channel::Stdout,
         "System lexicon then user lexicon, in word ID order.",

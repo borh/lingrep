@@ -1,3 +1,4 @@
+use crate::tui::command::PageRequest;
 use std::path::PathBuf;
 
 use crate::tui::cache::{KwicLine, PagedResult, SurfaceEntry};
@@ -40,25 +41,13 @@ pub(crate) enum ExplorerMessage {
         pattern_id: PatternId,
         result: PagedResult<SurfaceEntry>,
     },
-    SurfaceWindowLoaded {
-        request_id: RequestId,
-        pattern_id: PatternId,
-        page_request_id: u64,
-        window_start: usize,
-        result: Result<Vec<SurfaceEntry>, String>,
-    },
+    SurfaceWindowLoaded(PageRequest, Result<Vec<SurfaceEntry>, String>),
     KwicFinished {
         request_id: RequestId,
         pattern_id: PatternId,
         result: PagedResult<KwicLine>,
     },
-    KwicWindowLoaded {
-        request_id: RequestId,
-        pattern_id: PatternId,
-        page_request_id: u64,
-        window_start: usize,
-        result: Result<Vec<KwicLine>, String>,
-    },
+    KwicWindowLoaded(PageRequest, Result<Vec<KwicLine>, String>),
     DetailFailed {
         detail: Detail,
         request_id: RequestId,

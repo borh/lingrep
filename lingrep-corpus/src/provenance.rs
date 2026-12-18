@@ -7,7 +7,7 @@ use std::{
 
 use sqlx::{
     Connection, Executor, Row, SqliteConnection, SqlitePool,
-    sqlite::{SqliteConnectOptions, SqlitePoolOptions},
+    sqlite::{SqliteConnectOptions, SqlitePoolOptions, SqliteRow},
 };
 
 use crate::document_relations::{RelationRecord, RelationWriter};
@@ -1414,10 +1414,7 @@ impl ProvenanceView {
         .await
         .map_err(database)?
         .ok_or_else(|| invalid("sentence text is missing"))?;
-        let first = sqlite_u64(
-            row.try_get("first_sentence").map_err(database)?,
-            "sentence ID",
-        )?;
+        let first = row.read_u64("first_sentence", "sentence ID")?;
         let encoded: Vec<u8> = row.try_get("block").map_err(database)?;
         let block: TextBlock = candidate::decode(&encoded)?.into();
         *self
@@ -1570,10 +1567,7 @@ impl ProvenanceView {
             .await
             .map_err(database)?;
             let Some(row) = row else { break };
-            let start = sqlite_u64(
-                row.try_get("first_sentence").map_err(database)?,
-                "sentence ID",
-            )?;
+            let start = row.read_u64("first_sentence", "sentence ID")?;
             if start != first {
                 return Err(verification(
                     "sentence text blocks do not tile the sentences",
@@ -1634,8 +1628,7 @@ impl ProvenanceView {
         let mut previous_document = None;
         let mut kind_count = 0usize;
         while let Some(row) = observations.try_next().await.map_err(database)? {
-            let document =
-                sqlite_u64(row.try_get("document_id").map_err(database)?, "document ID")?;
+            let document = row.read_u64("document_id", "document ID")?;
             if previous_document != Some(document) {
                 kind_count = 0;
                 previous_document = Some(document);
@@ -1707,10 +1700,7 @@ impl ProvenanceView {
             } else {
                 rows.into_iter()
                     .map(|row| {
-                        let sentence = sqlite_u64(
-                            row.try_get("sentence_id").map_err(database)?,
-                            "sentence ID",
-                        )?;
+                        let sentence = row.read_u64("sentence_id", "sentence ID")?;
                         let previous: Option<i64> = row.try_get("previous_id").map_err(database)?;
                         if sentence > 0 && previous.is_none() {
                             return Err(CorpusError::SentenceCountMismatch {
@@ -1721,10 +1711,7 @@ impl ProvenanceView {
                         document_end = Some(document_membership_end(&row, sentence)?);
                         Ok((
                             sentence,
-                            Some(sqlite_u64(
-                                row.try_get("document_id").map_err(database)?,
-                                "document ID",
-                            )?),
+                            Some(row.read_u64("document_id", "document ID")?),
                             Some(
                                 row.try_get::<Option<String>, _>("division_ids_json")
                                     .map_err(database)?
@@ -1779,22 +1766,10 @@ impl ProvenanceView {
         }
         let mut previous = row.division.id.0;
         for ancestor in &ancestors {
-            let id = sqlite_u64(
-                ancestor.try_get("division_id").map_err(database)?,
-                "ancestor ID",
-            )?;
-            let document = sqlite_u64(
-                ancestor.try_get("document_id").map_err(database)?,
-                "ancestor document",
-            )?;
-            let first = sqlite_u64(
-                ancestor.try_get("first_sentence").map_err(database)?,
-                "ancestor start",
-            )?;
-            let end = sqlite_u64(
-                ancestor.try_get("end_sentence").map_err(database)?,
-                "ancestor end",
-            )?;
+            let id = ancestor.read_u64("division_id", "ancestor ID")?;
+            let document = ancestor.read_u64("document_id", "ancestor document")?;
+            let first = ancestor.read_u64("first_sentence", "ancestor start")?;
+            let end = ancestor.read_u64("end_sentence", "ancestor end")?;
             if id >= previous
                 || document != row.division.document_id.get()
                 || first > row.first_sentence
@@ -1867,7 +1842,7 @@ impl ProvenanceView {
         let ordinals = rows
             .iter()
             .map(|row| {
-                sqlite_u64(row.try_get("sentence_id").map_err(database)?, "sentence ID")
+                row.read_u64("sentence_id", "sentence ID")
                     .map(SentenceId::new)
             })
             .collect::<Result<Vec<_>, CorpusError>>()?;
@@ -1896,24 +1871,17 @@ impl ProvenanceView {
             })
             .collect()
     }
-    /// Returns up to 256 sentence-metadata rows at or after `first_sentence`.
-    pub async fn sentence_metadata_page(
+    async fn metadata_rows(
         &self,
-        first_sentence: u64,
-    ) -> Result<Vec<(u64, String)>, CorpusError> {
+        query: &'static str,
+        first: i64,
+    ) -> Result<Vec<SqliteRow>, CorpusError> {
         use futures::TryStreamExt;
-        let mut stream = sqlx::query(
-            "SELECT sentence_id,CASE WHEN length(CAST(metadata_json AS BLOB))<=1048576 THEN metadata_json END AS metadata_json,length(CAST(metadata_json AS BLOB)) AS metadata_bytes FROM sentence_metadata WHERE sentence_id>=? ORDER BY sentence_id LIMIT 256",
-        )
-        .bind(sqlite_integer(first_sentence, "sentence ID")?)
-        .fetch(&self.pool);
+        let mut stream = sqlx::query(query).bind(first).fetch(&self.pool);
         let mut rows = Vec::new();
         let mut bytes = 0usize;
         while let Some(row) = stream.try_next().await.map_err(database)? {
-            let size = sqlite_usize(
-                row.try_get("metadata_bytes").map_err(database)?,
-                "metadata bytes",
-            )?;
+            let size = row.read_usize("metadata_bytes", "metadata bytes")?;
             if size > 1024 * 1024 {
                 return Err(invalid("metadata record exceeds 1 MiB"));
             }
@@ -1923,10 +1891,21 @@ impl ProvenanceView {
             bytes += size;
             rows.push(row);
         }
-        rows.into_iter()
+        Ok(rows)
+    }
+
+    /// Returns up to 256 sentence-metadata rows at or after `first_sentence`.
+    pub async fn sentence_metadata_page(
+        &self,
+        first_sentence: u64,
+    ) -> Result<Vec<(u64, String)>, CorpusError> {
+        self.metadata_rows(
+            "SELECT sentence_id,CASE WHEN length(CAST(metadata_json AS BLOB))<=1048576 THEN metadata_json END AS metadata_json,length(CAST(metadata_json AS BLOB)) AS metadata_bytes FROM sentence_metadata WHERE sentence_id>=? ORDER BY sentence_id LIMIT 256",
+            sqlite_integer(first_sentence, "sentence ID")?,
+        ).await?.into_iter()
             .map(|row| {
                 Ok((
-                    sqlite_u64(row.try_get("sentence_id").map_err(database)?, "sentence ID")?,
+                    row.read_u64("sentence_id", "sentence ID")?,
                     row.try_get("metadata_json").map_err(database)?,
                 ))
             })
@@ -1986,45 +1965,16 @@ impl ProvenanceView {
         &self,
         first: i64,
     ) -> Result<Vec<DocumentMetadataRow>, CorpusError> {
-        use futures::TryStreamExt;
-        let mut stream = sqlx::query(
+        self.metadata_rows(
             "SELECT document_id, first_sentence, sentence_count,CASE WHEN length(CAST(metadata_json AS BLOB))<=1048576 THEN metadata_json END AS metadata_json,COALESCE(length(CAST(metadata_json AS BLOB)),0) AS metadata_bytes
              FROM document_metadata WHERE first_sentence>=? ORDER BY first_sentence LIMIT 256",
-        )
-        .bind(first)
-        .fetch(&self.pool)
-        ;
-        let mut rows = Vec::new();
-        let mut bytes = 0usize;
-        while let Some(row) = stream.try_next().await.map_err(database)? {
-            let size = sqlite_usize(
-                row.try_get("metadata_bytes").map_err(database)?,
-                "metadata bytes",
-            )?;
-            if size > 1024 * 1024 {
-                return Err(invalid("metadata record exceeds 1 MiB"));
-            }
-            if !rows.is_empty() && bytes + size > 4 * 1024 * 1024 {
-                break;
-            }
-            bytes += size;
-            rows.push(row);
-        }
-        rows.into_iter()
+            first,
+        ).await?.into_iter()
             .map(|row| {
                 Ok(DocumentMetadataRow {
-                    document_id: DocumentId::new(sqlite_u64(
-                        row.try_get("document_id").map_err(database)?,
-                        "document ID",
-                    )?),
-                    first_sentence: sqlite_u64(
-                        row.try_get("first_sentence").map_err(database)?,
-                        "first sentence",
-                    )?,
-                    sentence_count: sqlite_u64(
-                        row.try_get("sentence_count").map_err(database)?,
-                        "sentence count",
-                    )?,
+                    document_id: DocumentId::new(row.read_u64("document_id", "document ID")?),
+                    first_sentence: row.read_u64("first_sentence", "first sentence")?,
+                    sentence_count: row.read_u64("sentence_count", "sentence count")?,
                     metadata_json: row.try_get("metadata_json").map_err(database)?,
                 })
             })
@@ -2101,14 +2051,8 @@ impl ProvenanceView {
             values.push(MetadataValueFrequency {
                 encoded: row.try_get("encoded").map_err(database)?,
                 list_member: row.try_get("member").map_err(database)?,
-                count: sqlite_u64(
-                    row.try_get("frequency").map_err(database)?,
-                    "metadata frequency",
-                )?,
-                example_ordinal: sqlite_u64(
-                    row.try_get("example").map_err(database)?,
-                    "metadata example ordinal",
-                )?,
+                count: row.read_u64("frequency", "metadata frequency")?,
+                example_ordinal: row.read_u64("example", "metadata example ordinal")?,
                 unique_scope_spelling: spellings == 1
                     && matches!(
                         kind.as_str(),
@@ -2146,7 +2090,7 @@ impl ProvenanceView {
             FROM distribution ORDER BY documents DESC,type,distribution.encoded
         "#).bind(field.to_owned()).fetch(&self.pool).map(|row| {
             let row=row.map_err(database)?;
-            Ok((row.try_get("type").map_err(database)?,row.try_get("encoded").map_err(database)?,sqlite_u64(row.try_get("documents").map_err(database)?,"document count")?))
+            Ok((row.try_get("type").map_err(database)?,row.try_get("encoded").map_err(database)?,row.read_u64("documents", "document count")?))
         })
     }
 
@@ -2163,15 +2107,9 @@ impl ProvenanceView {
         let mut ranges = Vec::new();
         while let Some(row) = stream.try_next().await.map_err(database)? {
             ranges.push((
-                sqlite_u64(row.try_get("document_id").map_err(database)?, "document ID")?,
-                sqlite_u64(
-                    row.try_get("first_sentence").map_err(database)?,
-                    "first sentence",
-                )?,
-                sqlite_u64(
-                    row.try_get("sentence_count").map_err(database)?,
-                    "sentence count",
-                )?,
+                row.read_u64("document_id", "document ID")?,
+                row.read_u64("first_sentence", "first sentence")?,
+                row.read_u64("sentence_count", "sentence count")?,
             ));
         }
         Ok(ranges)
@@ -2194,9 +2132,8 @@ impl ProvenanceView {
                 break;
             }
             bytes += json.len();
-            let id = sqlite_u64(row.try_get("division_id").map_err(database)?, "division ID")?;
-            let document =
-                sqlite_u64(row.try_get("document_id").map_err(database)?, "document ID")?;
+            let id = row.read_u64("division_id", "division ID")?;
+            let document = row.read_u64("document_id", "document ID")?;
             let kind: String = row.try_get("kind").map_err(database)?;
             lingrep_core::corpus::divisions::validate_kind(&kind).map_err(CorpusError::Io)?;
             let parent: Option<i64> = row.try_get("parent_id").map_err(database)?;
@@ -2206,25 +2143,13 @@ impl ProvenanceView {
             if parent_id.is_some_and(|parent| parent.0 >= id) {
                 return Err(invalid("division parent must precede child"));
             }
-            let first_sentence = sqlite_u64(
-                row.try_get("first_sentence").map_err(database)?,
-                "division start",
-            )?;
-            let end_sentence = sqlite_u64(
-                row.try_get("end_sentence").map_err(database)?,
-                "division end",
-            )?;
+            let first_sentence = row.read_u64("first_sentence", "division start")?;
+            let end_sentence = row.read_u64("end_sentence", "division end")?;
             if first_sentence > end_sentence || end_sentence > self.sentence_count {
                 return Err(invalid("division extent outside realized corpus"));
             }
-            let document_first = sqlite_u64(
-                row.try_get("document_first").map_err(database)?,
-                "document start",
-            )?;
-            let document_count = sqlite_u64(
-                row.try_get("document_count").map_err(database)?,
-                "document size",
-            )?;
+            let document_first = row.read_u64("document_first", "document start")?;
+            let document_count = row.read_u64("document_count", "document size")?;
             if first_sentence < document_first || end_sentence > document_first + document_count {
                 return Err(invalid("division extent crosses its owning document"));
             }
@@ -2271,13 +2196,7 @@ impl ProvenanceView {
             .map(|row| {
                 let kind: String = row.try_get("kind").map_err(database)?;
                 lingrep_core::corpus::divisions::validate_kind(&kind).map_err(CorpusError::Io)?;
-                Ok((
-                    kind,
-                    sqlite_u64(
-                        row.try_get("observed").map_err(database)?,
-                        "observed document count",
-                    )?,
-                ))
+                Ok((kind, row.read_u64("observed", "observed document count")?))
             })
             .collect()
     }
@@ -2304,10 +2223,8 @@ impl ProvenanceView {
         let mut documents = BTreeSet::new();
         let mut rows=sqlx::query("SELECT sentence_id,document_id,division_ids_json FROM sentence_provenance WHERE sentence_id IN (SELECT value FROM json_each(?)) ORDER BY sentence_id").bind(requested).fetch(&self.pool);
         while let Some(row) = rows.try_next().await.map_err(database)? {
-            let sentence =
-                sqlite_u64(row.try_get("sentence_id").map_err(database)?, "sentence ID")?;
-            let document =
-                sqlite_u64(row.try_get("document_id").map_err(database)?, "document ID")?;
+            let sentence = row.read_u64("sentence_id", "sentence ID")?;
+            let document = row.read_u64("document_id", "document ID")?;
             let json: String = row.try_get("division_ids_json").map_err(database)?;
             if json.len() > MAX_ACTIVE_DIVISIONS * 24 + 2 {
                 return Err(invalid("division references exceed context budget"));
@@ -2329,8 +2246,7 @@ impl ProvenanceView {
             BTreeMap::new();
         let mut rows=sqlx::query("SELECT document_id,kind,observation_json FROM division_observations WHERE document_id IN (SELECT value FROM json_each(?)) ORDER BY document_id,kind").bind(docs).fetch(&self.pool);
         while let Some(row) = rows.try_next().await.map_err(database)? {
-            let document =
-                sqlite_u64(row.try_get("document_id").map_err(database)?, "document ID")?;
+            let document = row.read_u64("document_id", "document ID")?;
             let kind: String = row.try_get("kind").map_err(database)?;
             lingrep_core::corpus::divisions::validate_kind(&kind).map_err(CorpusError::Io)?;
             let json: String = row.try_get("observation_json").map_err(database)?;
@@ -2353,17 +2269,10 @@ impl ProvenanceView {
         let mut bytes = 0usize;
         let mut rows=sqlx::query("SELECT division_id,document_id,kind,source_id,parent_id,first_sentence,end_sentence,metadata_json FROM divisions WHERE division_id IN (SELECT value FROM json_each(?)) ORDER BY division_id").bind(ids).fetch(&self.pool);
         while let Some(row) = rows.try_next().await.map_err(database)? {
-            let id = sqlite_u64(row.try_get("division_id").map_err(database)?, "division ID")?;
-            let document =
-                sqlite_u64(row.try_get("document_id").map_err(database)?, "document ID")?;
-            let first = sqlite_u64(
-                row.try_get("first_sentence").map_err(database)?,
-                "division start",
-            )?;
-            let end = sqlite_u64(
-                row.try_get("end_sentence").map_err(database)?,
-                "division end",
-            )?;
+            let id = row.read_u64("division_id", "division ID")?;
+            let document = row.read_u64("document_id", "document ID")?;
+            let first = row.read_u64("first_sentence", "division start")?;
+            let end = row.read_u64("end_sentence", "division end")?;
             if first > end || end > self.sentence_count {
                 return Err(invalid("division extent outside realized sentences"));
             }
@@ -2588,18 +2497,9 @@ impl ProvenanceView {
         let ordinal = sqlite_integer(sentence.get(), "sentence ID")?;
         let row = sqlx::query("SELECT dm.document_id,dm.first_sentence,dm.sentence_count FROM sentence_provenance sp JOIN document_metadata dm ON dm.document_id=sp.document_id WHERE sp.sentence_id=?")
             .bind(ordinal).fetch_one(&self.pool).await.map_err(database)?;
-        let document_id = DocumentId::new(sqlite_u64(
-            row.try_get("document_id").map_err(database)?,
-            "document ID",
-        )?);
-        let first = sqlite_u64(
-            row.try_get("first_sentence").map_err(database)?,
-            "document start",
-        )?;
-        let count = sqlite_u64(
-            row.try_get("sentence_count").map_err(database)?,
-            "document count",
-        )?;
+        let document_id = DocumentId::new(row.read_u64("document_id", "document ID")?);
+        let first = row.read_u64("first_sentence", "document start")?;
+        let count = row.read_u64("sentence_count", "document count")?;
         let end = first
             .checked_add(count)
             .filter(|end| *end <= self.sentence_count)
@@ -2618,16 +2518,10 @@ impl ProvenanceView {
         }
         let mut paragraphs = Vec::with_capacity(rows.len());
         for row in rows {
-            let id = sqlite_u64(row.try_get("division_id").map_err(database)?, "division ID")?;
-            let owner = sqlite_u64(row.try_get("document_id").map_err(database)?, "document ID")?;
-            let start = sqlite_u64(
-                row.try_get("first_sentence").map_err(database)?,
-                "paragraph start",
-            )?;
-            let stop = sqlite_u64(
-                row.try_get("end_sentence").map_err(database)?,
-                "paragraph end",
-            )?;
+            let id = row.read_u64("division_id", "division ID")?;
+            let owner = row.read_u64("document_id", "document ID")?;
+            let start = row.read_u64("first_sentence", "paragraph start")?;
+            let stop = row.read_u64("end_sentence", "paragraph end")?;
             if owner != document_id.get()
                 || start < first
                 || stop > end
@@ -2685,11 +2579,8 @@ impl ProvenanceView {
         }
         rows.into_iter()
             .map(|row| {
-                let id = sqlite_u64(row.try_get("division_id").map_err(database)?, "division ID")?;
-                let start = sqlite_u64(
-                    row.try_get("first_sentence").map_err(database)?,
-                    "paragraph start",
-                )?;
+                let id = row.read_u64("division_id", "division ID")?;
+                let start = row.read_u64("first_sentence", "paragraph start")?;
                 Ok((lingrep_core::corpus::DivisionId(id), start))
             })
             .collect()
@@ -2747,9 +2638,9 @@ impl ProvenanceView {
             .bind(names)
             .fetch(&self.pool);
         while let Some(row) = rows.try_next().await.map_err(database)? {
-            let position = sqlite_usize(row.try_get("position").map_err(database)?, "position")?;
+            let position = row.read_usize("position", "position")?;
             let kind: String = row.try_get("kind").map_err(database)?;
-            let id = sqlite_u64(row.try_get("division_id").map_err(database)?, "division ID")?;
+            let id = row.read_u64("division_id", "division ID")?;
             let index = kinds
                 .iter()
                 .position(|candidate| *candidate == kind)
@@ -2790,10 +2681,7 @@ impl ProvenanceView {
         let mut rows = Vec::new();
         let mut bytes = 0usize;
         while let Some(row) = stream.try_next().await.map_err(database)? {
-            bytes += sqlite_usize(
-                row.try_get("metadata_bytes").map_err(database)?,
-                "metadata bytes",
-            )?;
+            bytes += row.read_usize("metadata_bytes", "metadata bytes")?;
             if row
                 .try_get::<bool, _>("oversized_metadata")
                 .map_err(database)?
@@ -2898,10 +2786,7 @@ impl ProvenanceView {
             .take(sentences.len())
             .collect::<Vec<Option<(RichSentenceMetadata, Vec<ActiveRegion>)>>>();
         while let Some(row) = rows.try_next().await.map_err(database)? {
-            bytes += sqlite_usize(
-                row.try_get("metadata_bytes").map_err(database)?,
-                "metadata bytes",
-            )?;
+            bytes += row.read_usize("metadata_bytes", "metadata bytes")?;
             if row
                 .try_get::<bool, _>("oversized_metadata")
                 .map_err(database)?
@@ -2909,10 +2794,7 @@ impl ProvenanceView {
             {
                 return Err(invalid("rich metadata page exceeds its byte budget"));
             }
-            let request_ordinal = sqlite_usize(
-                row.try_get("request_ordinal").map_err(database)?,
-                "request ordinal",
-            )?;
+            let request_ordinal = row.read_usize("request_ordinal", "request ordinal")?;
             if request_ordinal >= page.len() {
                 return Err(invalid(
                     "provenance page returned an invalid request ordinal",
@@ -2943,10 +2825,7 @@ impl ProvenanceView {
         let mut rows=sqlx::query("WITH requested(request_ordinal,sentence_id) AS (SELECT CAST(key AS INTEGER),CAST(value AS INTEGER) FROM json_each(?)) SELECT requested.request_ordinal,CASE WHEN length(CAST(r.label AS BLOB))<=65536 THEN r.label END AS label,r.first_sentence,r.end_sentence FROM requested JOIN sentence_provenance sp ON sp.sentence_id=requested.sentence_id JOIN json_each(sp.region_span_ids_json) active_span LEFT JOIN region_spans r ON r.span_id=CAST(active_span.value AS INTEGER) ORDER BY requested.request_ordinal,r.first_sentence,r.end_sentence DESC,r.label")
             .bind(&requested_json).fetch(&self.pool);
         while let Some(row) = rows.try_next().await.map_err(database)? {
-            let index = sqlite_usize(
-                row.try_get("request_ordinal").map_err(database)?,
-                "request ordinal",
-            )?;
+            let index = row.read_usize("request_ordinal", "request ordinal")?;
             let label: Option<String> = row.try_get("label").map_err(database)?;
             let label = label.ok_or_else(|| {
                 invalid("active region is missing or exceeds its label byte budget")
@@ -2961,14 +2840,8 @@ impl ProvenanceView {
                 .ok_or_else(|| invalid("active region has no requested sentence"))?;
             entry.1.push(ActiveRegion {
                 label,
-                first_sentence: sqlite_u64(
-                    row.try_get("first_sentence").map_err(database)?,
-                    "region start",
-                )?,
-                end_sentence: sqlite_u64(
-                    row.try_get("end_sentence").map_err(database)?,
-                    "region end",
-                )?,
+                first_sentence: row.read_u64("first_sentence", "region start")?,
+                end_sentence: row.read_u64("end_sentence", "region end")?,
             });
         }
         drop(rows);
@@ -3023,14 +2896,8 @@ impl ProvenanceView {
             for row in rows {
                 spans.push(RegionSpanRow {
                     label: (*label).to_owned(),
-                    first_sentence: sqlite_u64(
-                        row.try_get("first_sentence").map_err(database)?,
-                        "region span start",
-                    )?,
-                    end_sentence: sqlite_u64(
-                        row.try_get("end_sentence").map_err(database)?,
-                        "region span end",
-                    )?,
+                    first_sentence: row.read_u64("first_sentence", "region span start")?,
+                    end_sentence: row.read_u64("end_sentence", "region span end")?,
                 });
             }
         }
@@ -3094,14 +2961,8 @@ impl ProvenanceView {
                 let label: Option<String> = row.try_get("label").map_err(database)?;
                 let span = RegionSpanRow {
                     label: label.ok_or_else(|| invalid("region label exceeds 64 KiB"))?,
-                    first_sentence: sqlite_u64(
-                        row.try_get("first_sentence").map_err(database)?,
-                        "region span start",
-                    )?,
-                    end_sentence: sqlite_u64(
-                        row.try_get("end_sentence").map_err(database)?,
-                        "region span end",
-                    )?,
+                    first_sentence: row.read_u64("first_sentence", "region span start")?,
+                    end_sentence: row.read_u64("end_sentence", "region span end")?,
                 };
                 Ok(Some((span, (next, buffered))))
             },
@@ -3138,10 +2999,7 @@ impl ProvenanceView {
             .map(|row| {
                 Ok(SectionCoverage {
                     label: row.try_get("label").map_err(database)?,
-                    coverage: sqlite_u64(
-                        row.try_get("coverage").map_err(database)?,
-                        "section coverage",
-                    )?,
+                    coverage: row.read_u64("coverage", "section coverage")?,
                 })
             })
             .collect()
@@ -3992,8 +3850,20 @@ fn optional_digest(value: Option<Vec<u8>>, field: &str) -> Result<Option<[u8; 32
         .transpose()
 }
 
-fn sqlite_usize(value: i64, field: &str) -> Result<usize, CorpusError> {
-    usize::try_from(value).map_err(|_| invalid(format!("{field} is out of range")))
+trait ProvenanceRow {
+    fn read_u64(&self, column: &str, field: &str) -> Result<u64, CorpusError>;
+    fn read_usize(&self, column: &str, field: &str) -> Result<usize, CorpusError>;
+}
+
+impl ProvenanceRow for SqliteRow {
+    fn read_u64(&self, column: &str, field: &str) -> Result<u64, CorpusError> {
+        sqlite_u64(self.try_get(column).map_err(database)?, field)
+    }
+
+    fn read_usize(&self, column: &str, field: &str) -> Result<usize, CorpusError> {
+        let value: i64 = self.try_get(column).map_err(database)?;
+        usize::try_from(value).map_err(|_| invalid(format!("{field} is out of range")))
+    }
 }
 
 fn decode_region_labels(encoded: String) -> Result<Box<[String]>, CorpusError> {

@@ -149,6 +149,27 @@ pub(crate) fn execution_output_error(error: OutputError) -> ExecutionError {
     }
 }
 
+impl ExecutionCliConfig {
+    pub(crate) fn warn(
+        &self,
+        stage: DiagnosticStage,
+        code: &str,
+        message: String,
+        run_id: Option<&str>,
+    ) -> Result<(), CliError> {
+        write_warning(
+            &self.stderr,
+            self.diagnostic_format,
+            stage,
+            code,
+            message,
+            run_id,
+            Vec::new(),
+        )
+        .map_err(CliError::Io)
+    }
+}
+
 /// Writes one warning to the run's stderr: a `warning[code]:` line, or a
 /// diagnostic record when `format` is JSON.
 pub(crate) fn write_warning(
@@ -365,16 +386,12 @@ pub(crate) fn write_token_schema_notice(
     }) else {
         return Ok(());
     };
-    write_warning(
-        &config.stderr,
-        config.diagnostic_format,
+    config.warn(
         DiagnosticStage::Input,
         "featurization_policy_mismatch",
         message,
         None,
-        Vec::new(),
     )
-    .map_err(CliError::Io)
 }
 
 pub(crate) fn write_binding_notice(
@@ -386,16 +403,12 @@ pub(crate) fn write_binding_notice(
     else {
         return Ok(());
     };
-    write_warning(
-        &config.stderr,
-        config.diagnostic_format,
+    config.warn(
         DiagnosticStage::Catalog,
         "dictionary_binding_mismatch",
         message,
         None,
-        Vec::new(),
     )
-    .map_err(CliError::Io)
 }
 
 pub(crate) fn write_vectors_notice(
@@ -407,16 +420,7 @@ pub(crate) fn write_vectors_notice(
     }) else {
         return Ok(());
     };
-    write_warning(
-        &config.stderr,
-        config.diagnostic_format,
-        DiagnosticStage::Catalog,
-        code,
-        message,
-        None,
-        Vec::new(),
-    )
-    .map_err(CliError::Io)
+    config.warn(DiagnosticStage::Catalog, code, message, None)
 }
 
 pub(crate) fn word_vectors_report(

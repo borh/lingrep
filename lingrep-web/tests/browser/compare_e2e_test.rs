@@ -1,23 +1,12 @@
 #![allow(clippy::panic, clippy::panic_in_result_fn, clippy::unwrap_used)]
 
-use std::sync::{Arc, Mutex};
-
-use clap::Parser;
 use lingrep_core::corpus::{Metadata, MetadataScalar, MetadataValue};
-use lingrep_core::execution::CancellationFlag;
-use lingrep_core::token_match::TokenInfo;
-use lingrep_corpus::{CountTableWriter, DocumentTotals, GroupKind, GroupSchema};
 use serde_json::{Value, json};
 use thirtyfour::prelude::*;
-use tokio::net::TcpListener;
 
-use crate::frequency_e2e_test::{PAGE_ERRORS, observed, record_errors, table_key, wait_for};
-
-#[allow(dead_code, clippy::duplicate_mod)]
-#[path = "../suite/v6_support.rs"]
-mod support;
-
-const CATALOG: &str = "pattern noun := [upos=NOUN].\npattern verb := [upos=VERB].\n";
+use crate::frequency_e2e_test::{
+    PAGE_ERRORS, Served, observed, serve_surface_page, wait_for, write_surface_table,
+};
 
 fn metadata() -> Vec<Metadata> {
     let text = |value: &str| MetadataScalar::String(value.into());
@@ -43,116 +32,29 @@ fn metadata() -> Vec<Metadata> {
     .collect()
 }
 
-fn write_table(artifact: &std::path::Path, destination: &std::path::Path) {
-    let key = table_key(artifact, CATALOG);
-    let documents = (0..6)
-        .map(|document_id| DocumentTotals {
-            document_id,
-            sentences: 1,
-            tokens: 1000,
-        })
-        .collect::<Vec<_>>();
-    let values = ["本", "猫", "見る", "雨"];
-    let mut writer = CountTableWriter::create(
-        destination,
-        key,
-        vec!["noun".into(), "verb".into()],
-        vec![GroupSchema {
-            kind: GroupKind::Surface,
-            names: Vec::new(),
-        }],
-        &values,
-        &documents,
-    )
-    .unwrap();
-    for (pattern, value, pairs) in [
-        (0, 0, &[(0, 20), (1, 12), (3, 1)][..]),
-        (0, 1, &[(0, 1), (2, 9), (3, 2), (4, 14)][..]),
-        (0, 3, &[(1, 3), (5, 6)][..]),
-        (1, 2, &[(1, 1), (2, 2), (5, 1)][..]),
-    ] {
-        writer.begin_entry(pattern, 0, &[value]).unwrap();
-        for (document, count) in pairs {
-            writer
-                .add_sentence(*document, u64::from(*document), *count)
-                .unwrap();
-        }
-    }
-    writer
-        .finish(&CancellationFlag::new())
-        .unwrap()
-        .publish()
-        .unwrap();
-}
-
-struct Served {
-    base: String,
-    statuses: Arc<Mutex<Vec<String>>>,
-    server: tokio::task::JoinHandle<()>,
-    _artifact: support::ArtifactFixture,
-    _dictionary: lingrep_core::testing::MiniDictionary,
-}
-
 async fn serve() -> Served {
-    let sentences = vec![vec![TokenInfo::default().with_orth("x")]];
-    let artifact = support::build_artifact_with_metadata(
-        (0..6)
-            .map(|index| ("doc.md", index, false, sentences.clone()))
-            .collect(),
-        Vec::new(),
-        metadata(),
-    );
-    let root = artifact.directory.path().join("patterns");
-    std::fs::create_dir(&root).unwrap();
-    std::fs::write(root.join("catalog.lx"), CATALOG).unwrap();
-    let table = artifact.directory.path().join("fixture.lingtable");
-    write_table(&artifact.path, &table);
-    let dictionary = lingrep_core::testing::MiniDictionary::new();
-    let argv: Vec<&std::ffi::OsStr> = vec![
-        "lingrep-web".as_ref(),
-        "--dict-path".as_ref(),
-        dictionary.path().as_os_str(),
-        "--input".as_ref(),
-        artifact.path.as_os_str(),
-        "--pattern-root".as_ref(),
-        root.as_os_str(),
-        "--count-table".as_ref(),
-        table.as_os_str(),
-        "--base-path".as_ref(),
-        "/sub".as_ref(),
-    ];
-    let args = lingrep_web::Args::try_parse_from(argv).unwrap();
-    let config = lingrep_web::serve::config(&args).unwrap();
-    let store = lingrep_web::serve::store(&args, config).await.unwrap();
-    let statuses = Arc::new(Mutex::new(Vec::new()));
-    let recorded = Arc::clone(&statuses);
-    let app = lingrep_web::app_router_at(store, &args.base_path).layer(axum::middleware::from_fn(
-        move |request, next| record_errors(Arc::clone(&recorded), request, next),
-    ));
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}/sub/compare", listener.local_addr().unwrap());
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    Served {
-        base,
-        statuses,
-        server,
-        _artifact: artifact,
-        _dictionary: dictionary,
-    }
+    serve_surface_page("compare", &[], metadata(), |artifact, table, count| {
+        write_surface_table(
+            artifact,
+            table,
+            count,
+            1000,
+            &["本", "猫", "見る", "雨"],
+            &[
+                (0, 0, &[(0, 20), (1, 12), (3, 1)][..]),
+                (0, 1, &[(0, 1), (2, 9), (3, 2), (4, 14)][..]),
+                (0, 3, &[(1, 3), (5, 6)][..]),
+                (1, 2, &[(1, 1), (2, 2), (5, 1)][..]),
+            ],
+        );
+    })
+    .await
 }
 
 async fn driver(width: u32) -> WebDriverResult<WebDriver> {
     let driver_url = crate::chromedriver_url().await;
-    let mut capabilities = DesiredCapabilities::chrome();
-    for arg in [
-        "--headless",
-        "--no-sandbox",
-        "--disable-dev-shm-usage",
-        "--disable-gpu",
-    ] {
-        capabilities.add_arg(arg)?;
-    }
-    let driver = crate::session(&driver_url, capabilities).await?;
+    let driver =
+        crate::headless(&driver_url, &["--disable-dev-shm-usage", "--disable-gpu"]).await?;
     driver
         .cdp()
         .send_raw(

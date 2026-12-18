@@ -68,6 +68,22 @@ retrying a candidate search.
   without a receipt need one run of the new release installer first. Update
   Nix installations through Nix.
 - Python can read complete LX counts. See the [gravity example](examples/gravity.py).
+- The Japanese adapter helper converts NPCMJ treebank `.psd` files to CoNLL-U
+  with phrase spans and their content-word heads. See
+  [Import NPCMJ treebank trees](docs/cli-usage-guide.md#import-npcmj-treebank-trees).
+- `patterns/phrase-structure/npcmj-constructions.lx` counts NPCMJ clause
+  linkage, argument marking, null arguments, relative-clause gaps, clausal
+  complements and floating quantifiers.
+
+### Fixed
+
+- `import-knp --semantic-relations` starts a CoNLL-U document at each rhoknp
+  document ID, so KWJA output covering several documents imports as those
+  documents, each within the 64 MiB limit, and links resolve within their
+  document.
+- Span path queries over long sentences with deeply nested spans, such as
+  `(?<s> []+) where span(K, $s.whole[feature="F"])` or two captures with an
+  unbounded gap, no longer exceed the per-sentence work budget.
 
 ## [0.13.1] - 2026-12-11
 

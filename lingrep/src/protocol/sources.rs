@@ -11,26 +11,13 @@ pub(crate) fn contract() -> super::discovery::ContractSpec {
         &["corpus build", "corpus inspect", "corpus inventory"],
         "Corpus inventory run, source records, and completion evidence.",
         StreamShape::Phased {
-            phases: &[
-                StreamPhase {
-                    name: "run",
-                    events: &["run"],
-                    min: 1,
-                    max: Some(1),
-                },
-                StreamPhase {
-                    name: "sources",
-                    events: &["source"],
-                    min: 0,
-                    max: None,
-                },
-                StreamPhase {
-                    name: "complete",
-                    events: &["complete"],
-                    min: 1,
-                    max: Some(1),
-                },
-            ],
+            phases: const {
+                &[
+                    StreamPhase::RUN,
+                    StreamPhase::many("sources", &["source"]),
+                    StreamPhase::COMPLETE,
+                ]
+            },
         },
         Channel::Stdout,
         "Stable source ordinal order.",

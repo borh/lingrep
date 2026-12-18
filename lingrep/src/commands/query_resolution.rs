@@ -166,9 +166,7 @@ impl QueryProjection<'_> {
             if schema.kind_for_key(key).is_some() {
                 attributes.push(key.clone());
             } else if !catalog_attributes.contains(key) {
-                super::query_support::write_warning(
-                    &config.stderr,
-                    config.diagnostic_format,
+                config.warn(
                     crate::protocol::diagnostic::DiagnosticStage::Catalog,
                     "attribute_unavailable",
                     format!(
@@ -176,9 +174,7 @@ impl QueryProjection<'_> {
                          does not carry `{key}`; it will be omitted from exported tokens"
                     ),
                     None,
-                    Vec::new(),
-                )
-                .map_err(CliError::Io)?;
+                )?;
             }
         }
         let bound = compiled

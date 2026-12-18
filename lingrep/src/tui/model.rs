@@ -1,5 +1,5 @@
 use crate::tui::cache::{KwicLine, ResultCache, SurfaceEntry};
-use crate::tui::command::Command;
+use crate::tui::command::{Command, IoJob, PageRequest};
 use crate::tui::types::{
     AppMode, Detail, LoadStatus, PatternId, PlaygroundFocus, Progress, RequestId, Tab,
 };
@@ -34,7 +34,7 @@ pub fn derive_viewmodel(model: &Model, viewport_width: u16) -> ViewModel<'_> {
     let mut surface_window_start = 0;
     if let Some(pid) = model.selected_pattern
         && let Some(req_id) = model.tasks.surface.active_request_id()
-        && let Some(entries) = model.cache.surface.peek(&(req_id, pid))
+        && let Some(entries) = model.cache.surface.get((req_id, pid))
     {
         surface_entries = entries.window.iter().collect();
         surface_total = entries.len();
@@ -52,7 +52,7 @@ pub fn derive_viewmodel(model: &Model, viewport_width: u16) -> ViewModel<'_> {
     let mut kwic_window_start = 0;
     if let Some(pid) = model.selected_pattern
         && let Some(req_id) = model.tasks.kwic.active_request_id()
-        && let Some(lines) = model.cache.kwic.peek(&(req_id, pid))
+        && let Some(lines) = model.cache.kwic.get((req_id, pid))
     {
         kwic_lines = lines.window.iter().collect();
         kwic_total = lines.len();
@@ -293,6 +293,29 @@ impl TaskStates {
 }
 
 impl SubTaskLoadState {
+    fn plan_page<T: serde::de::DeserializeOwned>(
+        &mut self,
+        key: (RequestId, PatternId),
+        result: &crate::tui::cache::PagedResult<T>,
+        offset: &mut usize,
+        sequence: &mut u64,
+        load: fn(PageRequest, Arc<crate::tui::paged_store::PagedStore<T>>) -> IoJob,
+    ) -> Option<Command> {
+        *offset = (*offset).min(result.len().saturating_sub(1));
+        self.page_request_id = None;
+        if *offset == result.window_start {
+            return None;
+        }
+        let page = PageRequest {
+            key,
+            page_request_id: *sequence,
+            start: *offset,
+        };
+        *sequence += 1;
+        self.page_request_id = Some(page.page_request_id);
+        Some(Command::Io(load(page, Arc::clone(&result.store))))
+    }
+
     pub fn active_request_id(&self) -> Option<RequestId> {
         self.request_id.or(self.displayed_request_id)
     }
@@ -321,12 +344,6 @@ impl Model {
     pub fn next_request_id(&mut self) -> RequestId {
         let id = RequestId(self.request_seq);
         self.request_seq += 1;
-        id
-    }
-
-    pub(crate) fn next_page_request_id(&mut self) -> u64 {
-        let id = self.page_request_seq;
-        self.page_request_seq += 1;
         id
     }
 
@@ -363,57 +380,28 @@ impl Model {
         let pattern_id = self.selected_pattern?;
         match self.mode {
             AppMode::Viewing { tab: Tab::Surface } => {
-                let request_id = self.tasks.surface.active_request_id()?;
-                let (last, load_plan) = {
-                    let result = self.cache.surface.peek(&(request_id, pattern_id))?;
-                    let last = result.len().saturating_sub(1);
-                    let clamped = self.scroll.surface.offset.min(last);
-                    let plan = result
-                        .window_start_to_load(clamped)
-                        .map(|start| (Arc::clone(&result.store), start));
-                    (last, plan)
-                };
-                self.scroll.surface.offset = self.scroll.surface.offset.min(last);
-                let Some((store, start)) = load_plan else {
-                    self.tasks.surface.page_request_id = None;
-                    return None;
-                };
-                let page_request_id = self.next_page_request_id();
-                self.tasks.surface.page_request_id = Some(page_request_id);
-                Some(Command::LoadSurfaceWindow {
-                    request_id,
-                    pattern_id,
-                    page_request_id,
-                    store,
-                    start,
-                })
+                let key = (self.tasks.surface.active_request_id()?, pattern_id);
+                let result = self.cache.surface.get(key)?;
+                self.tasks.surface.plan_page(
+                    key,
+                    result,
+                    &mut self.scroll.surface.offset,
+                    &mut self.page_request_seq,
+                    IoJob::LoadSurfaceWindow,
+                )
             }
             AppMode::Viewing { tab: Tab::Context } => {
-                let request_id = self.tasks.kwic.active_request_id()?;
-                let (last, load_plan) = {
-                    let result = self.cache.kwic.peek(&(request_id, pattern_id))?;
-                    let last = result.len().saturating_sub(1);
-                    let clamped = self.scroll.context.offset.min(last);
-                    let plan = result
-                        .window_start_to_load(clamped)
-                        .map(|start| (Arc::clone(&result.store), start));
-                    (last, plan)
-                };
-                self.scroll.context.offset = self.scroll.context.offset.min(last);
-                self.selected_kwic_line = self.selected_kwic_line.min(last);
-                let Some((store, start)) = load_plan else {
-                    self.tasks.kwic.page_request_id = None;
-                    return None;
-                };
-                let page_request_id = self.next_page_request_id();
-                self.tasks.kwic.page_request_id = Some(page_request_id);
-                Some(Command::LoadKwicWindow {
-                    request_id,
-                    pattern_id,
-                    page_request_id,
-                    store,
-                    start,
-                })
+                let key = (self.tasks.kwic.active_request_id()?, pattern_id);
+                let result = self.cache.kwic.get(key)?;
+                self.selected_kwic_line =
+                    self.selected_kwic_line.min(result.len().saturating_sub(1));
+                self.tasks.kwic.plan_page(
+                    key,
+                    result,
+                    &mut self.scroll.context.offset,
+                    &mut self.page_request_seq,
+                    IoJob::LoadKwicWindow,
+                )
             }
             _ => None,
         }
@@ -513,7 +501,7 @@ mod tests {
         let req_id = RequestId(0);
         model.tasks.surface.displayed_request_id = Some(req_id);
         let key = (req_id, pid);
-        model.cache.surface.put(
+        model.cache.surface.show(
             key,
             PagedResult::from_rows(&[
                 SurfaceEntry {
@@ -542,7 +530,7 @@ mod tests {
         let key = (RequestId(11), pid);
         model.tasks.surface.displayed_request_id = Some(RequestId(11));
         model.tasks.kwic.displayed_request_id = Some(RequestId(11));
-        model.cache.surface.put(
+        model.cache.surface.show(
             key,
             PagedResult::from_rows(&[
                 SurfaceEntry {
@@ -559,7 +547,7 @@ mod tests {
                 },
             ]),
         );
-        model.cache.kwic.put(
+        model.cache.kwic.show(
             key,
             PagedResult::from_rows(&[
                 KwicLine {
@@ -609,7 +597,7 @@ mod tests {
         let req_id = RequestId(0);
         model.tasks.kwic.displayed_request_id = Some(req_id);
         let key = (req_id, pid);
-        model.cache.kwic.put(
+        model.cache.kwic.show(
             key,
             PagedResult::from_rows(&[KwicLine {
                 sentence_ordinal: 0,
@@ -651,7 +639,7 @@ mod tests {
         model.tasks.surface.displayed_request_id = Some(RequestId(88));
         model.tasks.kwic.displayed_request_id = Some(RequestId(88));
         let rows = DEFAULT_PAGE_ROWS * 3 + 9;
-        model.cache.surface.put(
+        model.cache.surface.show(
             key,
             PagedResult::from_rows(
                 &(0..rows)
@@ -662,7 +650,7 @@ mod tests {
                     .collect::<Vec<_>>(),
             ),
         );
-        model.cache.kwic.put(
+        model.cache.kwic.show(
             key,
             PagedResult::from_rows(
                 &(0..rows)
@@ -680,19 +668,12 @@ mod tests {
 
         model.mode = AppMode::Viewing { tab: Tab::Surface };
         model.scroll.surface.offset = DEFAULT_PAGE_ROWS - 1;
-        let Some(Command::LoadSurfaceWindow { store, start, .. }) =
+        let Some(Command::Io(job @ IoJob::LoadSurfaceWindow(..))) =
             model.clamp_scroll_and_plan_window_load()
         else {
             panic!("expected async surface window load command");
         };
-        assert_eq!(start, DEFAULT_PAGE_ROWS - 1);
-        let loaded = store.read_window(start as u64, DEFAULT_PAGE_ROWS).unwrap();
-        model
-            .cache
-            .surface
-            .get_mut(&key)
-            .unwrap()
-            .install_window(start, loaded);
+        let (mut model, _) = crate::tui::update::update(job.execute(), model);
         let surface = derive_viewmodel(&model, 30);
         assert_eq!(surface.surface_total, rows);
         assert_eq!(surface.surface_window_start, DEFAULT_PAGE_ROWS - 1);
@@ -709,19 +690,12 @@ mod tests {
         model.mode = AppMode::Viewing { tab: Tab::Context };
         model.scroll.context.offset = DEFAULT_PAGE_ROWS * 2 + 3;
         model.selected_kwic_line = model.scroll.context.offset;
-        let Some(Command::LoadKwicWindow { store, start, .. }) =
+        let Some(Command::Io(job @ IoJob::LoadKwicWindow(..))) =
             model.clamp_scroll_and_plan_window_load()
         else {
             panic!("expected async kwic window load command");
         };
-        assert_eq!(start, DEFAULT_PAGE_ROWS * 2 + 3);
-        let loaded = store.read_window(start as u64, DEFAULT_PAGE_ROWS).unwrap();
-        model
-            .cache
-            .kwic
-            .get_mut(&key)
-            .unwrap()
-            .install_window(start, loaded);
+        let (model, _) = crate::tui::update::update(job.execute(), model);
         let kwic = derive_viewmodel(&model, 30);
         assert_eq!(kwic.kwic_total, rows);
         assert_eq!(kwic.kwic_window_start, DEFAULT_PAGE_ROWS * 2 + 3);

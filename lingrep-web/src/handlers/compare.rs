@@ -77,23 +77,17 @@ enum Reply {
 async fn contrast(
     State(store): State<RequestStore>,
     Query(params): Query<ContrastParams>,
-) -> Response {
-    let scopes = match (
-        conditions(params.w.as_deref()),
-        conditions(params.v.as_deref()),
-    ) {
-        (Ok(first), Ok(second)) => [
-            Scope {
-                conditions: first,
-                clause: params.where_clause,
-            },
-            Scope {
-                conditions: second,
-                clause: params.versus,
-            },
-        ],
-        (Err(response), _) | (_, Err(response)) => return *response,
-    };
+) -> Result<Response, super::ApiError> {
+    let scopes = [
+        Scope {
+            conditions: conditions(params.w.as_deref())?,
+            clause: params.where_clause,
+        },
+        Scope {
+            conditions: conditions(params.v.as_deref())?,
+            clause: params.versus,
+        },
+    ];
     let query = ContrastQuery {
         pattern: params.pattern,
         scopes,
@@ -103,7 +97,7 @@ async fn contrast(
     let views = Arc::clone(&store.frequency);
     let (corpus, catalog) = (params.corpus, params.catalog);
     if let Some(reply) = reply_without_scan(&views, &corpus, &catalog, &query.pattern) {
-        return reply;
+        return Ok(reply);
     }
     let started = Instant::now();
     let result = run_frequency_task(Arc::clone(&store.coordinators), move |cancellation| {
@@ -121,9 +115,9 @@ async fn contrast(
         )
     })
     .await;
-    match result {
+    Ok(match result {
         Ok(Ok(reply)) => Json(reply).into_response(),
         Ok(Err(error)) => failure(&error),
         Err(error) => super::server_error(error),
-    }
+    })
 }

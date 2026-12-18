@@ -487,6 +487,9 @@ struct CandidateChecks<'a, S: ?Sized> {
     graph_index: Option<&'a SentenceGraphIndex<'a>>,
     spans: &'a [crate::token_match::SentenceSpan],
     links: Option<&'a crate::corpus::document_relations::SentenceRelationLinks>,
+    /// Per span path, the spans whose kind and operand metadata hold along
+    /// the governor chain; `None` when the search already enforces the path.
+    span_leaves: Option<Box<[Box<[usize]>]>>,
     span_probes: usize,
     relations_checked: bool,
     basic_observation_usable: Option<bool>,
@@ -515,9 +518,9 @@ impl<S: TokenSequence + ?Sized> CandidateChecks<'_, S> {
         {
             return Ok(Assignments::default());
         }
-        if self.span_probes > 0 {
+        if let Some(leaves) = &self.span_leaves {
             budget.work(&program.definition.name, self.span_probes)?;
-            if !program.span_constraints_hold(candidate, start, self.spans) {
+            if !program.span_constraints_hold(candidate, start, self.spans, leaves) {
                 return Ok(Assignments::default());
             }
         }
@@ -928,21 +931,50 @@ impl Program {
             || !self.definition.annotation_constraints.is_empty()
     }
 
+    fn span_paths(
+        &self,
+    ) -> impl Iterator<Item = (&str, &[crate::fsm::compiler::model::SpanOperand])> {
+        self.definition
+            .annotation_constraints
+            .iter()
+            .filter_map(|constraint| match constraint {
+                BoundAnnotationConstraint::SpanPath { kind, nodes } => {
+                    Some((kind.as_str(), &nodes[..]))
+                }
+                _ => None,
+            })
+    }
+
+    fn span_leaves(&self, spans: &[crate::token_match::SentenceSpan]) -> Box<[Box<[usize]>]> {
+        self.span_paths()
+            .map(|(kind, nodes)| {
+                (0..spans.len())
+                    .filter(|&leaf| {
+                        let mut current = spans.get(leaf);
+                        nodes.iter().all(|operand| {
+                            let Some(span) = current else {
+                                return false;
+                            };
+                            current = span.governor.and_then(|id| spans.get(id));
+                            kind == span.kind.as_str() && operand.metadata_matches(span)
+                        })
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
     fn span_constraints_hold(
         &self,
         candidate: &Candidate,
         start: usize,
         spans: &[crate::token_match::SentenceSpan],
+        leaves: &[Box<[usize]>],
     ) -> bool {
-        self.definition
-            .annotation_constraints
-            .iter()
-            .filter_map(|constraint| match constraint {
-                BoundAnnotationConstraint::SpanPath { kind, nodes } => Some((kind, nodes)),
-                _ => None,
-            })
-            .all(|(kind, nodes)| {
-                spans.iter().any(|leaf| {
+        self.span_paths()
+            .zip(leaves)
+            .all(|((kind, nodes), leaves)| {
+                leaves.iter().map(|&leaf| &spans[leaf]).any(|leaf| {
                     let mut current = Some(leaf);
                     nodes.iter().all(|operand| {
                         let Some(span) = current else {
@@ -1106,6 +1138,24 @@ impl Program {
             };
             (search, graph_index)
         };
+        let span_leaves = match search {
+            CandidateSearch::Spans(_) if self.span_steps == 1 => None,
+            _ if self.span_steps == 0 => None,
+            _ => {
+                budget.work(
+                    &self.definition.name,
+                    spans.len().saturating_mul(self.span_steps),
+                )?;
+                Some(self.span_leaves(spans))
+            }
+        };
+        let span_probes = span_leaves.as_deref().map_or(0, |leaves| {
+            self.span_paths()
+                .zip(leaves)
+                .map(|((_, nodes), leaves)| leaves.len() * nodes.len().saturating_sub(1).max(1))
+                .sum::<usize>()
+                .max(1)
+        });
         let mut checks = CandidateChecks {
             program: self,
             tokens,
@@ -1113,10 +1163,8 @@ impl Program {
             graph_index,
             spans,
             links,
-            span_probes: match search {
-                CandidateSearch::Spans(_) if self.span_steps == 1 => 0,
-                _ => spans.len().saturating_mul(self.span_steps),
-            },
+            span_leaves,
+            span_probes,
             relations_checked: matches!(search, CandidateSearch::Directed(_)),
             basic_observation_usable: None,
         };
@@ -2195,6 +2243,8 @@ enum SpanPlan {
         min: usize,
         max: Option<usize>,
         predicate: Option<PredicateId>,
+        /// The capture that is both the whole expression and the path operand.
+        capture: Option<CaptureId>,
     },
     HeadPair {
         constraint: usize,
@@ -2222,7 +2272,21 @@ impl SpanPlan {
         if definition.annotation_constraints.is_empty() || definition.interpretation.is_some() {
             return None;
         }
-        if capture_count == 0
+        let whole = match (&definition.expr, runtime) {
+            (repeat, rt_repeat) if capture_count == 0 => Some((repeat, rt_repeat, None)),
+            (
+                ExecutionExpr::Capture { expr: repeat, .. },
+                RuntimeExpr::Capture {
+                    id,
+                    expr: rt_repeat,
+                    relations,
+                },
+            ) if capture_count == 1 && relations.is_empty() && id.index() == 0 => {
+                Some((&**repeat, &**rt_repeat, Some(*id)))
+            }
+            _ => None,
+        };
+        if let Some((repeat, rt_repeat, capture)) = whole
             && let (
                 ExecutionExpr::Repeat {
                     expr: raw_inner, ..
@@ -2232,7 +2296,7 @@ impl SpanPlan {
                     min,
                     max,
                 },
-            ) = (&definition.expr, runtime)
+            ) = (repeat, rt_repeat)
             && let (ExecutionExpr::Token(raw_pred), RuntimeExpr::Token(predicate)) =
                 (&**raw_inner, &**rt_inner)
         {
@@ -2241,7 +2305,7 @@ impl SpanPlan {
                     continue;
                 };
                 if nodes.len() != 1
-                    || nodes[0].capture.is_some()
+                    || nodes[0].capture != capture
                     || nodes[0].position != SpanPosition::Whole
                 {
                     continue;
@@ -2251,6 +2315,7 @@ impl SpanPlan {
                     min: *min,
                     max: *max,
                     predicate: (!raw_pred.is_empty()).then_some(*predicate),
+                    capture,
                 });
             }
         }
@@ -2395,10 +2460,9 @@ impl SpanPlan {
         )?;
         pairs.sort_unstable();
         pairs.dedup();
-        let slots = if matches!(self, Self::HeadPair { .. }) {
-            2
-        } else {
-            0
+        let slots = match self {
+            Self::HeadPair { .. } => 2,
+            Self::WholeRepeat { capture, .. } => usize::from(capture.is_some()),
         };
         let bytes = size_of::<Candidate>() + slots * size_of::<Option<(usize, usize)>>();
         budget.candidate_search(
@@ -2436,7 +2500,9 @@ impl SpanSearch<'_> {
         }
         let mut found = Vec::new();
         match *plan {
-            SpanPlan::WholeRepeat { predicate, .. } => {
+            SpanPlan::WholeRepeat {
+                predicate, capture, ..
+            } => {
                 while *cursor < pairs.len() && pairs[*cursor].0 == start {
                     let end = pairs[*cursor].1;
                     *cursor += 1;
@@ -2453,7 +2519,7 @@ impl SpanSearch<'_> {
                     if ok {
                         found.push(Candidate {
                             position: end,
-                            slots: Vec::new(),
+                            slots: capture.map_or_else(Vec::new, |_| vec![Some((start, end))]),
                             history: Vec::new(),
                             any_order_branches: Vec::new(),
                         });

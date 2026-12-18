@@ -42,6 +42,7 @@ patterns/lexicon/ngrams.lx: 5
 patterns/lexicon/noun-particle-verb.lx: 2
 patterns/lexicon/pos-distributions.lx: 2
 patterns/lexicon/sketch-grammar.lx: 22
+patterns/phrase-structure/npcmj-constructions.lx: 19
 patterns/processing/english-agreement.lx: 8
 patterns/processing/reading-predictors.lx: 14
 scripts/test/test_metadata.lx: 1

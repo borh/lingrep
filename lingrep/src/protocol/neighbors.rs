@@ -15,26 +15,18 @@ pub(crate) fn contract() -> super::discovery::ContractSpec {
         &["neighbors"],
         "Values ranked by cosine similarity to one word in a word-vector file.",
         StreamShape::Phased {
-            phases: &[
-                StreamPhase {
-                    name: "run",
-                    events: &["run"],
-                    min: 1,
-                    max: Some(1),
-                },
-                StreamPhase {
-                    name: "neighbors",
-                    events: &["neighbor"],
-                    min: 1,
-                    max: None,
-                },
-                StreamPhase {
-                    name: "complete",
-                    events: &["complete"],
-                    min: 1,
-                    max: Some(1),
-                },
-            ],
+            phases: const {
+                &[
+                    StreamPhase::RUN,
+                    StreamPhase {
+                        name: "neighbors",
+                        events: &["neighbor"],
+                        min: 1,
+                        max: None,
+                    },
+                    StreamPhase::COMPLETE,
+                ]
+            },
         },
         Channel::Stdout,
         "Descending similarity, then bytewise value order.",

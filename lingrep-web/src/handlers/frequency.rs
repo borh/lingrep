@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use lingrep_core::execution::CancellationFlag;
 
+use super::ApiError;
 use crate::frequency::{
     Condition, Dimension, FrequencyViews, Outcome, QueryError, Sort, Unsupported,
 };
@@ -142,17 +143,13 @@ enum Reply<T> {
     Unavailable,
 }
 
-pub(super) fn bad_request(message: String) -> Response {
-    (
-        StatusCode::BAD_REQUEST,
-        Json(serde_json::json!({ "error": message })),
-    )
-        .into_response()
+fn bad_request(message: String) -> ApiError {
+    ApiError::new(StatusCode::BAD_REQUEST, message.into())
 }
 
 pub(super) fn failure(error: &QueryError) -> Response {
     if error.is_request_error() {
-        bad_request(error.to_string())
+        bad_request(error.to_string()).into_response()
     } else {
         super::server_error(error)
     }
@@ -171,16 +168,12 @@ pub(super) fn reply_without_scan(
     (!known).then(|| failure(&QueryError::UnknownPattern(pattern.to_owned())))
 }
 
-pub(super) fn conditions(raw: Option<&str>) -> Result<BTreeMap<String, Condition>, Box<Response>> {
+pub(super) fn conditions(raw: Option<&str>) -> Result<BTreeMap<String, Condition>, ApiError> {
     raw.filter(|raw| !raw.is_empty())
         .map(serde_json::from_str)
         .transpose()
         .map(Option::unwrap_or_default)
-        .map_err(|error| {
-            Box::new(bad_request(format!(
-                "w is not a set of conditions: {error}"
-            )))
-        })
+        .map_err(|error| bad_request(format!("w is not a set of conditions: {error}")))
 }
 
 /// Runs `work` under a scan permit, which it holds until it returns. Its
@@ -243,21 +236,18 @@ async fn on_pair<T: Serialize + Send + 'static>(
     }
 }
 
-async fn query(State(store): State<RequestStore>, Query(params): Query<QueryParams>) -> Response {
-    let conditions = match conditions(params.w.as_deref()) {
-        Ok(conditions) => conditions,
-        Err(response) => return *response,
-    };
-    let key = match params.k.as_deref().map(serde_json::from_str).transpose() {
-        Ok(key) => key.unwrap_or_default(),
-        Err(error) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({"error": format!("k: {error}")})),
-            )
-                .into_response();
-        }
-    };
+async fn query(
+    State(store): State<RequestStore>,
+    Query(params): Query<QueryParams>,
+) -> Result<Response, ApiError> {
+    let conditions = conditions(params.w.as_deref())?;
+    let key = params
+        .k
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()
+        .map_err(|error| bad_request(format!("k: {error}")))?
+        .unwrap_or_default();
     let pattern = params.pattern.clone();
     let query = crate::frequency::Query {
         pattern: params.pattern,
@@ -269,7 +259,7 @@ async fn query(State(store): State<RequestStore>, Query(params): Query<QueryPara
         offset: params.offset,
         limit: params.limit,
     };
-    on_pair(
+    Ok(on_pair(
         Arc::clone(&store.frequency),
         Arc::clone(&store.coordinators),
         params.corpus,
@@ -281,16 +271,16 @@ async fn query(State(store): State<RequestStore>, Query(params): Query<QueryPara
             Err(error) => Err(error),
         },
     )
-    .await
+    .await)
 }
 
-async fn values(State(store): State<RequestStore>, Query(params): Query<ValuesParams>) -> Response {
-    let conditions = match conditions(params.w.as_deref()) {
-        Ok(conditions) => conditions,
-        Err(response) => return *response,
-    };
+async fn values(
+    State(store): State<RequestStore>,
+    Query(params): Query<ValuesParams>,
+) -> Result<Response, ApiError> {
+    let conditions = conditions(params.w.as_deref())?;
     let pattern = params.pattern.clone();
-    on_pair(
+    Ok(on_pair(
         Arc::clone(&store.frequency),
         Arc::clone(&store.coordinators),
         params.corpus,
@@ -311,7 +301,7 @@ async fn values(State(store): State<RequestStore>, Query(params): Query<ValuesPa
             )
         },
     )
-    .await
+    .await)
 }
 
 #[derive(Deserialize)]
@@ -329,22 +319,18 @@ struct EntryParams {
     limit: usize,
 }
 
-fn entry_group(raw: &str) -> Result<serde_json::Value, Box<Response>> {
-    serde_json::from_str(raw)
-        .map_err(|error| Box::new(bad_request(format!("entry is not a group: {error}"))))
+fn entry_group(raw: &str) -> Result<serde_json::Value, ApiError> {
+    serde_json::from_str(raw).map_err(|error| bad_request(format!("entry is not a group: {error}")))
 }
 
-async fn profile(State(store): State<RequestStore>, Query(params): Query<EntryParams>) -> Response {
-    let conditions = match conditions(params.w.as_deref()) {
-        Ok(conditions) => conditions,
-        Err(response) => return *response,
-    };
-    let group = match entry_group(&params.entry) {
-        Ok(group) => group,
-        Err(response) => return *response,
-    };
+async fn profile(
+    State(store): State<RequestStore>,
+    Query(params): Query<EntryParams>,
+) -> Result<Response, ApiError> {
+    let conditions = conditions(params.w.as_deref())?;
+    let group = entry_group(&params.entry)?;
     let pattern = params.pattern.clone();
-    on_pair(
+    Ok(on_pair(
         Arc::clone(&store.frequency),
         Arc::clone(&store.coordinators),
         params.corpus,
@@ -354,20 +340,17 @@ async fn profile(State(store): State<RequestStore>, Query(params): Query<EntryPa
             pair.profile(dimensions, &params.pattern, &group, &conditions, cancel)
         },
     )
-    .await
+    .await)
 }
 
-async fn lines(State(store): State<RequestStore>, Query(params): Query<EntryParams>) -> Response {
-    let conditions = match conditions(params.w.as_deref()) {
-        Ok(conditions) => conditions,
-        Err(response) => return *response,
-    };
-    let group = match entry_group(&params.entry) {
-        Ok(group) => group,
-        Err(response) => return *response,
-    };
+async fn lines(
+    State(store): State<RequestStore>,
+    Query(params): Query<EntryParams>,
+) -> Result<Response, ApiError> {
+    let conditions = conditions(params.w.as_deref())?;
+    let group = entry_group(&params.entry)?;
     let pattern = params.pattern.clone();
-    on_pair(
+    Ok(on_pair(
         Arc::clone(&store.frequency),
         Arc::clone(&store.coordinators),
         params.corpus,
@@ -385,7 +368,7 @@ async fn lines(State(store): State<RequestStore>, Query(params): Query<EntryPara
             )
         },
     )
-    .await
+    .await)
 }
 
 #[cfg(test)]
@@ -400,6 +383,39 @@ mod tests {
             .await
             .expect("body");
         (status, String::from_utf8(body.to_vec()).expect("text"))
+    }
+
+    #[tokio::test]
+    async fn malformed_frequency_parameters_precede_pair_lookup() {
+        use tower::ServiceExt;
+        let app = routes()
+            .merge(crate::handlers::compare::routes())
+            .with_state(RequestStore::default());
+        let invalid_scope = "w is not a set of conditions";
+        for (endpoint, query, prefix) in [
+            ("frequency", "w=x&k=x", invalid_scope),
+            ("frequency", "k=x", "k"),
+            ("frequency/values", "w=x&key=k", invalid_scope),
+            ("frequency/profile", "w=x&entry=x", invalid_scope),
+            ("frequency/lines", "entry=x", "entry is not a group"),
+            ("contrast", "v=x", invalid_scope),
+        ] {
+            let request = axum::http::Request::get(format!(
+                "/{endpoint}?corpus=c&catalog=a&pattern=p&{query}"
+            ))
+            .body(axum::body::Body::empty())
+            .unwrap();
+            let (status, body) = status_and_body(app.clone().oneshot(request).await.unwrap()).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+            assert!(
+                json["error"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with(&format!("{prefix}: ")),
+                "{body}"
+            );
+        }
     }
 
     fn over_temp_budget() -> std::io::Error {

@@ -46,24 +46,6 @@ impl Display for CompileLimitError {
 
 impl Error for CompileLimitError {}
 
-#[derive(Clone, Copy, Debug)]
-struct LimitValues {
-    source_bytes: usize,
-    definitions: usize,
-    lexicon_members: usize,
-    expression_nodes: usize,
-    nesting_depth: usize,
-    metadata_bytes: usize,
-    regex_bytes: usize,
-    reference_edges: usize,
-    expansion_work: usize,
-    generated_owned_bytes: usize,
-    nfa_states: usize,
-    transitions: usize,
-    token_test_branches: usize,
-    resolved_test_nodes: usize,
-}
-
 // Supported untrusted-input policy. The closest
 // stress probes retain 1.33x depth, 4x expansion-work, 7.94x generated-owned-
 // byte, 8x state, and 16x transition headroom; the retained sfe.lx usage has
@@ -76,21 +58,21 @@ struct LimitValues {
 // existed. Every tracked catalog's widest `[…]` holds ten attributes and no
 // `test` chain nests more than a handful of levels, so both defaults are
 // already generous by orders of magnitude over real usage.
-const SUPPORTED_DEFAULTS: LimitValues = LimitValues {
-    source_bytes: 1 << 20,
-    definitions: 4_096,
-    lexicon_members: 65_536,
-    expression_nodes: 65_536,
-    nesting_depth: 256,
-    metadata_bytes: 1 << 18,
-    regex_bytes: 1 << 18,
-    reference_edges: 65_536,
-    expansion_work: 1 << 18,
-    generated_owned_bytes: 1 << 26,
-    nfa_states: 1 << 17,
-    transitions: 1 << 18,
-    token_test_branches: 64,
-    resolved_test_nodes: 4_096,
+const SUPPORTED_DEFAULTS: TightenedCompileLimits = TightenedCompileLimits {
+    max_source_bytes: 1 << 20,
+    max_definitions: 4_096,
+    max_lexicon_members: 65_536,
+    max_expression_nodes: 65_536,
+    max_nesting_depth: 256,
+    max_metadata_bytes: 1 << 18,
+    max_regex_bytes: 1 << 18,
+    max_reference_edges: 65_536,
+    max_expansion_work: 1 << 18,
+    max_generated_owned_bytes: 1 << 26,
+    max_nfa_states: 1 << 17,
+    max_transitions: 1 << 18,
+    max_token_test_branches: 64,
+    max_resolved_test_nodes: 4_096,
 };
 
 // A separately reviewed implementation ceiling. Most budgets are fixed at 4x
@@ -102,21 +84,21 @@ const SUPPORTED_DEFAULTS: LimitValues = LimitValues {
 // No public constructor raises limits: callers can only tighten the supported
 // defaults. Keeping the ceiling distinct documents the absolute bound for any
 // future internal policy without turning it into a CLI/web knob.
-const HARD_CEILING: LimitValues = LimitValues {
-    source_bytes: 1 << 22,
-    definitions: 16_384,
-    lexicon_members: 1 << 20,
-    expression_nodes: 1 << 18,
-    nesting_depth: 512,
-    metadata_bytes: 1 << 20,
-    regex_bytes: 1 << 20,
-    reference_edges: 1 << 18,
-    expansion_work: 1 << 20,
-    generated_owned_bytes: 1 << 28,
-    nfa_states: 1 << 19,
-    transitions: 1 << 20,
-    token_test_branches: 256,
-    resolved_test_nodes: 16_384,
+const HARD_CEILING: TightenedCompileLimits = TightenedCompileLimits {
+    max_source_bytes: 1 << 22,
+    max_definitions: 16_384,
+    max_lexicon_members: 1 << 20,
+    max_expression_nodes: 1 << 18,
+    max_nesting_depth: 512,
+    max_metadata_bytes: 1 << 20,
+    max_regex_bytes: 1 << 20,
+    max_reference_edges: 1 << 18,
+    max_expansion_work: 1 << 20,
+    max_generated_owned_bytes: 1 << 28,
+    max_nfa_states: 1 << 19,
+    max_transitions: 1 << 20,
+    max_token_test_branches: 256,
+    max_resolved_test_nodes: 16_384,
 };
 
 /// Deterministic ceilings for source-derived lingrep patterns compilation work.
@@ -130,8 +112,7 @@ const HARD_CEILING: LimitValues = LimitValues {
 /// fan-out, catalog names, and final catalog metadata before allocation.
 #[derive(Clone, Copy, Debug)]
 pub struct CompileLimits {
-    values: LimitValues,
-    hard_ceiling: LimitValues,
+    values: TightenedCompileLimits,
 }
 
 /// Mutable draft supplied only to [`CompileLimits::tightened`].
@@ -185,36 +166,32 @@ impl CompileLimits {
         self,
         configure: impl FnOnce(&mut TightenedCompileLimits),
     ) -> Result<Self, CompileLimitError> {
-        let mut tightened = TightenedCompileLimits::from(self.values);
-        configure(&mut tightened);
-        let values = LimitValues::from(tightened);
+        let mut values = self.values;
+        configure(&mut values);
 
         Self::ensure_not_above_values(values, self.values)?;
-        Self::ensure_not_above_values(values, self.hard_ceiling)?;
+        Self::ensure_not_above_values(values, HARD_CEILING)?;
 
-        Ok(Self {
-            values,
-            hard_ceiling: self.hard_ceiling,
-        })
+        Ok(Self { values })
     }
 
     /// Returns the maximum checked sum of lingrep patterns text and diagnostic-label bytes.
     pub fn max_source_bytes(&self) -> usize {
-        self.values.source_bytes
+        self.values.max_source_bytes
     }
 
     /// Returns the maximum number of source definitions.
     pub(crate) fn max_definitions(&self) -> usize {
-        self.values.definitions
+        self.values.max_definitions
     }
 
     pub(crate) fn max_lexicon_members(&self) -> usize {
-        self.values.lexicon_members
+        self.values.max_lexicon_members
     }
 
     /// Returns the maximum number of parsed expression nodes.
     pub(crate) fn max_expression_nodes(&self) -> usize {
-        self.values.expression_nodes
+        self.values.max_expression_nodes
     }
 
     /// Returns the compatibility-expansion work ceiling.
@@ -222,58 +199,59 @@ impl CompileLimits {
     /// Every expanded expression or reference visit consumes one unit,
     /// including repeated visits through a reference DAG.
     pub(crate) fn max_expansion_work(&self) -> usize {
-        self.values.expansion_work
+        self.values.max_expansion_work
     }
 
     /// Returns the generated owned-payload byte ceiling.
     pub(crate) fn max_generated_owned_bytes(&self) -> usize {
-        self.values.generated_owned_bytes
+        self.values.max_generated_owned_bytes
     }
 
     pub(super) fn after_generated_payload(mut self, bytes: usize) -> Self {
-        self.values.generated_owned_bytes = self.values.generated_owned_bytes.saturating_sub(bytes);
+        self.values.max_generated_owned_bytes =
+            self.values.max_generated_owned_bytes.saturating_sub(bytes);
         self
     }
 
     pub(super) fn after_expansion_work(mut self, visits: usize) -> Self {
-        self.values.expansion_work = self.values.expansion_work.saturating_sub(visits);
+        self.values.max_expansion_work = self.values.max_expansion_work.saturating_sub(visits);
         self
     }
 
     /// Returns the maximum allowed expression nesting depth.
     pub(crate) fn max_nesting_depth(&self) -> usize {
-        self.values.nesting_depth
+        self.values.max_nesting_depth
     }
 
     /// Returns the maximum total metadata bytes.
     pub(crate) fn max_metadata_bytes(&self) -> usize {
-        self.values.metadata_bytes
+        self.values.max_metadata_bytes
     }
 
     /// Returns the maximum total regex pattern bytes.
     pub(crate) fn max_regex_bytes(&self) -> usize {
-        self.values.regex_bytes
+        self.values.max_regex_bytes
     }
 
     /// Returns the maximum number of bound reference edges.
     pub(crate) fn max_reference_edges(&self) -> usize {
-        self.values.reference_edges
+        self.values.max_reference_edges
     }
 
     /// Returns the maximum number of generated NFA states.
     pub(crate) fn max_nfa_states(&self) -> usize {
-        self.values.nfa_states
+        self.values.max_nfa_states
     }
 
     /// Returns the maximum number of generated NFA transitions.
     pub(crate) fn max_transitions(&self) -> usize {
-        self.values.transitions
+        self.values.max_transitions
     }
 
     /// Returns the maximum branches a token test's disjunctive normal form
     /// may distribute to.
     pub(crate) fn max_token_test_branches(&self) -> usize {
-        self.values.token_test_branches
+        self.values.max_token_test_branches
     }
 
     /// Returns the maximum resolved-tree nodes a token test may expand to
@@ -284,63 +262,30 @@ impl CompileLimits {
     /// test twice doubles this count at every level without ever widening a
     /// branch.
     pub(crate) fn max_resolved_test_nodes(&self) -> usize {
-        self.values.resolved_test_nodes
+        self.values.max_resolved_test_nodes
     }
 
     fn ensure_not_above_values(
-        requested: LimitValues,
-        maximum: LimitValues,
+        requested: TightenedCompileLimits,
+        maximum: TightenedCompileLimits,
     ) -> Result<(), CompileLimitError> {
-        check_limit("source bytes", requested.source_bytes, maximum.source_bytes)?;
-        check_limit("definitions", requested.definitions, maximum.definitions)?;
-        check_limit(
-            "lexicon members",
-            requested.lexicon_members,
-            maximum.lexicon_members,
-        )?;
-        check_limit(
-            "expression nodes",
-            requested.expression_nodes,
-            maximum.expression_nodes,
-        )?;
-        check_limit(
-            "nesting depth",
-            requested.nesting_depth,
-            maximum.nesting_depth,
-        )?;
-        check_limit(
-            "metadata bytes",
-            requested.metadata_bytes,
-            maximum.metadata_bytes,
-        )?;
-        check_limit("regex bytes", requested.regex_bytes, maximum.regex_bytes)?;
-        check_limit(
-            "reference edges",
-            requested.reference_edges,
-            maximum.reference_edges,
-        )?;
-        check_limit(
-            "NFA expansion work",
-            requested.expansion_work,
-            maximum.expansion_work,
-        )?;
-        check_limit(
-            "generated owned bytes",
-            requested.generated_owned_bytes,
-            maximum.generated_owned_bytes,
-        )?;
-        check_limit("NFA states", requested.nfa_states, maximum.nfa_states)?;
-        check_limit("transitions", requested.transitions, maximum.transitions)?;
-        check_limit(
-            "token test branches",
-            requested.token_test_branches,
-            maximum.token_test_branches,
-        )?;
-        check_limit(
-            "resolved test nodes",
-            requested.resolved_test_nodes,
-            maximum.resolved_test_nodes,
-        )
+        let check = |name, field: fn(&TightenedCompileLimits) -> usize| {
+            check_limit(name, field(&requested), field(&maximum))
+        };
+        check("source bytes", |v| v.max_source_bytes)?;
+        check("definitions", |v| v.max_definitions)?;
+        check("lexicon members", |v| v.max_lexicon_members)?;
+        check("expression nodes", |v| v.max_expression_nodes)?;
+        check("nesting depth", |v| v.max_nesting_depth)?;
+        check("metadata bytes", |v| v.max_metadata_bytes)?;
+        check("regex bytes", |v| v.max_regex_bytes)?;
+        check("reference edges", |v| v.max_reference_edges)?;
+        check("NFA expansion work", |v| v.max_expansion_work)?;
+        check("generated owned bytes", |v| v.max_generated_owned_bytes)?;
+        check("NFA states", |v| v.max_nfa_states)?;
+        check("transitions", |v| v.max_transitions)?;
+        check("token test branches", |v| v.max_token_test_branches)?;
+        check("resolved test nodes", |v| v.max_resolved_test_nodes)
     }
 }
 
@@ -348,49 +293,6 @@ impl Default for CompileLimits {
     fn default() -> Self {
         Self {
             values: SUPPORTED_DEFAULTS,
-            hard_ceiling: HARD_CEILING,
-        }
-    }
-}
-
-impl From<LimitValues> for TightenedCompileLimits {
-    fn from(values: LimitValues) -> Self {
-        Self {
-            max_source_bytes: values.source_bytes,
-            max_definitions: values.definitions,
-            max_lexicon_members: values.lexicon_members,
-            max_expression_nodes: values.expression_nodes,
-            max_nesting_depth: values.nesting_depth,
-            max_metadata_bytes: values.metadata_bytes,
-            max_regex_bytes: values.regex_bytes,
-            max_reference_edges: values.reference_edges,
-            max_expansion_work: values.expansion_work,
-            max_generated_owned_bytes: values.generated_owned_bytes,
-            max_nfa_states: values.nfa_states,
-            max_transitions: values.transitions,
-            max_token_test_branches: values.token_test_branches,
-            max_resolved_test_nodes: values.resolved_test_nodes,
-        }
-    }
-}
-
-impl From<TightenedCompileLimits> for LimitValues {
-    fn from(limits: TightenedCompileLimits) -> Self {
-        Self {
-            source_bytes: limits.max_source_bytes,
-            definitions: limits.max_definitions,
-            lexicon_members: limits.max_lexicon_members,
-            expression_nodes: limits.max_expression_nodes,
-            nesting_depth: limits.max_nesting_depth,
-            metadata_bytes: limits.max_metadata_bytes,
-            regex_bytes: limits.max_regex_bytes,
-            reference_edges: limits.max_reference_edges,
-            expansion_work: limits.max_expansion_work,
-            generated_owned_bytes: limits.max_generated_owned_bytes,
-            nfa_states: limits.max_nfa_states,
-            transitions: limits.max_transitions,
-            token_test_branches: limits.max_token_test_branches,
-            resolved_test_nodes: limits.max_resolved_test_nodes,
         }
     }
 }
@@ -630,32 +532,32 @@ mod tests {
     fn supported_defaults_and_hard_ceilings_match_the_measured_policy() {
         let limits = CompileLimits::default();
 
-        assert_eq!(limits.values.source_bytes, 1 << 20);
-        assert_eq!(limits.values.definitions, 4_096);
-        assert_eq!(limits.values.expression_nodes, 65_536);
-        assert_eq!(limits.values.nesting_depth, 256);
-        assert_eq!(limits.values.metadata_bytes, 1 << 18);
-        assert_eq!(limits.values.regex_bytes, 1 << 18);
-        assert_eq!(limits.values.reference_edges, 65_536);
-        assert_eq!(limits.values.expansion_work, 1 << 18);
-        assert_eq!(limits.values.generated_owned_bytes, 1 << 26);
-        assert_eq!(limits.values.nfa_states, 1 << 17);
-        assert_eq!(limits.values.transitions, 1 << 18);
-        assert_eq!(limits.values.token_test_branches, 64);
-        assert_eq!(limits.values.resolved_test_nodes, 4_096);
+        assert_eq!(limits.values.max_source_bytes, 1 << 20);
+        assert_eq!(limits.values.max_definitions, 4_096);
+        assert_eq!(limits.values.max_expression_nodes, 65_536);
+        assert_eq!(limits.values.max_nesting_depth, 256);
+        assert_eq!(limits.values.max_metadata_bytes, 1 << 18);
+        assert_eq!(limits.values.max_regex_bytes, 1 << 18);
+        assert_eq!(limits.values.max_reference_edges, 65_536);
+        assert_eq!(limits.values.max_expansion_work, 1 << 18);
+        assert_eq!(limits.values.max_generated_owned_bytes, 1 << 26);
+        assert_eq!(limits.values.max_nfa_states, 1 << 17);
+        assert_eq!(limits.values.max_transitions, 1 << 18);
+        assert_eq!(limits.values.max_token_test_branches, 64);
+        assert_eq!(limits.values.max_resolved_test_nodes, 4_096);
 
-        assert_eq!(limits.hard_ceiling.source_bytes, 1 << 22);
-        assert_eq!(limits.hard_ceiling.definitions, 16_384);
-        assert_eq!(limits.hard_ceiling.expression_nodes, 1 << 18);
-        assert_eq!(limits.hard_ceiling.nesting_depth, 512);
-        assert_eq!(limits.hard_ceiling.metadata_bytes, 1 << 20);
-        assert_eq!(limits.hard_ceiling.regex_bytes, 1 << 20);
-        assert_eq!(limits.hard_ceiling.reference_edges, 1 << 18);
-        assert_eq!(limits.hard_ceiling.expansion_work, 1 << 20);
-        assert_eq!(limits.hard_ceiling.generated_owned_bytes, 1 << 28);
-        assert_eq!(limits.hard_ceiling.nfa_states, 1 << 19);
-        assert_eq!(limits.hard_ceiling.transitions, 1 << 20);
-        assert_eq!(limits.hard_ceiling.token_test_branches, 256);
-        assert_eq!(limits.hard_ceiling.resolved_test_nodes, 16_384);
+        assert_eq!(HARD_CEILING.max_source_bytes, 1 << 22);
+        assert_eq!(HARD_CEILING.max_definitions, 16_384);
+        assert_eq!(HARD_CEILING.max_expression_nodes, 1 << 18);
+        assert_eq!(HARD_CEILING.max_nesting_depth, 512);
+        assert_eq!(HARD_CEILING.max_metadata_bytes, 1 << 20);
+        assert_eq!(HARD_CEILING.max_regex_bytes, 1 << 20);
+        assert_eq!(HARD_CEILING.max_reference_edges, 1 << 18);
+        assert_eq!(HARD_CEILING.max_expansion_work, 1 << 20);
+        assert_eq!(HARD_CEILING.max_generated_owned_bytes, 1 << 28);
+        assert_eq!(HARD_CEILING.max_nfa_states, 1 << 19);
+        assert_eq!(HARD_CEILING.max_transitions, 1 << 20);
+        assert_eq!(HARD_CEILING.max_token_test_branches, 256);
+        assert_eq!(HARD_CEILING.max_resolved_test_nodes, 16_384);
     }
 }

@@ -124,16 +124,12 @@ pub(crate) fn write_unavailable_attribute_notices(
 ) -> Result<(), CliError> {
     for message in unavailable_attribute_messages(bound.unavailable_attributes(), analysis, schema)
     {
-        crate::commands::query_support::write_warning(
-            &config.stderr,
-            config.diagnostic_format,
+        config.warn(
             DiagnosticStage::Catalog,
             "attribute_unavailable",
             message,
             None,
-            Vec::new(),
-        )
-        .map_err(CliError::Io)?;
+        )?;
     }
     Ok(())
 }
@@ -155,9 +151,7 @@ pub(crate) fn write_normalization_notices(
             _ => continue,
         };
         let location = diagnostic.location();
-        crate::commands::query_support::write_warning(
-            &config.stderr,
-            config.diagnostic_format,
+        config.warn(
             DiagnosticStage::Catalog,
             code,
             format!(
@@ -168,9 +162,7 @@ pub(crate) fn write_normalization_notices(
                 diagnostic.message
             ),
             None,
-            Vec::new(),
-        )
-        .map_err(CliError::Io)?;
+        )?;
     }
     Ok(())
 }
@@ -228,16 +220,7 @@ pub(crate) fn write_unfolded_text_notice(
     let Some(message) = unfolded_text_message(schema, analysis, schema_name) else {
         return Ok(());
     };
-    crate::commands::query_support::write_warning(
-        &config.stderr,
-        config.diagnostic_format,
-        DiagnosticStage::Catalog,
-        "text_unfolded",
-        message,
-        None,
-        Vec::new(),
-    )
-    .map_err(CliError::Io)
+    config.warn(DiagnosticStage::Catalog, "text_unfolded", message, None)
 }
 
 pub(crate) fn write_unobserved_division_notices(
@@ -247,9 +230,7 @@ pub(crate) fn write_unobserved_division_notices(
     run_id: Option<&str>,
 ) -> Result<(), CliError> {
     for kind in kinds.iter().filter(|kind| !observes(kind)) {
-        crate::commands::query_support::write_warning(
-            &config.stderr,
-            config.diagnostic_format,
+        config.warn(
             DiagnosticStage::Catalog,
             "division_unavailable",
             format!(
@@ -257,9 +238,7 @@ pub(crate) fn write_unobserved_division_notices(
                  observes no `{kind}` divisions"
             ),
             run_id,
-            Vec::new(),
-        )
-        .map_err(CliError::Io)?;
+        )?;
     }
     Ok(())
 }
@@ -309,16 +288,12 @@ pub(crate) fn write_unobserved_span_kind_notices(
         )
     });
     for message in constrained.chain(grouped) {
-        crate::commands::query_support::write_warning(
-            &config.stderr,
-            config.diagnostic_format,
+        config.warn(
             DiagnosticStage::Matching,
             "span_kind_unavailable",
             message,
             Some(run_id),
-            Vec::new(),
-        )
-        .map_err(CliError::Io)?;
+        )?;
     }
     Ok(())
 }
@@ -389,16 +364,12 @@ pub(crate) fn write_out_of_set_label_notices(
     run_id: &str,
 ) -> Result<(), CliError> {
     for message in out_of_set_label_messages(declarations, observed) {
-        crate::commands::query_support::write_warning(
-            &config.stderr,
-            config.diagnostic_format,
+        config.warn(
             DiagnosticStage::Matching,
             "label_outside_declared_set",
             message,
             Some(run_id),
-            Vec::new(),
-        )
-        .map_err(CliError::Io)?;
+        )?;
     }
     Ok(())
 }

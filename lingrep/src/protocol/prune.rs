@@ -14,38 +14,15 @@ pub(crate) fn contract() -> super::discovery::ContractSpec {
         &["corpus prune"],
         "Superseded and older-format realizations, their count tables, and interrupted prunes, deleted or planned.",
         StreamShape::Phased {
-            phases: &[
-                StreamPhase {
-                    name: "run",
-                    events: &["run"],
-                    min: 1,
-                    max: Some(1),
-                },
-                StreamPhase {
-                    name: "sources",
-                    events: &["source"],
-                    min: 0,
-                    max: None,
-                },
-                StreamPhase {
-                    name: "kept",
-                    events: &["kept"],
-                    min: 0,
-                    max: None,
-                },
-                StreamPhase {
-                    name: "removals",
-                    events: &["removal"],
-                    min: 0,
-                    max: None,
-                },
-                StreamPhase {
-                    name: "complete",
-                    events: &["complete"],
-                    min: 1,
-                    max: Some(1),
-                },
-            ],
+            phases: const {
+                &[
+                    StreamPhase::RUN,
+                    StreamPhase::many("sources", &["source"]),
+                    StreamPhase::many("kept", &["kept"]),
+                    StreamPhase::many("removals", &["removal"]),
+                    StreamPhase::COMPLETE,
+                ]
+            },
         },
         Channel::Stdout,
         "Kept entries in bytewise path order; removals of interrupted prunes, then of tables, then of realizations, each in bytewise path order.",

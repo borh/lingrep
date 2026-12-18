@@ -88,15 +88,38 @@ pub(crate) fn table_key(artifact: &std::path::Path, catalog: &str) -> CountTable
 }
 
 fn write_table(artifact: &std::path::Path, destination: &std::path::Path, documents: usize) {
+    write_surface_table(
+        artifact,
+        destination,
+        documents,
+        10,
+        &["本", "猫", "見る"],
+        &[
+            (0, 0, &[(0, 2), (2, 1), (4, 1)][..]),
+            (0, 1, &[(0, 1), (1, 3), (3, 2), (5, 1)][..]),
+            (1, 2, &[(1, 1), (2, 2), (5, 1)][..]),
+        ],
+    );
+}
+
+type SurfaceCounts<'a> = (usize, u32, &'a [(u32, u64)]);
+
+pub(crate) fn write_surface_table(
+    artifact: &std::path::Path,
+    destination: &std::path::Path,
+    documents: usize,
+    tokens: u64,
+    values: &[&str],
+    entries: &[SurfaceCounts<'_>],
+) {
     let key = table_key(artifact, CATALOG);
     let documents = (0..documents as u64)
         .map(|document_id| DocumentTotals {
             document_id,
             sentences: 1,
-            tokens: 10,
+            tokens,
         })
         .collect::<Vec<_>>();
-    let values = ["本", "猫", "見る"];
     let mut writer = CountTableWriter::create(
         destination,
         key,
@@ -105,15 +128,11 @@ fn write_table(artifact: &std::path::Path, destination: &std::path::Path, docume
             kind: GroupKind::Surface,
             names: Vec::new(),
         }],
-        &values,
+        values,
         &documents,
     )
     .unwrap();
-    for (pattern, value, pairs) in [
-        (0, 0, &[(0, 2), (2, 1), (4, 1)][..]),
-        (0, 1, &[(0, 1), (1, 3), (3, 2), (5, 1)][..]),
-        (1, 2, &[(1, 1), (2, 2), (5, 1)][..]),
-    ] {
+    for &(pattern, value, pairs) in entries {
         writer.begin_entry(pattern, 0, &[value]).unwrap();
         for (document, count) in pairs {
             writer
@@ -261,7 +280,7 @@ pub(crate) async fn driver() -> WebDriverResult<WebDriver> {
 
 pub(crate) struct Served {
     pub(crate) base: String,
-    statuses: Arc<Mutex<Vec<String>>>,
+    pub(crate) statuses: Arc<Mutex<Vec<String>>>,
     pub(crate) server: tokio::task::JoinHandle<()>,
     _artifact: support::ArtifactFixture,
     _dictionary: lingrep_core::testing::MiniDictionary,
@@ -272,6 +291,15 @@ pub(crate) async fn serve(extra: &[&std::ffi::OsStr]) -> Served {
 }
 
 async fn serve_metadata(extra: &[&std::ffi::OsStr], metadata: Vec<Metadata>) -> Served {
+    serve_surface_page("frequencies", extra, metadata, write_table).await
+}
+
+pub(crate) async fn serve_surface_page(
+    page: &str,
+    extra: &[&std::ffi::OsStr],
+    metadata: Vec<Metadata>,
+    write: impl FnOnce(&std::path::Path, &std::path::Path, usize),
+) -> Served {
     let count = metadata.len();
     let sentences = |surface: &str| vec![vec![TokenInfo::default().with_orth(surface)]];
     let artifact = support::build_artifact_with_metadata(
@@ -281,16 +309,20 @@ async fn serve_metadata(extra: &[&std::ffi::OsStr], metadata: Vec<Metadata>) -> 
         Vec::new(),
         metadata,
     );
-    serve_artifact(
-        artifact,
-        CATALOG,
-        |artifact, table| write_table(artifact, table, count),
-        extra,
-    )
-    .await
+    serve_page(page, artifact, CATALOG, |a, t| write(a, t, count), extra).await
 }
 
 async fn serve_artifact(
+    artifact: support::ArtifactFixture,
+    catalog: &str,
+    write: impl FnOnce(&std::path::Path, &std::path::Path),
+    extra: &[&std::ffi::OsStr],
+) -> Served {
+    serve_page("frequencies", artifact, catalog, write, extra).await
+}
+
+async fn serve_page(
+    page: &str,
     artifact: support::ArtifactFixture,
     catalog: &str,
     write: impl FnOnce(&std::path::Path, &std::path::Path),
@@ -326,7 +358,7 @@ async fn serve_artifact(
         move |request, next| record_errors(Arc::clone(&recorded), request, next),
     ));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}/sub/frequencies", listener.local_addr().unwrap());
+    let base = format!("http://{}/sub/{page}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     Served {
         base,

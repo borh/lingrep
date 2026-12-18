@@ -94,32 +94,19 @@ pub(crate) fn contract() -> super::discovery::ContractSpec {
         &["coverage"],
         "Attribute presence over admitted tokens and catalog exclusions affected by attribute absence.",
         StreamShape::Phased {
-            phases: &[
-                StreamPhase {
-                    name: "scope",
-                    events: &["scope"],
-                    min: 1,
-                    max: Some(1),
-                },
-                StreamPhase {
-                    name: "projections",
-                    events: &["projection"],
-                    min: 0,
-                    max: None,
-                },
-                StreamPhase {
-                    name: "coverage",
-                    events: &["coverage"],
-                    min: 1,
-                    max: Some(u8::MAX as u64),
-                },
-                StreamPhase {
-                    name: "exclusions",
-                    events: &["exclusion"],
-                    min: 0,
-                    max: None,
-                },
-            ],
+            phases: const {
+                &[
+                    StreamPhase::once("scope", &["scope"]),
+                    StreamPhase::many("projections", &["projection"]),
+                    StreamPhase {
+                        name: "coverage",
+                        events: &["coverage"],
+                        min: 1,
+                        max: Some(u8::MAX as u64),
+                    },
+                    StreamPhase::many("exclusions", &["exclusion"]),
+                ]
+            },
         },
         Channel::Stdout,
         "One scope record, then every attribute in token-schema order, then \

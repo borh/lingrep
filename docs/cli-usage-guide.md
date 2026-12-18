@@ -1440,9 +1440,12 @@ person := []+.' parsed.conllu
 Use `--semantic-relations` to include those spans and preserve PAS,
 bridging, explicit coreference, resolved entity memberships, and discourse
 in the same CoNLL-U file. PAS also preserves the predicate's case-frame ID
-and unfilled case slots when present.
-This mode uses rhoknp and takes one KNP document. Supplied sentence IDs
-must be unique. Lingrep assigns document-local IDs to sentences without IDs.
+and unfilled case slots when present; KWJA output has neither.
+This mode uses rhoknp. Consecutive sentences with one rhoknp document ID,
+`doc-1` for `S-ID:doc-1-0`, form a document of at most 64 MiB that starts
+with `# newdoc id = doc-1`, so KWJA output keeps its input documents.
+A sentence without an ID stays in the current document. Supplied sentence
+IDs must be unique. Lingrep assigns IDs to sentences without IDs.
 The corpus builder resolves the inline annotations within each document
 and stores the links inside the prepared corpus.
 
@@ -1520,6 +1523,65 @@ In `猫が庭で寝ている。`, which GiNZA divides into `猫が`, `庭で` an
 matches `寝ている。` with `head` on `寝`.
 
 [Configure a live analyzer for the browser debugger](deployment-guide.md#configure-live-analysis-for-the-sample-debugger).
+
+### Import NPCMJ treebank trees
+
+Convert the bracketed `.psd` files of the
+[NINJAL Parsed Corpus of Modern Japanese](https://repository.ninjal.ac.jp/records/2000284)
+(CC BY 4.0) to CoNLL-U with Python alone. Each file becomes a document
+named by its file stem.
+
+```bash
+unzip -d npcmj NPCMJ-bracketed-tree-kana-version.zip -x /
+python3 "$adapter" import-npcmj npcmj/*.psd > npcmj.conllu
+ling corpus build --output npcmj.lingcorpus npcmj.conllu
+```
+
+Each overt leaf is a token with the word tag in `xpos`. Leaves that begin
+with `*` (empty categories, `*ICH*` traces, and annotator-inserted words)
+and `COMMENT` nodes do not become tokens. `sent_id` is the complete ID
+node. Every phrase that contains a token becomes an `npcmj.phrase` span.
+The span label is the node label without its `-N` index or `;` sort
+information; the sort information is the span's `memo`. A phrase's
+governor is its parent phrase, so an arrow in a span path means immediate
+dominance. The corpus has no lemma or `upos`.
+
+A span's `head` is a content word, following KNP's `<文節主辞>`: the
+phrase's rightmost child word outside the particle, auxiliary (`AX`, `AXD`,
+`MD`, `NEG`, `PASS`, `PASS2`), subsidiary and light verb (`VB2`, `VB0`),
+modal formal noun (`FN`: `の`, `わけ`, `はず`), `CONJ`, and punctuation
+tags; else the head of its rightmost child phrase without a function tag
+other than `PRD`. The head of `食べていた` is `食べ`, of `学生だ` is `学生`,
+and of `彼が` is `彼`. A phrase with neither has no head: a `.head` operand
+never matches it, and `.inside` and `.whole` do.
+
+Each span also carries these `feature` values:
+
+| Feature | Value |
+|---|---|
+| `category=` | The first label segment, or the first two for `IP` and `CP`: `IP-ADV`, `CP-THT`, `NP` |
+| `function=` | Each remaining label segment: `SBJ`, `OB1`, `SCON` |
+| `covert=` | Each child leaf beginning with `*`, written as label and leaf without sort information or index: `NP-SBJ *pro*`, `PP-LOC *ICH*`, `P-ROLE *に*` |
+| `ich=` | On a phrase with index `-N`, the label of the node holding `*ICH*-N` |
+
+The importer prints a warning for an index without its `*ICH*` partner and
+for a bare tag without a leaf.
+
+```pattern
+within_span: {kind: "npcmj.phrase", label: "PP-SBJ", position: "whole"}
+subject_pp := []+.
+
+subject := (?<s> []+) where span(npcmj.phrase, $s.whole[feature="function=SBJ"]).
+
+pro_drop_verb := v:[xpos=VB]
+  where span(npcmj.phrase, $v.inside@"IP-MAT"[feature="covert=NP-SBJ *pro*"]).
+
+rel_head_noun := v:[] []* n:[]
+  where span(npcmj.phrase, $n.head[feature="category=NP"] -> $v.head@"IP-REL").
+```
+
+For more NPCMJ queries, see
+`patterns/phrase-structure/npcmj-constructions.lx`.
 
 ## Prepared V1 corpora
 
