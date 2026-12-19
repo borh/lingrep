@@ -31,7 +31,6 @@ import {
   diagnosticExcerpt,
   localSyntaxMessage,
   unclosedBracket,
-  unknownUposValues,
   focusEditor,
   shouldSelectDiagnostic,
 } from "../assets/editor/pattern-editor.js";
@@ -868,31 +867,6 @@ test("balanced, quoted, regex and commented brackets are not unclosed", () => {
   ]) {
     assert.equal(unclosedBracket(text), null, text);
   }
-});
-
-function attribute(key, values, fields = {}) {
-  const children = values.map((text) => ({ type: "value", text, namedChildren: [] }));
-  const set = fields.set ? { type: "value_set", namedChildren: children } : null;
-  return {
-    type: "attribute",
-    namedChildren: set ? [set] : children,
-    childForFieldName: (name) =>
-      name === "attribute" ? { text: key } : name === "values" ? set : null,
-  };
-}
-
-test("literal upos operands outside the Universal POS tags are reported", () => {
-  const root = {
-    type: "source_file",
-    namedChildren: [
-      attribute("upos", ["VERBB"]),
-      attribute("upos", ["VERB"]),
-      attribute("upos", ["NOUN", "Noun"], { set: true }),
-      attribute("upos", ["/V.*/"]),
-      attribute("lemma", ["VERBB"]),
-    ],
-  };
-  assert.deepEqual(unknownUposValues(root).map((node) => node.text), ["VERBB", "Noun"]);
 });
 
 test("a punctuation fix uses the exact diagnosed character after multibyte text", async () => {

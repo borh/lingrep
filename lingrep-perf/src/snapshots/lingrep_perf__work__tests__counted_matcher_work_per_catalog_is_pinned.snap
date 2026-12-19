@@ -46,7 +46,7 @@ patterns/argument-structure/valency.lx
   assertion: state_visits=0 max_frontier_states=0
   policy: candidate_visits=0 records_dropped=0 records_narrowed=0 captures_dropped=0
 patterns/argument-structure/wo-predicate-dependency.lx
-  work: sentences=5 predicate_calls=101 predicate_evaluations=101 row_queries=0 row_materializations=0 edge_inspections=0
+  work: sentences=7 predicate_calls=182 predicate_evaluations=182 row_queries=0 row_materializations=0 edge_inspections=0
   publication: canonical_records=3 canonical_capture_boxes=3 canonical_capture_elements=9 published_records=3 records_unkeyed=0
   candidates: 63/63
   assertion: state_visits=0 max_frontier_states=0
@@ -184,9 +184,9 @@ patterns/lexicon/sketch-grammar.lx
   assertion: state_visits=0 max_frontier_states=0
   policy: candidate_visits=0 records_dropped=0 records_narrowed=0 captures_dropped=0
 patterns/phrase-structure/npcmj-constructions.lx
-  work: sentences=17 predicate_calls=0 predicate_evaluations=0 row_queries=0 row_materializations=0 edge_inspections=0
-  publication: canonical_records=0 canonical_capture_boxes=0 canonical_capture_elements=0 published_records=0 records_unkeyed=0
-  candidates: 0/0
+  work: sentences=7 predicate_calls=0 predicate_evaluations=0 row_queries=0 row_materializations=0 edge_inspections=0
+  publication: canonical_records=13 canonical_capture_boxes=13 canonical_capture_elements=15 published_records=13 records_unkeyed=13
+  candidates: 11/11
   assertion: state_visits=0 max_frontier_states=0
   policy: candidate_visits=0 records_dropped=0 records_narrowed=0 captures_dropped=0
 patterns/processing/english-agreement.lx
@@ -196,8 +196,8 @@ patterns/processing/english-agreement.lx
   assertion: state_visits=0 max_frontier_states=0
   policy: candidate_visits=0 records_dropped=0 records_narrowed=0 captures_dropped=0
 patterns/processing/reading-predictors.lx
-  work: sentences=5 predicate_calls=388 predicate_evaluations=388 row_queries=0 row_materializations=0 edge_inspections=0
-  publication: canonical_records=54 canonical_capture_boxes=5 canonical_capture_elements=5 published_records=54 records_unkeyed=0
+  work: sentences=7 predicate_calls=685 predicate_evaluations=685 row_queries=0 row_materializations=0 edge_inspections=0
+  publication: canonical_records=85 canonical_capture_boxes=5 canonical_capture_elements=5 published_records=85 records_unkeyed=0
   candidates: 20/20
   assertion: state_visits=0 max_frontier_states=0
   policy: candidate_visits=0 records_dropped=0 records_narrowed=0 captures_dropped=0

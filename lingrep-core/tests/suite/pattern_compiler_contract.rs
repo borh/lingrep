@@ -897,6 +897,8 @@ fn pinned_tree_sitter_parses_repository_catalogs() {
             !root.has_error(),
             "pinned lingrep patterns grammar recovered while parsing {path}: {root}"
         );
+        let crlf = parse_with_pinned_grammar(&source.replace('\n', "\r\n"));
+        assert_eq!(root.to_sexp(), crlf.root_node().to_sexp(), "{path}");
         let definitions = count_named_nodes(root, "pattern_definition")
             + count_named_nodes(root, "lexicon_definition");
         definition_counts.push(format!("{path}: {definitions}"));
@@ -908,6 +910,40 @@ fn pinned_tree_sitter_parses_repository_catalogs() {
     assert!(
         quantified_patterns > 0,
         "repository catalogs must exercise normalized quantifiers"
+    );
+}
+
+#[test]
+fn pinned_tree_sitter_exposes_operands_and_members_without_comments() {
+    let tree =
+        parse_with_pinned_grammar("p := [upos in {NOUN, # tag\n VERB} & lemma ~ /a/]+ [] | [].");
+    let root = tree.root_node();
+    assert!(!root.has_error(), "{root}");
+    let pattern = root
+        .named_child(0)
+        .unwrap()
+        .child_by_field_name("pattern")
+        .unwrap();
+    let sequence = pattern.child_by_field_name("alternative").unwrap();
+    let repeat = sequence.child_by_field_name("item").unwrap();
+    assert_eq!(
+        repeat.child_by_field_name("operator").unwrap().kind(),
+        "quantifier"
+    );
+    let test = repeat
+        .child_by_field_name("body")
+        .unwrap()
+        .named_child(0)
+        .unwrap();
+    let set = test
+        .child_by_field_name("operand")
+        .unwrap()
+        .child_by_field_name("values")
+        .unwrap();
+    assert_eq!(
+        set.children_by_field_name("member", &mut set.walk())
+            .count(),
+        2
     );
 }
 
@@ -1056,13 +1092,19 @@ fn pinned_tree_sitter_exposes_named_tree_layers() {
 #[test]
 fn pinned_tree_sitter_exposes_each_span_operand() {
     let tree = parse_with_pinned_grammar(
-        r#"span := (?<a> []) (?<b> []) where span(sudachi.c, $a.whole@"name->with punctuation" -> $b)."#,
+        r#"span := (?<a> []) (?<b> []) where span(sudachi.c, $a.whole@"name->with punctuation"[feature in @ROLE & memo !~ /x/] -> $b[head_source not in {derived, declared}])."#,
     );
     let root = tree.root_node();
     assert!(!root.has_error(), "{root}");
     assert_eq!(count_named_nodes(root, "span_constraint"), 1);
-    assert_eq!(count_named_nodes(root, "span_layer_name"), 1);
+    assert_eq!(count_named_nodes(root, "span_layer_name"), 4);
     assert_eq!(count_named_nodes(root, "span_operand"), 2);
+    for kind in ["span_property_test", "attribute_operator"] {
+        assert_eq!(count_named_nodes(root, kind), 3);
+    }
+    for kind in ["span_value_set", "set_reference", "regex"] {
+        assert_eq!(count_named_nodes(root, kind), 1);
+    }
 }
 
 #[test]
@@ -3848,6 +3890,7 @@ fn regexes_in_measure_and_dependent_tests_are_charged_regex_bytes() {
     let body = bytes("p := [lemma ~ /終止形/].");
     assert!(body > 0);
     for source in [
+        "p := x:[] where span(c, $x[feature !~ /終止形/]).",
         "p := [] measure count(match.words[lemma ~ /終止形/]) as $n.",
         "p := (?<v> []) measure count($v -[*]-> [lemma ~ /終止形/]) as $n.",
         "p := (?<v> []) where $v -[*]-> [lemma ~ /終止形/].",
@@ -4993,6 +5036,7 @@ fn every_compile_budget_rejects_one_below_atomically_without_panicking() {
     let source_name = "all-budgets.lx";
     let source = r#"category: "measured"
 atom := [text~/a+/].
+annotated := x:[] where span(c, $x[feature ~ /b+/]).
 category: "measured"
 pair := ((@atom [unidic.pos1=X]) | [text=b])."#;
     let measured = compile_fixture(source_name, source).stats;
@@ -5690,8 +5734,52 @@ fn the_grammar_and_attribute_key_validation_accept_the_same_keys() {
 }
 
 #[test]
-fn a_comment_inside_an_operator_compiles_as_the_operator() {
+fn word_operators_require_boundaries_and_search_slashes_must_close() {
+    for expr in [
+        "uposin {NOUN}",
+        "upos notin {NOUN}",
+        "feat.Case hasany {A}",
+        "lemma ~ /broken",
+        "lemma ~ /a\nb/",
+    ] {
+        let source = format!("p := [{expr}].");
+        assert!(
+            compile_catalog(
+                PatternSource::named("invalid.lx", &source),
+                CompileLimits::default()
+            )
+            .is_err(),
+            "{expr}"
+        );
+    }
+    let source = "# 語\r\np := [lemma ~ /broken].\r\nq := [].";
+    let error = compile_catalog(
+        PatternSource::named("incomplete.lx", source),
+        CompileLimits::default(),
+    )
+    .err()
+    .unwrap();
+    let location = error.diagnostics[0].location();
+    assert_eq!(location.line(), 2);
+    assert_eq!(location.byte_range().start, source.find(']').unwrap());
+    compile_fixture("slashes.lx", r"p := [text=/] [lemma ~ \u002Fbroken].");
+}
+
+#[test]
+fn comments_do_not_change_operators_or_set_members() {
     for (spaced, commented) in [
+        (
+            "p := [upos in {NOUN, VERB}].",
+            "p := [upos in {NOUN, # word\r\n VERB}].",
+        ),
+        (
+            "set S := {any, all}. p := [miscset.tag has any @S].",
+            "set S := {any, # tag\n all}. p := [miscset.tag has any @S].",
+        ),
+        (
+            "p := [miscset.tag has any].",
+            r"p := [miscset.tag has \u0061ny].",
+        ),
         (
             "p := [feat.Number not has Sing].\n",
             "p := [feat.Number not # c\n has Sing].\n",
@@ -6792,4 +6880,49 @@ fn referent_qualifies_pas_bridging_and_coreference_edges() {
         error.contains("unknown annotation property in this constraint"),
         "{error}"
     );
+}
+
+#[test]
+fn missing_case_requires_a_span_and_no_matching_edge_in_the_requested_direction() {
+    use lingrep_core::corpus::{
+        conllu,
+        document_relations::{SentenceRelationLinks, StoredRelation},
+    };
+    let source = r#"
+        no_subject := (?<p> []) where not relation(pas, $p.head[feature not in {hidden}] -["ガ"]-> _).
+        no_incoming := (?<p> []) where not relation(pas, _ -["ガ"]-> $p.head).
+    "#;
+    let root = parse_with_pinned_grammar(source);
+    assert_eq!(count_named_nodes(root.root_node(), "relation_negation"), 2);
+    let bound = bind_conllu("cases", source);
+    let sentence = conllu::Reader::new(concat!(
+        "# sent_id = s\n",
+        r#"# lingrep_spans = [{"kind":"knp.base_phrase","start":0,"end":2,"head":0},{"kind":"knp.base_phrase","start":2,"end":3,"head":2}]"#,
+        "\n1\t本\t_\t_\t_\t_\t_\t_\t_\t_\n2\tが\t_\t_\t_\t_\t_\t_\t_\t_\n3\tある\t_\t_\t_\t_\t_\t_\t_\t_\n\n",
+    ).as_bytes(),"cases").next().unwrap().unwrap();
+    let words = sentence.project(bound.projection()).unwrap().with_document_links(SentenceRelationLinks {
+        sentence:0, observed:Some(Box::default()), peers:Box::default(),peer_sentences:Box::default(),
+        edges:Box::new([StoredRelation {edge_ordinal:0, source_sentence:0, target_sentence:Some(0),
+            annotation: serde_json::from_str(r#"{"layer":"pas","label":"ガ","source_span":1,"target":{"kind":"span","sentence":"s","span":0}}"#).unwrap()}])
+    });
+    assert_eq!(
+        bound.find_matches(&words).unwrap(),
+        [
+            crate::support::matched("no_subject", 0, 1, &[("p", 0, 1)]),
+            crate::support::matched("no_incoming", 2, 3, &[("p", 2, 3)]),
+        ]
+    );
+    for clause in [
+        r#"$p.head -[*]-> (?<x> [])"#,
+        r#"$p.head -[* as $edge]-> _"#,
+    ] {
+        let query = format!("p := (?<p> []) where not relation(pas, {clause}).");
+        assert!(
+            compile_catalog(
+                PatternSource::named("negated", &query),
+                CompileLimits::default()
+            )
+            .is_err()
+        );
+    }
 }

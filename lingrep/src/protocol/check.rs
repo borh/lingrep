@@ -111,14 +111,7 @@ pub struct DriftCarrierData {
     pub kind: String,
 }
 
-/// One distinct body.
-///
-/// An object rather than a bare `Vec<DriftCarrierData>`: the
-/// additive-fields-keep-`/v1` rule only holds where every wire node has
-/// somewhere to put a field. A nested bare list would be the one node in this
-/// protocol that cannot absorb one, so adding a body fingerprint or structural
-/// diff would mean turning a JSON array into an object
-/// — a breaking change, and exactly the schema bump the rule exists to avoid.
+/// One distinct canonical definition body and the catalogs that carry it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct DriftBodyData {
     pub carriers: Vec<DriftCarrierData>,
@@ -132,7 +125,7 @@ pub struct DriftData {
     pub bodies: Vec<DriftBodyData>,
 }
 
-/// One referenced attribute a named schema cannot supply, with the definition
+/// One referenced attribute that a named schema cannot supply, with the definition
 /// sites that reference it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct UnavailableAttributeData {
@@ -145,7 +138,7 @@ pub struct UnavailableAttributeData {
 pub struct BindingSiteData {
     pub definition: String,
     pub source_file: String,
-    /// 1-indexed line of the definition's own declaration.
+    /// One-based line number of the definition's declaration.
     pub line: u64,
 }
 
@@ -154,12 +147,11 @@ pub struct BindingSiteData {
 pub struct BindingData {
     /// The requested schema name, e.g. `"unidic-morphology"`.
     pub schema: String,
-    /// Referenced attributes the schema does not carry. The catalog still
-    /// binds; positive tests over them match nothing there.
+    /// Referenced attributes that the schema does not carry; positive tests against them match
+    /// nothing.
     pub unavailable: Vec<UnavailableAttributeData>,
-    /// Present when the catalog cannot bind at all — dependency `where`
-    /// clauses without their edge attributes, or a value-kind conflict — and
-    /// the check then fails.
+    /// Error message when binding fails outright (missing dependency edge attributes for a `where`
+    /// clause or a value-kind conflict).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refusal: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -202,27 +194,19 @@ pub struct CheckData {
     pub definitions: Vec<DefinitionDescriptor>,
     pub compile_stats: CompileStats,
     pub warnings: Vec<CompileWarning>,
-    /// Cross-catalog drift, present only when `--compare-with` found any.
-    ///
-    /// Additive fields keep the `lingrep.check/v1` schema string: nothing in
-    /// this protocol sets `deny_unknown_fields`, and `serde(default)` keeps
-    /// previously-written records readable. The string bumps only on a
-    /// breaking change — a removed field, a changed type, or a changed
-    /// meaning for an existing field.
+    /// Cross-catalog drift; present only when `--compare-with` finds differences.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub drift: Vec<DriftData>,
-    /// The `--schema` binding finding, present only when one was requested.
-    /// Additive under the rule above.
+    /// Binding result for `--schema`, when requested.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub binding: Option<BindingData>,
-    /// The `--containment` comparison, present only when one was requested.
-    /// Additive under the rule above.
+    /// Containment comparison for `--containment`, when requested.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub containment: Option<ContainmentData>,
 }
 
-/// Pairs of emitting definitions of which one publishes only spans the other
-/// also publishes, on every token sequence.
+/// Pairs of emitting definitions where every span published by the first is also published by the
+/// second on all token sequences.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ContainmentData {
     pub pairs: Vec<ContainedPairData>,
@@ -253,8 +237,7 @@ pub struct ExampleVerification {
     pub failures: Vec<ExampleFailure>,
     pub post_policy_checked: u64,
     pub post_policy_failures: Vec<ExampleFailure>,
-    /// Counterexamples that hold and that no single relaxation of their
-    /// definition matches. Additive under the `lingrep.check/v1` rule.
+    /// Holding counterexamples that no single relaxation of their definition matches.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub vacuous_counterexamples: Vec<VacuousCounterexample>,
     /// Holding counterexamples whose relaxations were not all evaluated.
@@ -300,16 +283,15 @@ pub struct UncheckedCounterexample {
     pub reason: String,
 }
 
-/// Sentences of one file that a definition does not match and one relaxation
-/// of it does.
+/// Sentences from one file that a definition does not match until one constraint is relaxed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct CandidateScan {
     pub source: String,
     /// Non-empty lines of `source` that were analyzed, each as one sentence.
     pub sentences_scanned: u64,
-    /// Pattern definitions each sentence was evaluated against.
+    /// Pattern definitions against which each sentence was evaluated.
     pub definitions_evaluated: u64,
-    /// Definitions the explanation pass cannot evaluate, which have no candidates.
+    /// Definitions that the explanation pass cannot evaluate and that produce no candidates.
     pub definitions_skipped: Vec<String>,
     /// At most `candidates_per_relaxation` sentences per definition and relaxation.
     pub candidates_per_relaxation: u64,
@@ -322,7 +304,7 @@ pub struct CounterexampleCandidate {
     pub sentence: String,
     /// The constraint whose removal makes the definition match `sentence`.
     pub relaxation: Relaxation,
-    /// The `[start, end)` token span the relaxed definition matches.
+    /// The `[start, end)` token span that the relaxed definition matches.
     pub span: [u64; 2],
 }
 
@@ -354,8 +336,7 @@ pub struct ExampleFailure {
     pub expected_spans: Option<Vec<[u64; 2]>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub actual_spans: Option<Vec<[u64; 2]>>,
-    /// For an `expected_match` failure, why the definition did not publish a
-    /// match. Additive under the `lingrep.check/v1` rule.
+    /// Reason the definition did not publish a match for an `expected_match` failure.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub explanation: Option<NoMatchExplanation>,
 }
@@ -365,7 +346,7 @@ pub struct ExampleFailure {
 pub struct NoMatchExplanation {
     /// `stopped`, `not_published`, `where_rejected` or `unexplained`.
     pub outcome: String,
-    /// `[start, end)` token spans the definition (`not_published`) or its body
+    /// `[start, end)` token spans that the definition (`not_published`) or its body
     /// (`where_rejected`) matched.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub spans: Vec<[u64; 2]>,
@@ -375,8 +356,7 @@ pub struct NoMatchExplanation {
     /// For `unexplained`: why no explanation is available.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
-    /// Start positions the explanation pass attempted. The pass evaluates the
-    /// definition body separately from the matcher.
+    /// Start positions that the explanation pass attempted (evaluated separately from the matcher).
     pub starts_tried: u64,
     /// The explanation pass reached its step limit before trying every start.
     pub truncated: bool,
@@ -384,10 +364,10 @@ pub struct NoMatchExplanation {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct StoppedAttempt {
-    /// Token index the attempt started at.
+    /// Token index at which the attempt started.
     pub start: u64,
-    /// Token index the failing element was tested at; the sentence length when
-    /// the sentence had ended.
+    /// Token index at which the failing element was tested, or the sentence length when the
+    /// sentence ended.
     pub position: u64,
     /// The surface text of the token at `position`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -427,7 +407,8 @@ pub struct AttributeTest {
 }
 
 impl NoMatchExplanation {
-    /// `surface` gives the surface text of the token at an index.
+    /// Converts a core explanation to its wire representation using `surface` to look up token text
+    /// by index.
     pub fn new(
         explanation: lingrep_core::fsm::DefinitionExplanation,
         surface: impl Fn(usize) -> Option<String>,

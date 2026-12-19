@@ -42,16 +42,14 @@ pub fn run(args: &CompletionsArgs, output: OutputMode) -> Result<CommandOutcome,
     Ok(CommandOutcome::Success)
 }
 
-/// `clap_complete` 4.6 emits positional possible values for Bash and Zsh, but
-/// not for Fish, Elvish, or PowerShell. Keep the small compatibility patch here,
-/// at the shell-projection boundary, and derive its vocabulary from the same
-/// enum the parser accepts.
 fn generated_script(shell: CompletionShell, bytes: Vec<u8>) -> Result<String, CliError> {
     let script =
         String::from_utf8(bytes).map_err(|error| generator_contract_error(error.to_string()))?;
     with_contract_id_completions(shell, script)
 }
 
+/// Patches `ContractId` completions for Fish, Elvish, and PowerShell because `clap_complete` 4.6
+/// emits positional possible values only for Bash and Zsh.
 fn with_contract_id_completions(
     shell: CompletionShell,
     mut script: String,
@@ -182,7 +180,7 @@ mod tests {
     }
 
     #[test]
-    fn native_shell_regression_is_a_protocol_contract_failure() {
+    fn native_shell_regression_returns_protocol_contract_failure() {
         let error = with_contract_id_completions(CompletionShell::Bash, String::new()).unwrap_err();
         assert_eq!(error.code(), "protocol_contract");
         assert_eq!(error.retry_policy(), RetryPolicy::AfterChange);
@@ -194,14 +192,14 @@ mod tests {
     }
 
     #[test]
-    fn missing_injection_marker_is_a_protocol_contract_failure() {
+    fn missing_injection_marker_returns_protocol_contract_failure() {
         let error =
             with_contract_id_completions(CompletionShell::Elvish, String::new()).unwrap_err();
         assert_eq!(error.code(), "protocol_contract");
     }
 
     #[test]
-    fn invalid_generator_utf8_is_a_protocol_contract_failure() {
+    fn invalid_generator_utf8_returns_protocol_contract_failure() {
         let error = generated_script(CompletionShell::Bash, vec![0xff]).unwrap_err();
         assert_eq!(error.code(), "protocol_contract");
         assert_eq!(error.retry_policy(), RetryPolicy::AfterChange);

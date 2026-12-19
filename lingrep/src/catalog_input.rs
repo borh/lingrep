@@ -52,8 +52,8 @@ pub(crate) fn load_and_compile(input: &CatalogInput) -> Result<LoadedCatalog, Cl
     load_and_compile_with_vectors(input, None, Overlaps::Catalog)
 }
 
-/// [`load_and_compile`] with `vectors` resolving the catalog's `near` tests.
-/// Without it, the file [`VECTORS_PATH_ENV`] names is used.
+/// Compiles `input`, resolving `near` tests from `vectors` or, when `None`, from
+/// [`VECTORS_PATH_ENV`].
 pub(crate) fn load_and_compile_with_vectors(
     input: &CatalogInput,
     vectors: Option<&Path>,
@@ -258,8 +258,7 @@ fn validate_inline_catalog_shape(source: &str) -> Result<(), CliError> {
     parser
         .set_language(&LANGUAGE.into())
         .map_err(|error| CliError::InlineCatalogShape(error.to_string()))?;
-    let parser_text = source.replace('\r', "\n");
-    let tree = parser.parse(&parser_text, None).ok_or_else(|| {
+    let tree = parser.parse(source, None).ok_or_else(|| {
         CliError::InlineCatalogShape("failed to parse inline lingrep patterns".into())
     })?;
     if tree.root_node().has_error() {
@@ -272,7 +271,7 @@ fn validate_inline_catalog_shape(source: &str) -> Result<(), CliError> {
         node.kind() == "pattern_definition"
             && node
                 .child_by_field_name("kind")
-                .and_then(|kind| parser_text.get(kind.byte_range()))
+                .and_then(|kind| source.get(kind.byte_range()))
                 != Some("fragment")
     }) {
         Ok(())

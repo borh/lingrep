@@ -55,8 +55,7 @@ impl<T> PagedResult<T>
 where
     T: serde::de::DeserializeOwned,
 {
-    /// Reads the initial page from `store` on a worker thread before handing
-    /// the ready [`PagedResult`] to the Elm model.
+    /// Loads the initial page window from `store`; callers invoke this off the UI thread.
     pub(crate) fn load_initial(store: Arc<PagedStore<T>>) -> std::io::Result<Self> {
         let window = store.read_window(0, DEFAULT_PAGE_ROWS)?;
         Ok(Self {

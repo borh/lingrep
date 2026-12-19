@@ -8,7 +8,6 @@ use tree_sitter_lingrep::LANGUAGE;
 use super::PatternSource;
 use super::limits::CompileLimits;
 use super::lower::lower_document;
-use super::source_text::parser_text;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FormatOutcome {
@@ -31,8 +30,7 @@ pub fn format_pattern_source(
     limits: CompileLimits,
 ) -> Result<FormatOutcome, FormatError> {
     let tree = validated_tree(source, limits)?;
-    let parser_source = parser_text(source.text);
-    let formatted = render(tree.root_node(), parser_source.as_ref(), source.text);
+    let formatted = render(tree.root_node(), source.text);
     Ok(FormatOutcome {
         changed: formatted != source.text,
         source: formatted,
@@ -59,14 +57,11 @@ fn validated_tree(
         });
     }
 
-    let parser_source = parser_text(source.text);
     let mut parser = Parser::new();
     parser
         .set_language(&LANGUAGE.into())
         .map_err(|_| FormatError::Parser)?;
-    let tree = parser
-        .parse(parser_source.as_ref(), None)
-        .ok_or(FormatError::Parser)?;
+    let tree = parser.parse(source.text, None).ok_or(FormatError::Parser)?;
     if let Some(point) = first_error(tree.root_node()) {
         return Err(FormatError::Syntax {
             line: point.row + 1,
@@ -112,7 +107,7 @@ fn closes_a_level(text: &str) -> bool {
     matches!(text, ")" | "]" | "}")
 }
 
-fn render(root: Node<'_>, source: &str, authored: &str) -> String {
+fn render(root: Node<'_>, source: &str) -> String {
     let mut leaves = Vec::new();
     collect_document(root, source, 0, &mut leaves);
     let mut output = String::with_capacity(source.len() + 1);
@@ -133,11 +128,7 @@ fn render(root: Node<'_>, source: &str, authored: &str) -> String {
                     output.push('\n');
                 }
                 // Collapse runs of blank lines to one blank line while preserving paragraph breaks.
-                #[expect(
-                    clippy::string_slice,
-                    reason = "the parser view keeps every byte offset of the authored text"
-                )]
-                let line_breaks = authored[previous.end..leaf.start].matches('\n').count();
+                let line_breaks = original_gap.matches('\n').count();
                 if line_breaks > 1 && !output.ends_with("\n\n") {
                     output.push('\n');
                 }
@@ -367,9 +358,8 @@ fn needs_space(
     if current == "[" {
         return !matches!(previous, "(" | "[");
     }
-    // Space `{` only when opening a value set after `in` or `:=`.
     if current == "{" {
-        return matches!(previous, "in" | ":=");
+        return matches!(previous, "in" | "any" | ":=");
     }
     // Keep named capture headers `(?<name>` without internal spaces.
     if current == ">" || previous == "(?<" {
@@ -487,13 +477,16 @@ p := @f(= 猫)::ending.
 
     #[test]
     fn crlf_metadata_is_accepted_and_emits_lf() {
-        let source = "category: \"test\"\r\nitem := [upos=VERB].\r\n";
+        let source = "category: \"test\"\r\n# 語\r\nitem := [upos=VERB].\r\n";
         let output = format_pattern_source(
             PatternSource::named("lingrep-web.lx", source),
             CompileLimits::default(),
         )
         .unwrap();
-        assert_eq!(output.source, "category: \"test\"\nitem := [upos=VERB].\n");
+        assert_eq!(
+            output.source,
+            "category: \"test\"\n# 語\nitem := [upos=VERB].\n"
+        );
     }
 
     #[test]
@@ -646,6 +639,8 @@ p := @f(= 猫)::ending.
     fn formatting_is_idempotent_for_representative_documents() {
         for source in [
             "x:=[upos=VERB].",
+            r#"pair := a:[] []* b:[] where span(phrase, $a.head[feature!="hidden" & memo ~ /a\/b/ & feature not in {"x", y}] <- @S -> $b.head)."#,
+            r#"missing := p:[] where not relation(pas, $p.head -["agent"]-> _)."#,
             "x := [text ~ ない] [unidic.cform !~ /終止形/].",
             "category: \"test\"\r\nx := (猫|犬)?.\r\n",
             "defaults\r\n  status: \"experimental\"\r\nend\r\n\r\nx := 猫.\r\n",

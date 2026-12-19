@@ -248,7 +248,13 @@ source, use the [paired treebank workflow](paired-treebank-comparison.md).
 neighboring text and emit a match in the current sentence. For imported
 [document relations](pattern-language-reference.md#document-relations),
 bind a named endpoint with `where relation(...)` or `same_entity(...)`.
-The JSON `graph_bindings` identify the peer. For annotations held in a
+In `lingrep.query/v2`, a document binding's `value.endpoint` identifies
+a span by `sentence_ordinal` and `span_id`. Its optional `span` object
+gives the peer's `surface` and zero-based token interval `[start, end)`
+in that sentence. The same fields appear on `value.edge.source` and
+`value.edge.target` for span endpoints. Older records can carry only IDs.
+
+For annotations held in a
 separate table, join both endpoints to sentence-local matches as below.
 
 In JSONL `match.data`, `source_name` gives the source label and
@@ -1584,6 +1590,16 @@ pro_drop_verb := v:[xpos=VB]
 
 rel_head_noun := v:[] []* n:[]
   where span(npcmj.phrase, $n.head[feature="category=NP"] -> $v.head@"IP-REL").
+```
+
+To find subject heads preceding object heads within one matrix clause,
+require both phrases to share a parent. Swap the two captures in the body
+for the reverse order. The `.head` tests need imported head annotations.
+Reimport and rebuild older corpora whose phrases lack heads.
+
+```pattern
+subject_before_object := s:[] []* o:[]
+  where span(npcmj.phrase, $s.head[feature="function=SBJ"] <- @"IP-MAT" -> $o.head@"PP-OB1").
 ```
 
 For more NPCMJ queries, see

@@ -2,7 +2,7 @@
 //!
 //! Member folding is reported at each `text` reference, and NFC normalization
 //! warnings are emitted after scanning all references unless every reference
-//! compares the set against `surface`.
+//! compares a span property or `surface`.
 
 use super::diagnostic::{CompileError, Diagnostic, DiagnosticCode, DiagnosticSeverity};
 use super::model::ExprTree as _;
@@ -26,7 +26,7 @@ pub(super) fn check_set_references(
         sources: &program.sources,
         warnings: Vec::new(),
         label: String::new(),
-        surface_only: HashMap::new(),
+        exact_only: HashMap::new(),
         collisions: program
             .sets
             .iter()
@@ -44,8 +44,17 @@ pub(super) fn check_set_references(
         {
             scan.label = format!("definition `{}`", definition.name);
             scan.expr(expr)?;
-            for test in annotation_constraints.iter().filter_map(|c| c.peer_test()) {
-                scan.test(test)?;
+            for constraint in annotation_constraints {
+                if let Some(test) = constraint.peer_test() {
+                    scan.test(test)?;
+                }
+                for operand in constraint.span_operands() {
+                    for test in &operand.properties {
+                        if let super::model::ParsedSpanValue::Set { name, .. } = &test.value {
+                            scan.exact_only.entry(name.clone()).or_insert(true);
+                        }
+                    }
+                }
             }
             for test in definition.measures.iter().filter_map(|m| m.source.test()) {
                 scan.test(test)?;
@@ -74,7 +83,7 @@ pub(super) fn check_set_references(
         scan.test(&test.body)?;
     }
     for set in &program.sets {
-        if scan.surface_only.get(&set.name) != Some(&true) {
+        if scan.exact_only.get(&set.name) != Some(&true) {
             scan.warnings
                 .extend(set.normalized_literals.iter().cloned());
         }
@@ -104,7 +113,7 @@ struct Scan<'a> {
     label: String,
     /// For each set name referenced so far, whether every reference compares
     /// it with `surface`.
-    surface_only: HashMap<CompactString, bool>,
+    exact_only: HashMap<CompactString, bool>,
 }
 
 impl Scan<'_> {
@@ -145,7 +154,7 @@ impl Scan<'_> {
         span: SourceSpan,
     ) -> Result<(), CompileError> {
         let surface = attribute == "surface";
-        *self.surface_only.entry(name.clone()).or_insert(true) &= surface;
+        *self.exact_only.entry(name.clone()).or_insert(true) &= surface;
         if !surface && let Some((first, second)) = self.collisions.get(name.as_str()) {
             let message = format!(
                 "In {}, `@{name}` members `{first}` ({}) and `{second}` ({}) \

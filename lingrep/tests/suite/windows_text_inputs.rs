@@ -179,7 +179,7 @@ fn assert_shift_jis_hint(stderr: &str, position: &str) {
 }
 
 #[test]
-fn a_cp932_source_names_its_first_invalid_byte_and_the_conversion() {
+fn cp932_source_error_reports_first_invalid_byte_and_conversion() {
     let dictionary = MiniDictionary::new();
     let directory = TempDir::new().unwrap();
     for name in ["sjis.txt", "sjis.md"] {
@@ -205,7 +205,7 @@ fn a_cp932_source_names_its_first_invalid_byte_and_the_conversion() {
 }
 
 #[test]
-fn invalid_utf8_after_utf8_text_names_its_position_without_a_shift_jis_hint() {
+fn invalid_utf8_after_utf8_text_reports_position_without_a_shift_jis_hint() {
     let dictionary = MiniDictionary::new();
     let directory = TempDir::new().unwrap();
     let mut bytes = "猫が来る。\n犬が".as_bytes().to_vec();
@@ -224,7 +224,7 @@ fn invalid_utf8_after_utf8_text_names_its_position_without_a_shift_jis_hint() {
 }
 
 #[test]
-fn a_cp932_catalog_names_its_first_invalid_byte_and_the_conversion() {
+fn cp932_catalog_error_reports_first_invalid_byte_and_conversion() {
     let directory = TempDir::new().unwrap();
     let mut catalog = b"# \x94\x4c\r\n".to_vec();
     catalog.extend_from_slice(b"n := [upos=NOUN].\r\n");
@@ -287,7 +287,7 @@ fn check_diagnostics(directory: &Path, name: &str, catalog: &str) -> Vec<Value> 
 }
 
 #[test]
-fn a_syntax_error_at_full_width_punctuation_points_at_it_and_names_the_ascii_character() {
+fn syntax_error_at_full_width_punctuation_reports_its_location_and_ascii_equivalent() {
     let directory = TempDir::new().unwrap();
     for (catalog, found, note) in [
         (

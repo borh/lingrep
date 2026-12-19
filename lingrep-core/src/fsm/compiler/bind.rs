@@ -768,7 +768,41 @@ fn bind_definition(
     let annotation_constraints = annotation_constraints
         .iter()
         .map(|constraint| {
-            constraint.map_peer_test(|test| bind_token_test(test, &ctx, &mut uses, diagnostics))
+            use super::model::{ParsedSpanOperand, ParsedSpanValue, SpanPropertyTest};
+            let peer = constraint
+                .peer_test()
+                .map(|test| bind_token_test(test, &ctx, &mut uses, diagnostics));
+            constraint.map_tests(
+                |operand| ParsedSpanOperand {
+                    capture: operand.capture.clone(),
+                    source: operand.source,
+                    position: operand.position,
+                    label: operand.label.clone(),
+                    incoming_label: operand.incoming_label.clone(),
+                    properties: operand
+                        .properties
+                        .iter()
+                        .map(|test| SpanPropertyTest {
+                            property: test.property,
+                            excluded: test.excluded,
+                            value: match &test.value {
+                                ParsedSpanValue::Resolved(value) => value.clone(),
+                                ParsedSpanValue::Set { name, span } => {
+                                    AttrValueType::OneOf(resolve_set(
+                                        name,
+                                        *span,
+                                        &ctx,
+                                        &mut uses,
+                                        diagnostics,
+                                        |members| members.exact.clone(),
+                                    ))
+                                }
+                            },
+                        })
+                        .collect(),
+                },
+                peer,
+            )
         })
         .collect();
     use super::model::{MeasureSource, NamedMeasure};
@@ -1158,6 +1192,37 @@ impl SetMembers {
     }
 }
 
+fn resolve_set(
+    name: &CompactString,
+    span: SourceSpan,
+    ctx: &BindCtx<'_>,
+    uses: &mut Uses,
+    diagnostics: &mut Vec<PendingDiagnostic>,
+    select: impl FnOnce(&SetMembers) -> Arc<[CompactString]>,
+) -> Arc<[CompactString]> {
+    uses.sets.insert(name.clone());
+    if let Some(members) = ctx.set_members.get(name) {
+        select(members)
+    } else {
+        let message = match ctx.symbols.get(name) {
+            Some(id) => format!(
+                "`@{name}` is a {}; only a set can follow `in`",
+                ctx.visibilities[id.index()].map_or("lexicon", DefinitionVisibility::name)
+            ),
+            None => format!("undefined set @{name}"),
+        };
+        diagnostics.push(pending_diagnostic(
+            ctx.sources,
+            span,
+            DiagnosticCode::UndefinedReference,
+            name.clone(),
+            message,
+            None,
+        ));
+        Arc::from(Vec::<CompactString>::new())
+    }
+}
+
 fn resolve_attr(
     parsed: &ParsedAttr,
     ctx: &BindCtx<'_>,
@@ -1191,27 +1256,9 @@ fn resolve_attr(
             negated,
             span,
         } => {
-            uses.sets.insert(name.clone());
-            let members = if let Some(members) = ctx.set_members.get(name) {
+            let members = resolve_set(name, *span, ctx, uses, diagnostics, |members| {
                 members.for_attribute(&parsed.attr)
-            } else {
-                let message = match ctx.symbols.get(name) {
-                    Some(id) => format!(
-                        "`@{name}` is a {}; only a set can follow `in`",
-                        ctx.visibilities[id.index()].map_or("lexicon", DefinitionVisibility::name)
-                    ),
-                    None => format!("undefined set @{name}"),
-                };
-                diagnostics.push(pending_diagnostic(
-                    ctx.sources,
-                    *span,
-                    DiagnosticCode::UndefinedReference,
-                    name.clone(),
-                    message,
-                    None,
-                ));
-                Arc::from(Vec::<CompactString>::new())
-            };
+            });
             AttrValue {
                 attr: parsed.attr.clone(),
                 value: if *negated {
@@ -1285,20 +1332,9 @@ fn resolve_attr(
             negated,
             span,
         } => {
-            uses.sets.insert(name.clone());
-            let members = if let Some(members) = ctx.set_members.get(name) {
+            let members = resolve_set(name, *span, ctx, uses, diagnostics, |members| {
                 members.for_attribute(&parsed.attr)
-            } else {
-                diagnostics.push(pending_diagnostic(
-                    ctx.sources,
-                    *span,
-                    DiagnosticCode::UndefinedReference,
-                    name.clone(),
-                    format!("undefined set @{name}"),
-                    None,
-                ));
-                Arc::from(Vec::<CompactString>::new())
-            };
+            });
             AttrValue {
                 attr: parsed.attr.clone(),
                 value: if *negated {

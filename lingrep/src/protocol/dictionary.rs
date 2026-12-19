@@ -45,8 +45,8 @@ pub struct InstalledData {
     /// The file was already installed with the pinned digest, so nothing was
     /// downloaded.
     pub already_present: bool,
-    /// The installed file is the one `ling` loads when neither `--dict-path`
-    /// nor `LINGREP_DICTIONARY_PATH` names a dictionary.
+    /// True when `ling` loads this file by default if neither `--dict-path` nor
+    /// `LINGREP_DICTIONARY_PATH` is set.
     pub default: bool,
 }
 

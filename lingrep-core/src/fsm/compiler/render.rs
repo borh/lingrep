@@ -105,8 +105,6 @@ fn render_one(source: Option<&str>, d: &Diagnostic) -> String {
 
 /// Returns the rendered line, one-based caret column, and caret display width.
 fn snippet_and_caret(text: &str, loc: &DiagnosticLocation) -> Option<(String, usize, usize)> {
-    // Count `\n` on the raw source to match `lower.rs::source_line_column`;
-    // `parser_text` replaces `\r` in CRLF with `\n` and would double-count CRLF lines.
     let line_start = line_start_byte(text, loc.line());
     #[expect(
         clippy::string_slice,

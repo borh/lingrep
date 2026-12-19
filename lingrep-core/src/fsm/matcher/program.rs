@@ -491,7 +491,7 @@ struct CandidateChecks<'a, S: ?Sized> {
     links: Option<&'a crate::corpus::document_relations::SentenceRelationLinks>,
     /// Per span path, the spans whose kind and operand metadata hold along
     /// the governor chain; `None` when the search already enforces the path.
-    span_leaves: Option<Box<[Box<[usize]>]>>,
+    span_leaves: Option<Box<[Box<[SpanWitness]>]>>,
     span_probes: usize,
     relations_checked: bool,
     basic_observation_usable: Option<bool>,
@@ -945,37 +945,11 @@ impl Program {
             || !self.definition.annotation_constraints.is_empty()
     }
 
-    fn span_paths(
-        &self,
-    ) -> impl Iterator<Item = (&str, &[crate::fsm::compiler::model::SpanOperand])> {
+    fn span_paths(&self) -> impl Iterator<Item = SpanPath<'_>> {
         self.definition
             .annotation_constraints
             .iter()
-            .filter_map(|constraint| match constraint {
-                BoundAnnotationConstraint::SpanPath { kind, nodes } => {
-                    Some((kind.as_str(), &nodes[..]))
-                }
-                _ => None,
-            })
-    }
-
-    fn span_leaves(&self, spans: &[crate::token_match::SentenceSpan]) -> Box<[Box<[usize]>]> {
-        self.span_paths()
-            .map(|(kind, nodes)| {
-                (0..spans.len())
-                    .filter(|&leaf| {
-                        let mut current = spans.get(leaf);
-                        nodes.iter().all(|operand| {
-                            let Some(span) = current else {
-                                return false;
-                            };
-                            current = span.governor.and_then(|id| spans.get(id));
-                            kind == span.kind.as_str() && operand.metadata_matches(span)
-                        })
-                    })
-                    .collect()
-            })
-            .collect()
+            .filter_map(SpanPath::new)
     }
 
     fn span_constraints_hold(
@@ -983,22 +957,20 @@ impl Program {
         candidate: &Candidate,
         start: usize,
         spans: &[crate::token_match::SentenceSpan],
-        leaves: &[Box<[usize]>],
+        leaves: &[Box<[SpanWitness]>],
     ) -> bool {
-        self.span_paths()
-            .zip(leaves)
-            .all(|((kind, nodes), leaves)| {
-                leaves.iter().map(|&leaf| &spans[leaf]).any(|leaf| {
-                    let mut current = Some(leaf);
-                    nodes.iter().all(|operand| {
-                        let Some(span) = current else {
-                            return false;
-                        };
-                        current = span.governor.and_then(|id| spans.get(id));
-                        span_matches(kind, operand, candidate, start, span)
-                    })
+        self.span_paths().zip(leaves).all(|(path, leaves)| {
+            leaves.iter().any(|witness| {
+                let mut current = Some(witness.leaf);
+                path.nodes.iter().enumerate().all(|(i, operand)| {
+                    let Some(span) = current.and_then(|id| spans.get(id)) else {
+                        return false;
+                    };
+                    current = if i == 0 { witness.next } else { span.governor };
+                    span_position_matches(operand, candidate, start, span)
                 })
             })
+        })
     }
 
     fn alternate_constraints_hold<S: TokenSequence + ?Sized>(
@@ -1113,7 +1085,10 @@ impl Program {
             return Ok(Vec::new());
         }
         let links = tokens.document_links();
-        let plan = if HAS_VALUES || use_oracle {
+        let inspect_spans = matches!(self.search, SearchPlan::Spans(_))
+            && self.variable_attributes.is_empty()
+            && !self.definition.inspection.witnesses.records();
+        let plan = if use_oracle || (HAS_VALUES && !inspect_spans) {
             &SearchPlan::General
         } else {
             &self.search
@@ -1132,7 +1107,13 @@ impl Program {
             )
         } else {
             let search = if let SearchPlan::Spans(plan) = plan {
-                CandidateSearch::Spans(plan.for_sentence(self, tokens.len(), spans, budget)?)
+                CandidateSearch::Spans(plan.for_sentence(
+                    self,
+                    tokens.len(),
+                    spans,
+                    budget,
+                    predicates,
+                )?)
             } else {
                 CandidateSearch::General
             };
@@ -1160,13 +1141,23 @@ impl Program {
                     &self.definition.name,
                     spans.len().saturating_mul(self.span_steps),
                 )?;
-                Some(self.span_leaves(spans))
+                Some(
+                    self.span_paths()
+                        .map(|path| {
+                            let mut found = Vec::new();
+                            path.visit_witnesses(spans, budget, &self.definition.name, |w| {
+                                found.push(w)
+                            })?;
+                            Ok::<_, MatchResourceError>(found.into_boxed_slice())
+                        })
+                        .collect::<Result<Box<[_]>, _>>()?,
+                )
             }
         };
         let span_probes = span_leaves.as_deref().map_or(0, |leaves| {
             self.span_paths()
                 .zip(leaves)
-                .map(|((_, nodes), leaves)| leaves.len() * nodes.len().saturating_sub(1).max(1))
+                .map(|(path, leaves)| leaves.len() * path.nodes.len().saturating_sub(1).max(1))
                 .sum::<usize>()
                 .max(1)
         });
@@ -2231,6 +2222,17 @@ fn span_matches(
     start: usize,
     span: &crate::token_match::SentenceSpan,
 ) -> bool {
+    kind == span.kind.as_str()
+        && operand.metadata_matches(span)
+        && span_position_matches(operand, candidate, start, span)
+}
+
+fn span_position_matches(
+    operand: &crate::fsm::compiler::model::SpanOperand,
+    candidate: &Candidate,
+    start: usize,
+    span: &crate::token_match::SentenceSpan,
+) -> bool {
     use crate::fsm::compiler::model::SpanPosition;
     let range = match operand.capture {
         Some(id) => candidate.slots[id.index()],
@@ -2240,8 +2242,91 @@ fn span_matches(
         SpanPosition::Inside => a < b && span.start <= a && b <= span.end,
         SpanPosition::Whole => (a, b) == (span.start, span.end),
         SpanPosition::Head => span.head == Some(a) && b - a == 1,
-    }) && kind == span.kind.as_str()
-        && operand.metadata_matches(span)
+    })
+}
+
+struct SpanWitness {
+    leaf: usize,
+    next: Option<usize>,
+}
+
+struct SpanPath<'a> {
+    kind: &'a str,
+    nodes: &'a [crate::fsm::compiler::model::SpanOperand],
+    parent_label: Option<&'a str>,
+}
+
+impl<'a> SpanPath<'a> {
+    fn new(constraint: &'a BoundAnnotationConstraint) -> Option<Self> {
+        let BoundAnnotationConstraint::SpanPath {
+            kind,
+            nodes,
+            parent_label,
+        } = constraint
+        else {
+            return None;
+        };
+        Some(Self {
+            kind,
+            nodes,
+            parent_label: parent_label.as_deref(),
+        })
+    }
+
+    fn visit_witnesses(
+        &self,
+        spans: &[crate::token_match::SentenceSpan],
+        budget: &mut MatchBudget<'_>,
+        pattern: &str,
+        mut visit: impl FnMut(SpanWitness),
+    ) -> Result<(), MatchResourceError> {
+        if let Some(label) = self.parent_label {
+            let mut children = BTreeMap::<usize, Vec<usize>>::new();
+            for (id, span) in spans.iter().enumerate() {
+                if span.kind == self.kind
+                    && let Some(parent) = span.governor
+                    && spans
+                        .get(parent)
+                        .is_some_and(|p| p.kind == self.kind && p.label.as_deref() == Some(label))
+                    && self.nodes[1].metadata_matches(span)
+                {
+                    children.entry(parent).or_default().push(id);
+                }
+            }
+            for (leaf, span) in spans.iter().enumerate() {
+                if span.kind == self.kind
+                    && self.nodes[0].metadata_matches(span)
+                    && let Some(peers) = span.governor.and_then(|id| children.get(&id))
+                {
+                    budget.work(pattern, peers.len())?;
+                    budget.allocate(pattern, peers.len() * size_of::<SpanWitness>())?;
+                    for &id in peers {
+                        if id != leaf {
+                            visit(SpanWitness {
+                                leaf,
+                                next: Some(id),
+                            });
+                        }
+                    }
+                }
+            }
+        } else {
+            for (leaf, span) in spans.iter().enumerate() {
+                let mut current = Some(span);
+                if self.nodes.iter().all(|operand| {
+                    let Some(span) = current else { return false };
+                    current = span.governor.and_then(|id| spans.get(id));
+                    span.kind == self.kind && operand.metadata_matches(span)
+                }) {
+                    visit(SpanWitness {
+                        leaf,
+                        next: span.governor,
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone)]
@@ -2406,68 +2491,50 @@ impl SpanPlan {
         token_count: usize,
         spans: &[crate::token_match::SentenceSpan],
         budget: &mut MatchBudget<'_>,
+        _predicates: &PredicateSession<'_>,
     ) -> Result<SpanSearch<'_>, MatchResourceError> {
         let &constraint = match self {
             Self::WholeRepeat { constraint, .. } | Self::HeadPair { constraint, .. } => constraint,
         };
-        let path = &program.definition.annotation_constraints[constraint];
-        let kind = path.span_kind().expect("span plans select a span path");
-        let nodes = path.span_operands();
+        let path = SpanPath::new(&program.definition.annotation_constraints[constraint])
+            .expect("span plans select a span path");
         budget.work(&program.definition.name, spans.len())?;
         let mut pairs = Vec::new();
-        match self {
-            Self::WholeRepeat { min, max, .. } => {
-                for span in spans {
-                    if span.start < span.end
-                        && span.end <= token_count
-                        && span.kind.as_str() == kind
-                        && nodes[0].metadata_matches(span)
-                    {
+        path.visit_witnesses(spans, budget, &program.definition.name, |witness| {
+            let span = &spans[witness.leaf];
+            match self {
+                Self::WholeRepeat { min, max, .. } => {
+                    if span.start < span.end && span.end <= token_count {
                         let len = span.end - span.start;
                         if len >= *min && max.is_none_or(|upper| len <= upper) {
                             pairs.push((span.start, span.end));
                         }
                     }
                 }
-            }
-            Self::HeadPair { leaf_is_first, .. } => {
-                for leaf in spans {
-                    let Some(leaf_head) = leaf.head else {
-                        continue;
+                Self::HeadPair { leaf_is_first, .. } => {
+                    let (Some(a), Some(b)) =
+                        (span.head, witness.next.and_then(|id| spans[id].head))
+                    else {
+                        return;
                     };
-                    let Some(gov_id) = leaf.governor else {
-                        continue;
-                    };
-                    let Some(gov) = spans.get(gov_id) else {
-                        continue;
-                    };
-                    let Some(gov_head) = gov.head else {
-                        continue;
-                    };
-                    let (first, second) = if *leaf_is_first {
-                        (leaf_head, gov_head)
-                    } else {
-                        (gov_head, leaf_head)
-                    };
-                    if first < second
-                        && second < token_count
-                        && leaf.kind.as_str() == kind
-                        && gov.kind.as_str() == kind
-                        && nodes[0].metadata_matches(leaf)
-                        && nodes[1].metadata_matches(gov)
-                    {
+                    let (first, second) = if *leaf_is_first { (a, b) } else { (b, a) };
+                    if first < second && second < token_count {
                         pairs.push((first, second));
                     }
                 }
             }
-        }
+        })?;
         budget.candidate_search(
             &program.definition.name,
             0,
             std::mem::size_of_val(pairs.as_slice()),
         )?;
+        #[cfg(feature = "bench-instrumentation")]
+        let produced = pairs.len();
         pairs.sort_unstable();
         pairs.dedup();
+        #[cfg(feature = "bench-instrumentation")]
+        _predicates.record_candidates(produced, pairs.len());
         let slots = match self {
             Self::HeadPair { .. } => 2,
             Self::WholeRepeat { capture, .. } => usize::from(capture.is_some()),
@@ -5781,6 +5848,9 @@ mod tests {
             within_span: {kind: "bunsetsu", position: "whole", label: "NP"}
             pattern whole_np := [text=x]{1,2}.
 
+            pattern sisters := (?<a> []) []* (?<b> [])
+                where span(bunsetsu, $a.head@NP[feature ~ /^sub/] <- @"VP" -> $b.head@VP[memo not in {hidden}]).
+
             pattern earlier_dep :=
                 (?<dependent> []) []* (?<governor> [])
                 where span(bunsetsu, $governor.head -> $dependent.head).
@@ -5812,7 +5882,10 @@ mod tests {
                 head: Some(0),
                 governor: Some(2),
                 label: Some("NP".into()),
-                annotations: None,
+                annotations: Some(Box::new(crate::token_match::SpanAnnotations {
+                    features: vec!["subject".into()],
+                    ..Default::default()
+                })),
             },
             SentenceSpan {
                 kind: "bunsetsu".into(),
@@ -5883,7 +5956,8 @@ mod tests {
             directed.iter().any(|m| m.pattern == "whole_any")
                 && directed.iter().any(|m| m.pattern == "whole_np")
                 && directed.iter().any(|m| m.pattern == "earlier_dep")
-                && directed.iter().any(|m| m.pattern == "later_dep"),
+                && directed.iter().any(|m| m.pattern == "later_dep")
+                && directed.iter().any(|m| m.pattern == "sisters"),
             "every span-directed shape must produce matches: {directed:?}"
         );
     }

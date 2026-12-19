@@ -82,7 +82,7 @@ fn summary_tsv_is_fixed_four_columns_with_rfc4180_encoding() {
 }
 
 #[test]
-fn new_tsv_contracts_have_fixed_headerless_rows_and_escaping() {
+fn tsv_contracts_emit_fixed_headerless_escaped_rows() {
     let mut tokenize = Vec::new();
     write_tokenize_tsv(
         &mut tokenize,
@@ -118,9 +118,6 @@ fn new_tsv_contracts_have_fixed_headerless_rows_and_escaping() {
         ["7", "a\tb.md", "2", "true", ""]
     );
 
-    // A lingrep patterns attribute key cannot contain a tab, so this row proves the five
-    // numeric-and-key columns and their count rather than the escaping the
-    // three rows above already cover.
     let mut attributes = Vec::new();
     write_attributes_tsv(
         &mut attributes,

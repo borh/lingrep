@@ -1,5 +1,5 @@
 import {attributeMembers,basicAttributeKeys,surfaceOf} from './model.js';
-import type {Token,MatchRecord,Locale,SentenceSpan,GraphNode} from './model.js';
+import type {Token,MatchRecord,Locale,SentenceSpan,GraphNode,DocumentEndpoint} from './model.js';
 
 /** A word the match binds: the span, every capture, and every word a `where` clause binds, as `ling matches --evidence` lists them. */
 export interface EvidenceWord { readonly index:number; readonly roles:readonly string[]; readonly inSpan:boolean; }
@@ -25,11 +25,23 @@ export function hasDependencies(tokens:readonly Token[]):boolean {
   return tokens.length>0&&tokens.every(token=>{const head=scalar(token,'dep.head');return head!==undefined&&/^\d+$/.test(head)&&Number(head)<=tokens.length;});
 }
 
+function endpointText(endpoint:DocumentEndpoint):string {
+  if(endpoint.kind==='referent')return endpoint.referent;
+  const id=endpoint.sentence_ordinal+':'+endpoint.span_id;
+  const span=endpoint.span;
+  return span?span.surface+' ('+id+' · '+span.start+'..'+span.end+')':id;
+}
+
 export function matchValues(row:Pick<MatchRecord,'graph_bindings'|'key'|'captures'>,locale:Locale){
   const ja=locale==='ja';
   const values:{label:string; value:string}[]=[];
   for(const binding of row.graph_bindings??[]){
-    if(binding.binding_kind==='count'){
+    if(binding.binding_kind==='document'){
+      const link=binding.value;
+      const value=link.kind==='endpoint'?endpointText(link.endpoint):
+        endpointText(link.edge.source)+' → '+endpointText(link.edge.target)+' (#'+link.edge.edge_ordinal+' '+link.edge.label+')';
+      values.push({label:'$'+binding.name,value});
+    }else if(binding.binding_kind==='count'){
       const value=binding.value===null?(ja?'件数不明':'Unknown count'):String(binding.value);
       values.push({label:`$${binding.name} · ${ja?'件数':'Count'}`,value});
     }else if(binding.binding_kind==='measure'){

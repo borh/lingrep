@@ -1,4 +1,5 @@
-//! Atomic arbitration between cooperative cancellation and successful completion.
+//! Run-scoped stderr progress presentation and atomic arbitration between cooperative cancellation
+//! and successful completion.
 
 use std::io::{self, Write};
 use std::sync::{
@@ -100,8 +101,8 @@ impl<W: Write> RunStderrState<W> {
 type Clock = Arc<dyn Fn() -> Duration + Send + Sync>;
 type Snapshot = Box<dyn FnOnce() -> String + Send>;
 
-/// Run-owned optional progress on stderr. A failed write disables progress for
-/// the rest of the run and never fails it.
+/// Run-owned optional progress on stderr; a write error disables further progress output without
+/// failing the run.
 pub(crate) struct PresentationProgress<W: Write> {
     inner: Arc<Mutex<PresentationProgressInner<W>>>,
 }
@@ -178,8 +179,7 @@ impl<W: Write> PresentationProgress<W> {
         }
     }
 
-    /// Writes one status line that `--progress always` enables, such as the
-    /// corpus that the run reads.
+    /// Writes one status line when progress output is enabled.
     pub fn write_line(&self, line: &str) {
         let mut state = self.state();
         if state.display != ProgressDisplay::Off {
@@ -241,7 +241,7 @@ impl<W: Write> PresentationProgressInner<W> {
 }
 
 impl<W: Write> Drop for PresentationProgressInner<W> {
-    /// An error or cancellation can end a run without `finish`.
+    /// Erases any active transient status line if a run exits without calling `finish`.
     fn drop(&mut self) {
         let _ = self.stderr.erase_status();
     }
@@ -692,7 +692,6 @@ mod tests {
         let transient = ProgressDisplay::Transient {
             delay: Duration::ZERO,
         };
-        // Each reading is a refresh interval later, so every snapshot is shown.
         let ticks = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let clock: Clock = Arc::new(move || {
             TRANSIENT_REFRESH_INTERVAL
@@ -756,7 +755,6 @@ mod tests {
         struct SharedWriter(Arc<Mutex<Vec<u8>>>);
         impl io::Write for SharedWriter {
             fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-                // One byte per call: only the progress lock keeps a line whole.
                 self.0.lock().unwrap().push(bytes[0]);
                 std::thread::yield_now();
                 Ok(1)

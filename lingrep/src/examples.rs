@@ -361,7 +361,7 @@ static SEMANTICS: &[CommandSemantics] = &[
     without_examples(
         "report render",
         &[],
-        "reads a summary stream the user produces",
+        "reads a summary stream that the user produces",
     ),
     with_examples(
         "tokenize",
@@ -404,11 +404,15 @@ static SEMANTICS: &[CommandSemantics] = &[
         &[],
         "preparation downloads Python, dependencies and models",
     ),
-    without_examples("diff", &[], "reads two match streams the user produces"),
+    without_examples(
+        "diff",
+        &[],
+        "reads two match streams that the user produces",
+    ),
     without_examples(
         "neighbors",
         &[],
-        "reads a word-vector file the user supplies",
+        "reads a word-vector file that the user supplies",
     ),
     without_examples(
         "self",

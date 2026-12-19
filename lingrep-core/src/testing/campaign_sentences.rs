@@ -147,6 +147,23 @@ pub fn conllu_campaign_sentences() -> Vec<(String, crate::corpus::conllu::Senten
     sentences
 }
 
+pub fn span_campaign_sentences(
+    bound: &crate::fsm::BoundCatalog,
+) -> impl Iterator<Item = (String, crate::token_match::BoundTokenSentence)> {
+    crate::corpus::conllu::Reader::new(
+        include_bytes!("../../tests/fixtures/npcmj-constructions.conllu").as_slice(),
+        "npcmj-constructions.conllu",
+    )
+    .enumerate()
+    .map(|(ordinal, sentence)| {
+        let tokens = sentence
+            .expect("NPCMJ fixture parses")
+            .project(bound.projection())
+            .expect("NPCMJ fixture projects");
+        (format!("npcmj:{ordinal}"), tokens)
+    })
+}
+
 fn token_from_json(token: &serde_json::Value) -> TokenInfo {
     let mut info = TokenInfo::default();
     for (key, value) in token["attributes"]

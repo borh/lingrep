@@ -1,10 +1,6 @@
 #![allow(clippy::unwrap_used)]
-//! `--where '@section …'` end to end: refusals, warnings, and accounting.
-//!
-//! The Markdown fixture is one document with three labelled sections —
-//! `methods` (two sentences), `results` (one), and `references` (one). The last
-//! is excluded by the default read-time policy, which is the interaction the
-//! `--md-*` flags exist to make escapable.
+//! End-to-end integration tests for `--where '@section …'`: rejections,
+//! warnings, and scope accounting.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -44,26 +40,23 @@ fn scope_of(output: &Output) -> Value {
         .clone()
 }
 
-/// A JSONL corpus records no sections at all. Answering with a confident zero
-/// and a clean four-bucket accounting would be a false denominator, which is
-/// what the scope report exists to prevent.
 #[test]
-fn a_section_clause_over_jsonl_is_refused_before_processing() {
+fn a_section_clause_over_jsonl_is_rejected_before_processing() {
     let output = run_on("scope-fixture.jsonl", &["--where", "@section = methods"]);
 
     assert!(!output.status.success());
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(
         stderr.contains("records no section labels"),
-        "the refusal must say why: {stderr}"
+        "the error must state the reason: {stderr}"
     );
     assert!(
         stderr.contains("jsonl"),
-        "the refusal must name the format: {stderr}"
+        "the error must include the format: {stderr}"
     );
     assert!(
         output.stdout.is_empty(),
-        "nothing may be published before the clause is refused"
+        "nothing may be published before the clause is rejected"
     );
 }
 
@@ -75,14 +68,12 @@ fn a_section_clause_selects_sentences_from_markdown() {
     assert_eq!(scope["clause"], "@section = methods");
     assert_eq!(scope["sentences"]["admitted"], 2);
     assert_eq!(scope["sentences"]["excluded_by_predicate"], 1);
-    // A section predicate is two-valued: these two buckets are unreachable
-    // from it, and only a metadata predicate can ever fill them.
+    // Section predicates are two-valued, so missing-field and shape-mismatch
+    // buckets stay zero.
     assert_eq!(scope["sentences"]["excluded_missing_field"], 0);
     assert_eq!(scope["sentences"]["excluded_shape_mismatch"], 0);
 }
 
-/// The document was in scope; none of its sentences were. Both numbers are
-/// true, and the report shows both rather than reconciling them.
 #[test]
 fn a_document_is_admitted_even_when_no_sentence_survives() {
     let output = run_on("labelled", &["--where", "@section = absent_label"]);
@@ -100,31 +91,26 @@ fn a_label_the_corpus_never_records_warns_and_completes() {
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(
         stderr.contains("absent_label"),
-        "the warning must name the label: {stderr}"
+        "the warning must include the label: {stderr}"
     );
     assert!(
         stderr.contains("methods"),
-        "the warning must name what the corpus does record: {stderr}"
+        "the warning must include what the corpus records: {stderr}"
     );
 }
 
-/// The trap the flags exist to make escapable: `references` is excluded at
-/// *read* time by the default policy, so the predicate can only ever be empty,
-/// and the warning has to point at the flag that changes it.
 #[test]
-fn a_default_excluded_label_warns_and_names_the_flag() {
+fn a_default_excluded_label_warns_and_reports_the_flag() {
     let output = run_on("labelled", &["--where", "@section = references"]);
 
     assert_eq!(scope_of(&output)["sentences"]["admitted"], 0);
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(
         stderr.contains("--md-exclude-sections"),
-        "the warning must name the flag that admits it: {stderr}"
+        "the warning must include the flag that admits it: {stderr}"
     );
 }
 
-/// …and passing that flag makes the same clause answerable. This pair is the
-/// whole argument for shipping the flags and the predicates together.
 #[test]
 fn disabling_exclusion_makes_a_default_excluded_section_queryable() {
     let output = run_on(
@@ -177,11 +163,6 @@ impl AgreementFixture {
         fs::create_dir_all(&root).unwrap();
         fs::write(
             root.join("recent.md"),
-            // `discussion` sits *between* the two selected sections on
-            // purpose. The admitted set is then {0, 1, 3} rather than a
-            // prefix, which is what makes the direct path's renumbering
-            // observable — see
-            // `the_two_paths_number_the_same_sentences_differently`.
             "---\nyear: 2020\n---\n\n\
              # Methods {.methods}\n\n猫が鳥を見る。\n犬も鳥を見る。\n\n\
              # Discussion {.discussion}\n\n一と二と三。\n\n\
@@ -256,16 +237,8 @@ fn records(output: &Output) -> Vec<(String, u64, u64, String)> {
     rows
 }
 
-/// The published sentences, by content rather than by number.
-///
-/// The ordinal fields are dropped before comparison. Under a scope clause the direct
-/// path renumbers over admitted sentences while a prepared artifact keeps the
-/// numbering it was built with, so the same sentence carries different ordinals
-/// on the two paths — documented behaviour, pinned by
-/// `the_two_paths_number_the_same_sentences_differently`.
-///
-/// The pattern is `[].`, so one admitted sentence yields one record per token,
-/// and reassembling them in span order recovers the sentence.
+/// Reassembles each admitted sentence's `(document, text)` from single-token
+/// `[].` matches.
 fn published(output: &Output) -> Vec<(String, String)> {
     let mut sentences: std::collections::BTreeMap<(String, u64), Vec<(u64, String)>> =
         std::collections::BTreeMap::new();
@@ -289,14 +262,6 @@ fn published(output: &Output) -> Vec<(String, String)> {
     published
 }
 
-/// One evaluator, two label sources. If the direct and prepared paths ever
-/// disagree about which sentences a clause admits, one of them has grown a
-/// second copy of the clause semantics — which is the failure `ActiveLabels`
-/// exists to prevent.
-///
-/// The clause mixes metadata and sentence evaluation: `old.md` is decided from
-/// metadata alone and never reaches pass two, while `recent.md` is decided per
-/// sentence. A discrepancy in either grain causes a difference here.
 #[test]
 fn the_direct_and_prepared_paths_admit_the_same_sentences() {
     let fixture = AgreementFixture::new();
@@ -305,13 +270,9 @@ fn the_direct_and_prepared_paths_admit_the_same_sentences() {
     let direct = published(&fixture.direct(clause));
     let prepared = published(&fixture.prepared(clause));
 
-    assert_eq!(direct, prepared, "the two paths disagreed");
-    // Three of the five sentences: two `methods` and one `results`, all from
-    // the 2020 document. `discussion` is out of scope and `old.md` is out of
-    // range.
+    assert_eq!(direct, prepared, "the two paths differed");
     assert_eq!(
         direct,
-        // Sorted, so this is codepoint order rather than corpus order.
         vec![
             ("recent.md".to_owned(), "犬も鳥を見る。".to_owned()),
             ("recent.md".to_owned(), "猫が鳥を見る。".to_owned()),
@@ -332,8 +293,7 @@ fn the_two_paths_give_the_same_sentences_the_same_document_ordinals() {
             .collect::<std::collections::BTreeSet<_>>()
     };
 
-    // The `results` sentence is the document's fourth; `discussion` precedes
-    // it and is not admitted.
+    // The `results` sentence is the document's fourth; `discussion` at ordinal 2 is excluded.
     assert_eq!(
         ordinals(&fixture.direct(clause)),
         std::collections::BTreeSet::from([0, 1, 3])
@@ -344,14 +304,6 @@ fn the_two_paths_give_the_same_sentences_the_same_document_ordinals() {
     );
 }
 
-/// The accounting agrees with the other path *and* with its own stream.
-///
-/// The second half is not redundant. Mutating the prepared path's admission
-/// grain leaves this report entirely correct — it is computed per sentence
-/// either way — while the run publishes sentences the report counted as
-/// excluded. A report that is right about a stream it does not describe is the
-/// worst of the failures available here, and only the stream comparison
-/// catches it.
 #[test]
 fn each_path_publishes_exactly_the_sentences_it_reports_admitting() {
     let fixture = AgreementFixture::new();
@@ -363,10 +315,6 @@ fn each_path_publishes_exactly_the_sentences_it_reports_admitting() {
     ] {
         let scope = scope_of(&output);
         assert_eq!(scope["sentences"]["admitted"], 3, "{label}");
-        // `old.md` is decided by `year` alone and never reaches pass two, so
-        // one document is admitted and one is excluded — while four of the
-        // admitted document's five sentences do reach pass two and one of them
-        // is excluded there.
         assert_eq!(scope["documents"]["admitted"], 1, "{label}");
         assert_eq!(scope["documents"]["excluded_by_predicate"], 1, "{label}");
         assert_eq!(scope["sentences"]["excluded_by_predicate"], 2, "{label}");
@@ -394,9 +342,6 @@ fn a_metadata_only_clause_is_unaffected_by_any_of_this() {
     );
 }
 
-/// BCCWJ's paragraph tags ride the sentence `active_labels` (spec D2), so a
-/// section clause over a BCCWJ distribution selects exactly the tagged
-/// sentences — over the live input and the prepared artifact alike.
 #[test]
 fn a_section_clause_selects_the_tagged_bccwj_sentences_only() {
     let dictionary = MiniDictionary::new();
@@ -409,9 +354,6 @@ fn a_section_clause_selects_the_tagged_bccwj_sentences_only() {
     assert_eq!(live["sentences"]["admitted"], 1, "{live}");
     assert_eq!(live["sentences"]["excluded_by_predicate"], 2, "{live}");
 
-    // The clause means the same thing over the prepared artifact: the tags
-    // survived into the artifact, which is why they live in active_labels
-    // rather than paragraph metadata.
     let prepared =
         crate::support::bccwj_scope("@section = speech", &root, &artifact, &dictionary, true);
     assert_eq!(prepared["sentences"]["admitted"], 1, "{prepared}");
@@ -421,11 +363,8 @@ fn a_section_clause_selects_the_tagged_bccwj_sentences_only() {
     );
 }
 
-/// Builds a two-document Markdown tree whose second document carries `trailing`
-/// after its last sentence, and returns the root.
-///
-/// Two documents, not one: the diagnostics below claim to name *which* file
-/// failed, and a single-document tree cannot tell a real lookup from a constant.
+/// Builds a two-document Markdown tree with `trailing` appended to the second
+/// document.
 fn markdown_tree(directory: &Path, trailing: &str) -> PathBuf {
     let root = directory.join("tree");
     fs::create_dir_all(&root).unwrap();
@@ -449,7 +388,7 @@ fn build_tree(root: &Path, output: &Path, extra: &[&str]) -> Output {
 }
 
 #[test]
-fn a_strict_build_names_the_document_whose_div_never_closed() {
+fn a_strict_build_reports_the_document_whose_div_never_closed() {
     let directory = TempDir::new().unwrap();
     let output = build_tree(
         &markdown_tree(directory.path(), "::: {.notes}\n魚。\n"),
@@ -461,20 +400,20 @@ fn a_strict_build_names_the_document_whose_div_never_closed() {
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(
         stderr.contains("unclosed ':::' fenced block"),
-        "the error must say what failed: {stderr}"
+        "the error must state what failed: {stderr}"
     );
     assert!(
         stderr.contains("00002.md"),
-        "the error must name the document that failed: {stderr}"
+        "the error must include the document that failed: {stderr}"
     );
     assert!(
         stderr.contains("--md-recover-conversion-artifacts"),
-        "the error must explain how to recover: {stderr}"
+        "the error must include the recovery flag: {stderr}"
     );
 }
 
 #[test]
-fn recovery_admits_a_tree_a_strict_read_refuses() {
+fn recovery_admits_a_tree_that_a_strict_read_rejects() {
     let directory = TempDir::new().unwrap();
     let root = markdown_tree(directory.path(), "::: {.notes}\n魚。\n");
     let output = build_tree(
@@ -485,15 +424,12 @@ fn recovery_admits_a_tree_a_strict_read_refuses() {
 
     assert!(
         output.status.success(),
-        "recovery must admit what the strict read refused: {}",
+        "recovery must admit what the strict read rejected: {}",
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(directory.path().join("recovered.lingcorpus").is_dir());
 }
 
-/// Recovery reaches `reader_tag`, so the two reads name two artifacts rather
-/// than one serving the other's cache. That is the mechanism working, and it is
-/// what makes exposing the flag safe for every artifact already on disk.
 #[test]
 fn a_recovered_read_is_a_different_corpus_from_a_strict_one() {
     let directory = TempDir::new().unwrap();
@@ -521,9 +457,6 @@ fn a_recovered_read_is_a_different_corpus_from_a_strict_one() {
         strict["analysis_identity"], recovered["analysis_identity"],
         "and thence the analysis identity, or one read serves the other's cache"
     );
-    // The difference is the reader and nothing else: same bytes, same
-    // admission. Without this the assertions above would pass on any
-    // accidental difference between the two runs.
     assert_eq!(strict["source_identity"], recovered["source_identity"]);
     assert_eq!(
         strict["admission_identity"],

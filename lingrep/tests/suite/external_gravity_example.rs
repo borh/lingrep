@@ -155,7 +155,7 @@ fn gravity_rejects_retention_after_a_full_scan() {
 }
 
 #[test]
-fn selected_neighbors_agree_across_summaries_and_overlapping_spans() {
+fn selected_neighbors_match_across_summaries_and_overlapping_spans() {
     let input = "1\ta\ta\tNOUN\t_\t_\t0\troot\t_\t_
 2\tx\tx\tPART\t_\t_\t1\tcase\t_\t_
 3\tb\tb\tNOUN\t_\t_\t1\tdep\t_\t_

@@ -50,7 +50,7 @@ fn check(catalog: &Path) -> Value {
 }
 
 #[test]
-fn an_nfd_literal_matches_as_its_nfc_form_and_the_run_names_it() {
+fn an_nfd_literal_matches_as_its_nfc_form_and_the_run_records_it() {
     let directory = TempDir::new().unwrap();
     let corpus = write(
         directory.path(),

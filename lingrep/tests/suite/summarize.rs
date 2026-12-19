@@ -397,9 +397,6 @@ fn token_window_counts_equal_the_matcher_rows_ranks_and_unkeyed_count() {
 #[test]
 fn cross_variant_groups_merge_into_one_row_across_shards() {
     use lingrep_core::fsm::{LexicalProjectedKeyField, LexicalProjectedKeyValue};
-    // An ordinary key and an all-scalar lexical key with the same field names
-    // and values are one group. Equality, the routing hash, and shard-local
-    // interning must all agree on that, or the count splits.
     let ordinary = AggregationGroup::Key(vec![ProjectedKeyField {
         name: "surface".into(),
         value: "犬".into(),
@@ -409,7 +406,7 @@ fn cross_variant_groups_merge_into_one_row_across_shards() {
         value: LexicalProjectedKeyValue::Scalar("犬".into()),
     }]);
     for shards in [1, 2, 3] {
-        // Engagement at one key forces the sharded path immediately.
+        // Resident limit of 1 forces sharded execution immediately.
         let mut summary = SummaryAggregator::with_limits(1, 2, u64::MAX, shards).unwrap();
         for group in [&ordinary, &lexical, &ordinary, &lexical, &lexical] {
             summary
@@ -429,7 +426,7 @@ fn cross_variant_groups_merge_into_one_row_across_shards() {
 }
 
 #[test]
-fn a_spill_layout_counts_each_shard_at_fan_in_plus_two_and_each_tally_at_fan_in_plus_one() {
+fn a_spill_layout_counts_each_shard_at_fan_in_plus_two_and_each_count_at_fan_in_plus_one() {
     assert_eq!(SpillLayout::new(8).files_open_at_once(0), 8 * 18);
     assert_eq!(SpillLayout::new(8).files_open_at_once(3), 8 * 18 + 3 * 17);
     assert_eq!(SpillLayout::MINIMUM.files_open_at_once(0), 4);
@@ -442,7 +439,7 @@ fn a_spill_layout_fits_fewer_shards_then_a_narrower_merge() {
         shards,
         merge_fan_in,
     };
-    for (requested, tallies, available, expected) in [
+    for (requested, counts, available, expected) in [
         (8, 0, 10_000, Some(layout(8, 16))),
         (8, 0, 144, Some(layout(8, 16))),
         (8, 0, 143, Some(layout(7, 16))),
@@ -460,9 +457,9 @@ fn a_spill_layout_fits_fewer_shards_then_a_narrower_merge() {
         (1, 1, 6, None),
     ] {
         assert_eq!(
-            SpillLayout::new(requested).fit(tallies, available),
+            SpillLayout::new(requested).fit(counts, available),
             expected,
-            "requested={requested} tallies={tallies} available={available}"
+            "requested={requested} counts={counts} available={available}"
         );
     }
 }
@@ -588,14 +585,6 @@ fn direct_filesystem_and_prepared_summaries_have_identical_semantics_and_identit
     assert_eq!(direct_complete["data"]["inventory"]["external_targets"], 1);
 }
 
-/// A JSONL source file carries many documents, while discovery counts source
-/// files. `summarize` compared the admitted-document count against the
-/// discovered-file count and so rejected every JSONL input holding more than
-/// one document — `matches` accepted the same input, because it compares
-/// quantities in the same unit.
-///
-/// Every other fixture here writes one document per file, which makes the two
-/// counts coincide and hides the confusion. This one does not.
 #[test]
 fn a_jsonl_file_holding_several_documents_is_summarized() {
     let dictionary = MiniDictionary::new();
@@ -1049,7 +1038,7 @@ fn by_document_publishes_every_document_with_an_admitted_sentence() {
 }
 
 #[test]
-fn by_document_tallies_spill_with_metadata_and_respect_the_temporary_budget() {
+fn by_document_counts_spill_with_metadata_and_respect_the_temporary_budget() {
     let dictionary = MiniDictionary::new();
     let directory = tempfile::tempdir().unwrap();
     let input = directory.path().join("documents.jsonl");
@@ -2136,13 +2125,6 @@ impl QueryFixture {
     }
 }
 
-/// A catalog authored for one dictionary and run against another is reported,
-/// and the run still succeeds.
-///
-/// The notice exists because this failure is otherwise invisible: one catalog over one set
-/// of sentences reports the same match count under `unidic-cwj-202512` and
-/// `unidic-kinsei-edo-202512` while 37 token analyses differ underneath. A
-/// count that stays equal is indistinguishable from a correct one.
 #[test]
 fn a_catalog_bound_to_another_dictionary_warns_without_failing() {
     let dictionary = MiniDictionary::new();
@@ -2203,9 +2185,8 @@ fn a_catalog_bound_to_another_dictionary_warns_without_failing() {
     assert_eq!(diagnostics[0]["data"]["severity"], "warning");
 }
 
-/// The common case must stay quiet, or the notice trains people to ignore it.
 #[test]
-fn a_catalog_bound_to_the_loaded_dictionary_is_silent() {
+fn a_catalog_bound_to_the_loaded_dictionary_emits_no_warning() {
     let dictionary = MiniDictionary::new();
     let directory = tempfile::tempdir().unwrap();
     let corpus = directory.path().join("corpus.jsonl");
@@ -2239,25 +2220,17 @@ fn a_catalog_bound_to_the_loaded_dictionary_is_silent() {
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(
         !stderr.contains("dictionary_binding_mismatch"),
-        "a matching binding must be silent; got {stderr}"
+        "a matching binding must emit no warning; got {stderr}"
     );
 }
 
-/// Two surface realizations of one collocation become one summary row.
-///
-/// Over 500 documents, surface keying yields 91,562 rows where capture keying
-/// yields 71,360 pairs, and 実験を行う alone is published as seven rows ranked
-/// 2 through 11,182.
 #[test]
 fn a_declared_key_groups_two_inflections_of_one_collocation_into_one_row() {
     let output = summarize_tsv(
         "key: [$noun.lemma, $verb.lemma]\npattern wo := (?<noun> [unidic.pos1=名詞]) [text=を] (?<verb> [unidic.pos1=動詞]).\n",
         &["実験を行った。", "実験を行う。"],
     );
-    // The compact JSON object contains quotes, so `write_tsv_field` applies
-    // RFC-4180 quoting. That keeps the summary TSV at its fixed four columns;
-    // the authored field names make the tuple self-describing without changing
-    // the grouping this test protects.
+    // `write_tsv_field` applies RFC 4180 quoting to the compact JSON key object.
     assert_eq!(
         output,
         "wo\t1\t\"{\"\"$noun.lemma\"\":\"\"実験\"\",\"\"$verb.lemma\"\":\"\"行う\"\"}\"\t2\n",
@@ -2265,18 +2238,6 @@ fn a_declared_key_groups_two_inflections_of_one_collocation_into_one_row() {
     );
 }
 
-/// A prepared summary groups on `lemma`, which no predicate in the catalog
-/// mentions.
-///
-/// A prepared run reconstructs only the token attributes it asked the artifact
-/// for. Everything the *matcher* needs is derivable from the automaton, but a
-/// `key:` is read by publication and is invisible to it — so a projection
-/// narrowed to the automaton's requirements would leave `lemma` unset, and this
-/// summary would group 行っ and 行う as two rows instead of one, silently and
-/// only on the prepared path.
-///
-/// The direct path is the control: it always has every attribute, so the two
-/// outputs being byte-identical is the property worth asserting.
 #[test]
 fn a_prepared_summary_keyed_on_a_non_matcher_attribute_matches_the_direct_one() {
     let dictionary = MiniDictionary::new();
@@ -2316,15 +2277,12 @@ fn a_prepared_summary_keyed_on_a_non_matcher_attribute_matches_the_direct_one() 
     assert_eq!(
         String::from_utf8(prepared.stdout).unwrap(),
         String::from_utf8(direct.stdout).unwrap(),
-        "the prepared summary lost an attribute the key needs"
+        "the prepared summary omitted an attribute required by the key"
     );
 }
 
-/// A keyed row names its fields and preserves their authored order. That order
-/// is part of the tuple's grouping identity rather than a load-bearing external
-/// column convention.
 #[test]
-fn a_keyed_row_names_its_fields_and_preserves_authored_identity_order() {
+fn a_keyed_row_includes_its_field_names_in_authored_order() {
     let output = summarize_tsv(
         "key: [$verb.lemma, $noun.lemma]\npattern wo := (?<noun> [unidic.pos1=名詞]) [text=を] (?<verb> [unidic.pos1=動詞]).\n",
         &["実験を行った。"],
@@ -2336,9 +2294,6 @@ fn a_keyed_row_names_its_fields_and_preserves_authored_identity_order() {
     );
 }
 
-/// Without the key the same corpus produces two rows. This is the control: it
-/// pins that the difference above comes from the declaration, not from the
-/// fixture.
 #[test]
 fn without_a_key_the_same_corpus_produces_two_surface_rows() {
     let output = summarize_tsv(
@@ -2348,8 +2303,6 @@ fn without_a_key_the_same_corpus_produces_two_surface_rows() {
     assert_eq!(output, "wo\t1\t実験を行う\t1\nwo\t2\t実験を行っ\t1\n");
 }
 
-/// A record whose key capture did not participate is dropped from keyed output
-/// and counted, never folded in under a partial key.
 #[test]
 fn an_unkeyable_record_is_dropped_from_keyed_output_and_counted() {
     let dictionary = MiniDictionary::new();
@@ -2395,13 +2348,6 @@ fn an_unkeyable_record_is_dropped_from_keyed_output_and_counted() {
     assert_eq!(rows[0]["data"]["group"]["fields"][0]["value"], "実験");
 }
 
-/// A `join` transform makes the *unit* the grouping value, not the span it was
-/// built from.
-///
-/// 行った and 行う are one construction because the transform says so. Grouping
-/// on the span would count the two
-/// realizations separately even though the catalog declares them equal, which
-/// is the same defect capture keying fixed for collocations.
 #[test]
 fn a_join_transform_groups_by_the_rendered_unit_rather_than_the_span() {
     let output = summarize_tsv(
@@ -2414,13 +2360,6 @@ fn a_join_transform_groups_by_the_rendered_unit_rather_than_the_span() {
     );
 }
 
-/// A pattern that renames itself still finds its own policy.
-///
-/// `output_name` runs last, so a published record carries a name the
-/// policy map does not contain. Looking the key up by the published name finds
-/// nothing and unkeys every record of exactly the definitions that renamed
-/// themselves — a failure that is invisible unless both keys are declared
-/// together.
 #[test]
 fn a_key_is_found_on_a_pattern_that_also_declares_an_output_name() {
     let output = summarize_tsv(
@@ -2467,9 +2406,6 @@ key: [norm]
 output_name: "shared"
 pattern dog := [text=犬].
 "#;
-    // Ranked by key schema, and `norm` precedes `text` where it followed
-    // `form`. The claim under test is that the order does not depend on
-    // corpus order, which is unchanged.
     let expected = concat!(
         "shared\t1\t\"{\"\"norm\"\":\"\"犬\"\"}\"\t1\n",
         "shared\t2\t\"{\"\"text\"\":\"\"猫\"\"}\"\t1\n",
@@ -2516,13 +2452,8 @@ pattern dog := [text=犬].
 
 #[test]
 fn published_order_follows_value_text_rather_than_first_encounter() {
-    // Values are interned in first-encounter order, so the ids these five
-    // surfaces carry through the scan run backwards against their text. What
-    // is published must still be the order of the text, which is what the
-    // lexicographic rank rewrite between the two phases exists to guarantee.
-    // A resident limit of one sends every key through the run codec and the
-    // merge, so the assertion covers the spilled representation and not just
-    // an in-memory sort.
+    // Reverse-sorted inputs ensure interned encounter IDs oppose UTF-8 order;
+    // resident limit 1 forces spill and merge.
     let input = [(0, "な"), (0, "た"), (0, "さ"), (0, "か"), (0, "あ")];
     let rows = summarize_fixture(&input, 1, u64::MAX, None).unwrap();
 
@@ -2536,9 +2467,6 @@ fn published_order_follows_value_text_rather_than_first_encounter() {
 
 #[test]
 fn a_projected_key_orders_element_wise_on_value_text() {
-    // Every element of a key carries its own value identity, so a rank rewrite
-    // that reached only the first one would order these three by their second
-    // field's first-encounter id instead of its text.
     let group = |first: &str, second: &str| {
         AggregationGroup::Key(vec![
             ProjectedKeyField {
@@ -3387,7 +3315,7 @@ fn table_rejects_a_table_for_another_catalog_or_artifact() {
 }
 
 #[test]
-fn write_table_and_table_reject_what_a_per_document_table_cannot_answer() {
+fn write_table_and_table_reject_queries_unsupported_by_a_per_document_table() {
     let dictionary = MiniDictionary::new();
     let directory = tempfile::tempdir().unwrap();
     let artifact = tagged_artifact(&directory, &dictionary);
@@ -3534,7 +3462,7 @@ fn write_table_fails_before_opening_files_below_its_narrowest_layout() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{stderr}");
     assert!(
-        stderr.contains("summarize needs at least 24 more open files")
+        stderr.contains("summarize requires at least 24 more open files")
             && stderr.contains("the open-file limit is 24"),
         "{stderr}"
     );
@@ -4768,7 +4696,7 @@ fn summarize_reports_published_token_widths_for_span_keys_and_windows() {
 }
 
 #[test]
-fn summary_routes_agree_on_published_groups_and_coverage() {
+fn summary_routes_match_on_published_groups_and_coverage() {
     let fixture = QueryFixture::new();
     let run = |prepared: bool, extra: &[&str]| {
         let mut cmd = lingrep();

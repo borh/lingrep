@@ -444,7 +444,7 @@ impl PrefixSpill {
 
     fn include(&mut self, sentence: &PendingSentence) -> io::Result<()> {
         if let Some(address) = sentence.address() {
-            // Account for the directory entry and inode of each included ID.
+            // Reserve one 4 KiB filesystem block for each ID's directory entry and inode.
             self.index_reservation.grow(4096)?;
             File::create(self.index.path().join(address.to_hex().as_str()))?;
         }
@@ -638,8 +638,6 @@ fn scalar(
     }
 }
 
-/// Appends the values of `value` separated by commas, MISC-escaped when
-/// `escape` is set, and returns how many there were.
 fn push_values(output: &mut String, value: Option<AttributeValueRef<'_>>, escape: bool) -> usize {
     let mut count = 0;
     let mut push = |value: &str| {
@@ -739,8 +737,6 @@ mod tests {
 
     use super::*;
 
-    /// Two words of an analyzer schema whose values exercise every FEATS and
-    /// MISC branch of a non-pretokenized export.
     fn analyzed_sentence(keys: &mut Vec<AttributeKey>) -> ExecutionSentence<BoundSentenceInput> {
         let schema = TokenSchema::new([
             SchemaAttribute::new("text", AttributeKind::Scalar).unwrap(),

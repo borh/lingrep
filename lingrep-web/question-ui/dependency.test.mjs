@@ -219,6 +219,12 @@ test('inspect counts, measurements and grouping keys independently in either lan
     assert.deepEqual(matchValues({captures:[{name:'noun'}]},locale),[
       {label:locale==='ja'?'投影キー':'Projected key',value:locale==='ja'?'なし':'None'},
     ]);
+    const endpoint={kind:'span',sentence_ordinal:1,span_id:5,span:{start:2,end:4,surface:'the book'}};
+    const document=value=>({binding_kind:'document',name:'arg',value});
+    const mention=rows([document({kind:'endpoint',endpoint})])[0].value;
+    assert.equal(mention,'the book (1:5 · 2..4)');
+    const edge={source:endpoint,target:{kind:'referent',referent:'author'},label:'actor',edge_ordinal:3};
+    assert.equal(rows([document({kind:'edge',edge})])[0].value,mention+' → author (#3 actor)');
     assert.deepEqual(rows([]),[]);
   }
 });

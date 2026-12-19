@@ -954,9 +954,6 @@ fn unsupported_analyzer_config_error_includes_path_version_and_recovery() {
     }
 }
 
-/// A protocol adapter reads the folded view of each line; lingrep maps its
-/// token ranges back to the source, publishes each source slice as `surface`
-/// and its folded key as `text`, directly and in a prepared corpus.
 #[test]
 fn an_adapter_reads_the_folded_view_and_tokens_carry_the_exact_source_surface() {
     let directory = tempfile::tempdir().unwrap();

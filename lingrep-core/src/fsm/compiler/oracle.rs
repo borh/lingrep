@@ -113,7 +113,7 @@ fn execution_oracle_with_spans<T: TokenInfoTrait>(
                         )
                     });
                 }
-                let BoundAnnotationConstraint::SpanPath { kind, nodes } = constraint else {
+                let BoundAnnotationConstraint::SpanPath { kind, nodes, parent_label } = constraint else {
                     return false;
                 };
                 let mut governors: Option<BTreeSet<usize>> = None;
@@ -128,11 +128,17 @@ fn execution_oracle_with_spans<T: TokenInfoTrait>(
                     let witnesses = spans
                         .iter()
                         .enumerate()
-                        .filter(|(_, span)| {
+                        .filter(|(id, span)| {
                             kind == &span.kind
                                 && operand.metadata_matches(span)
                                 && governors.as_ref().is_none_or(|ids| {
-                                    span.governor.is_some_and(|id| ids.contains(&id))
+                                    let Some(parent) = span.governor else { return false };
+                                    let Some(label) = parent_label else { return ids.contains(&parent) };
+                                    spans.get(parent).is_some_and(|p| {
+                                        p.kind == *kind && p.label.as_ref() == Some(label)
+                                    }) && ids.iter().any(|other| {
+                                        other != id && spans[*other].governor == Some(parent)
+                                    })
                                 })
                                 && match operand.position {
                                     SpanPosition::Head => b == a + 1 && span.head == Some(a),
@@ -1425,54 +1431,69 @@ mod tests {
     #[test]
     fn mixed_span_and_token_edges_match_the_independent_oracle() {
         use crate::token_match::{BoundTokenSentence, SentenceSpan, TokenSequence};
-        let source =
-            "p := (?<n> []) (?<v> []) where span(chunk, $v.head -> $n.head), $v -[nsubj]-> $n.";
-        let definition = execution_definition(source);
-        let catalog = compile_catalog(
-            PatternSource::named("mixed", source),
-            CompileLimits::default(),
-        )
-        .unwrap()
-        .matcher;
-        let schema = crate::corpus::conllu::token_schema();
-        let bound = catalog.bind(&schema).unwrap();
-        let values = [("2", "nsubj"), ("0", "root")]
-            .into_iter()
-            .flat_map(|(head, rel)| {
-                bound
-                    .projection()
-                    .keys()
-                    .iter()
-                    .map(move |k| match k.as_str() {
-                        "dep.head" => Some(head.into()),
-                        "dep.rel" => Some(rel.into()),
-                        _ => None,
-                    })
-            })
-            .collect();
-        let sentence =
-            BoundTokenSentence::from_projected_values(bound.projection(), 2, values).unwrap();
-        for governor in [Some(1), None] {
-            let spans = [governor, None]
+        for (path, sisters) in [
+            ("$v.head -> $n.head", false),
+            (r#"$n.head[feature!="hidden"] <- @S -> $v.head"#, true),
+        ] {
+            let source =
+                &format!("p := (?<n> []) (?<v> []) where span(chunk, {path}), $v -[nsubj]-> $n.");
+            let definition = execution_definition(source);
+            let catalog = compile_catalog(
+                PatternSource::named("mixed", source),
+                CompileLimits::default(),
+            )
+            .unwrap()
+            .matcher;
+            let schema = crate::corpus::conllu::token_schema();
+            let bound = catalog.bind(&schema).unwrap();
+            let values = [("2", "nsubj"), ("0", "root")]
                 .into_iter()
-                .enumerate()
-                .map(|(i, governor)| SentenceSpan {
-                    annotations: None,
-                    kind: "chunk".into(),
-                    start: i,
-                    end: i + 1,
-                    head: Some(i),
-                    label: None,
-                    governor,
+                .flat_map(|(head, rel)| {
+                    bound
+                        .projection()
+                        .keys()
+                        .iter()
+                        .map(move |k| match k.as_str() {
+                            "dep.head" => Some(head.into()),
+                            "dep.rel" => Some(rel.into()),
+                            _ => None,
+                        })
                 })
                 .collect();
-            let annotated = sentence.clone().with_spans(spans).unwrap();
-            let rows = (0..2)
-                .map(|i| SequenceToken::new(&annotated, i).unwrap())
-                .collect::<Vec<_>>();
-            let expected = execution_oracle_with_spans(&definition, &rows, annotated.spans());
-            assert_eq!(expected.len(), usize::from(governor.is_some()));
-            assert_eq!(bound.find_matches(&annotated).unwrap(), expected);
+            let sentence =
+                BoundTokenSentence::from_projected_values(bound.projection(), 2, values).unwrap();
+            for governor in [Some(1), None] {
+                let parents = if sisters {
+                    vec![
+                        Some(if governor.is_some() { 2 } else { 3 }),
+                        Some(2),
+                        None,
+                        None,
+                    ]
+                } else {
+                    vec![governor, None]
+                };
+                let spans = parents
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, governor)| SentenceSpan {
+                        annotations: None,
+                        kind: "chunk".into(),
+                        start: if i < 2 { i } else { 0 },
+                        end: (i + 1).min(2),
+                        head: (i < 2).then_some(i),
+                        label: (i >= 2).then(|| "S".into()),
+                        governor,
+                    })
+                    .collect();
+                let annotated = sentence.clone().with_spans(spans).unwrap();
+                let rows = (0..2)
+                    .map(|i| SequenceToken::new(&annotated, i).unwrap())
+                    .collect::<Vec<_>>();
+                let expected = execution_oracle_with_spans(&definition, &rows, annotated.spans());
+                assert_eq!(expected.len(), usize::from(governor.is_some()));
+                assert_eq!(bound.find_matches(&annotated).unwrap(), expected);
+            }
         }
     }
 

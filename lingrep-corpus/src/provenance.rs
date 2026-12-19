@@ -1258,6 +1258,13 @@ impl ProvenanceView {
         const MAX_ADMITTED_LINKS_PER_KIND: usize = 4096;
         let mut links = SentenceRelationLinks {
             sentence,
+            observed: if requirements.check_observation {
+                self.relation_observation(sentence)
+                    .await?
+                    .map(Vec::into_boxed_slice)
+            } else {
+                None
+            },
             edges: Box::default(),
             peers: Box::default(),
             peer_sentences: Box::default(),

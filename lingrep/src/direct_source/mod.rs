@@ -5,9 +5,6 @@ mod discovery;
 mod display;
 mod hashing;
 
-/// The bounded record reader lives in `lingrep-core` so `ling` and `lingrep-web`
-/// enforce one record bound and report one diagnostic. It is re-exported here
-/// because every direct-input caller reaches it through this module.
 pub use lingrep_core::execution::{BoundedRecordError, BoundedRecordReader, BoundedRecordStats};
 
 pub use batching::{DirectSentenceSource, DirectSourceStats, source_from_events};

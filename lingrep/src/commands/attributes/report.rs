@@ -1,15 +1,11 @@
-//! Coverage buckets and the exposure join.
-//!
-//! Pure values with no I/O, so every rule below is testable without a
-//! dictionary, a corpus, or a terminal.
+//! Coverage buckets and exclusion-exposure classification without I/O.
 
 use lingrep_core::execution::ExecutionError;
 use lingrep_core::fsm::ExclusionSite;
 use lingrep_core::token_match::{AttributeKey, AttributeValueRef, TokenSchema, TokenSequence};
 use std::collections::BTreeMap;
 
-/// UniDic writes this for "this attribute does not apply here". It is a
-/// supplied value, not an absence — see
+/// UniDic sentinel marking an inapplicable attribute as a supplied value rather than absence; see
 /// `a_dictionary_supplied_unspecified_value_is_not_replaced`.
 const UNSPECIFIED: &str = "*";
 
@@ -19,16 +15,15 @@ pub(crate) struct CoverageBuckets {
     pub present: u64,
     /// Set to `*`.
     pub unspecified: u64,
-    /// Genuinely unset.
+    /// Unset.
     pub absent: u64,
-    /// Present but empty; lexicon projection treats this like a run boundary.
+    /// Present with an empty scalar or empty string set; counted inside `present` and treated as a
+    /// run boundary by lexicon projection.
     pub empty: u64,
 }
 
-/// Per-attribute presence over the admitted tokens.
-///
-/// Keyed by the selected analyzer's schema; the report emits every attribute
-/// that producer declares, including dynamic provider keys.
+/// Per-attribute presence counts keyed by every attribute declared in the selected analyzer's
+/// schema, including dynamic provider keys.
 #[derive(Clone, Debug)]
 pub(crate) struct AttributeCoverage {
     buckets: BTreeMap<AttributeKey, CoverageBuckets>,
@@ -49,9 +44,6 @@ impl AttributeCoverage {
     }
 }
 
-/// Corpus-wide counters are checked, as elsewhere in `commands`: a saturating
-/// or wrapping count would report a number rather than a failure, and this
-/// command exists to be believed.
 fn add(counter: &mut u64) -> Result<(), ExecutionError> {
     *counter = counter
         .checked_add(1)
@@ -110,17 +102,17 @@ impl AttributeCoverage {
     }
 }
 
-/// What this run can say about one exclusion. Never says a match
-/// was lost: see the spec's *Exposure is not impact*.
+/// Exposure classification for one absence-sensitive exclusion; indicates attribute absence rather
+/// than confirmed lost matches.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ExclusionStatus {
-    /// Evaluated, and its attribute is absent on no admitted token.
+    /// Reachable, with at least one admitted token and zero tokens missing the attribute.
     Clean,
-    /// Evaluated, and its attribute is absent somewhere. A risk, not a defect.
+    /// Reachable, with at least one admitted token missing the attribute.
     Exposed,
-    /// Never evaluated, so no absent token can reach it.
+    /// Unreachable, so no token evaluates the exclusion.
     Inert,
-    /// Nothing was admitted, so there is no evidence either way.
+    /// Reachable, with zero admitted tokens.
     Unknown,
 }
 
@@ -146,11 +138,8 @@ pub(crate) struct ExclusionRecord {
     pub status: ExclusionStatus,
 }
 
-/// Joins one authored exclusion to what this corpus measured.
-///
-/// Order matters. `Inert` outranks `Unknown` because unreachability holds
-/// whatever the corpus contains, and both outrank the absent-count test
-/// because a count of zero means different things when nothing was admitted.
+/// Classifies one exclusion against `coverage`, prioritizing `Inert` over `Unknown`, and both over
+/// `Exposed`/`Clean`.
 pub(crate) fn exclusion_record(
     site: &ExclusionSite,
     coverage: &AttributeCoverage,
@@ -192,8 +181,6 @@ mod tests {
         token
     }
 
-    /// `*` is a supplied value, so it is neither `present` nor
-    /// `absent`. A two-bucket implementation is indistinguishable without this.
     #[test]
     fn an_unspecified_value_is_its_own_bucket() {
         let mut coverage = AttributeCoverage::default();
@@ -217,8 +204,6 @@ mod tests {
         assert_eq!(coverage.admitted_tokens(), 3);
     }
 
-    /// Every bucket sums to the admitted token count for every attribute, or a
-    /// rate computed from them is meaningless.
     #[test]
     fn the_three_buckets_partition_every_attribute() {
         let mut coverage = AttributeCoverage::default();
@@ -272,8 +257,6 @@ mod tests {
         assert_eq!(record.absent_in_corpus, 1);
     }
 
-    /// An unreachable definition is never evaluated, so no absent token can
-    /// reach it. Reporting `exposed` would claim a risk that cannot exist.
     #[test]
     fn an_unreachable_definition_is_inert_however_absent_the_attribute() {
         let coverage = coverage_of(&[token(&[(TokenAttributeIndex::Orth, "x")])]);
@@ -284,8 +267,6 @@ mod tests {
         );
     }
 
-    /// Zero admitted tokens makes every count zero. Reporting that as `clean`
-    /// would claim zero exposure on the strength of no evidence.
     #[test]
     fn an_empty_admitted_scope_is_unknown_not_clean() {
         let coverage = AttributeCoverage::default();
@@ -296,8 +277,6 @@ mod tests {
         );
     }
 
-    /// `inert` outranks `unknown`: unreachability holds whatever the corpus
-    /// contains, so it is the more specific true statement.
     #[test]
     fn an_unreachable_definition_under_an_empty_scope_is_inert_not_unknown() {
         let coverage = AttributeCoverage::default();

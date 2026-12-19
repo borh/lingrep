@@ -107,6 +107,7 @@ pub enum RuntimeRegime {
     Relations,
     /// Enumerates enhanced dependency graph-node and named-edge assignments.
     EnhancedRelations,
+    SpanPaths,
     /// Uses expression-level `&` intersection.
     Intersection,
     /// Uses bounded repetition `{n,m}`.
@@ -161,7 +162,7 @@ pub fn catalog_campaign_descriptors() -> Vec<CatalogDescriptor> {
     use RuntimeRegime::{
         AttributeKeyedPublication, BoundedRepeat, Capture, CaptureKeyedPublication, DecodeFloor,
         EnhancedRelations, Intersection, Lookaround, PolicyProgram, PublicationVolume,
-        RecordTransform, RegexPredicate, Relations, SameAs,
+        RecordTransform, RegexPredicate, Relations, SameAs, SpanPaths,
     };
 
     [
@@ -211,6 +212,7 @@ pub fn catalog_campaign_descriptors() -> Vec<CatalogDescriptor> {
             "patterns/argument-structure/wo-predicate-dependency.lx",
             Substantive,
             &[
+                SpanPaths,
                 Relations,
                 Capture,
                 CaptureKeyedPublication,
@@ -398,7 +400,7 @@ pub fn catalog_campaign_descriptors() -> Vec<CatalogDescriptor> {
         (
             "patterns/phrase-structure/npcmj-constructions.lx",
             Substantive,
-            &[Capture, CaptureKeyedPublication][..],
+            &[SpanPaths, Capture, CaptureKeyedPublication][..],
             "NPCMJ phrase spans by function, empty category and content head",
         ),
         (
@@ -410,7 +412,7 @@ pub fn catalog_campaign_descriptors() -> Vec<CatalogDescriptor> {
         (
             "patterns/processing/reading-predictors.lx",
             Substantive,
-            &[Relations, Capture, CaptureKeyedPublication, AttributeKeyedPublication, RegexPredicate, BoundedRepeat][..],
+            &[SpanPaths, Relations, Capture, CaptureKeyedPublication, AttributeKeyedPublication, RegexPredicate, BoundedRepeat][..],
             "orthographic predictors, bunsetsu spans and ordered case-marked adnominal clause candidates",
         ),
     ]
@@ -418,7 +420,7 @@ pub fn catalog_campaign_descriptors() -> Vec<CatalogDescriptor> {
     .map(|(path, role, regimes, description)| CatalogDescriptor {
         path,
         role,
-        binding: if regimes.contains(&RuntimeRegime::Relations) {
+        binding: if regimes.contains(&Relations) || regimes.contains(&SpanPaths) {
             CampaignBinding::ConlluSyntax
         } else {
             CampaignBinding::UnidicMorphology

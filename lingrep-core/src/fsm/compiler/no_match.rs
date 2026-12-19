@@ -709,17 +709,7 @@ fn attribute_test<S: TokenSequence + ?Sized>(
 pub(super) fn value_test(expected: &AttrValueType, actual: AttributeValueRef<'_>) -> bool {
     use AttributeValueRef::{Scalar, StringSet};
     match (expected, actual) {
-        (AttrValueType::Single(expected), Scalar(actual)) => actual == expected,
-        (AttrValueType::OneOf(expected), Scalar(actual)) => {
-            expected.iter().any(|candidate| candidate == actual)
-        }
-        (AttrValueType::NotIn(excluded), Scalar(actual)) => {
-            excluded.iter().all(|candidate| candidate != actual)
-        }
-        (AttrValueType::Contains(needle), Scalar(actual)) => actual.contains(needle.as_str()),
-        (AttrValueType::NotContains(needle), Scalar(actual)) => !actual.contains(needle.as_str()),
-        (AttrValueType::Regex(regex), Scalar(actual)) => regex.is_match(actual),
-        (AttrValueType::NotRegex(regex), Scalar(actual)) => !regex.is_match(actual),
+        (test, Scalar(actual)) => test.matches_scalar(actual),
         (AttrValueType::SetHas(expected), StringSet(actual)) => {
             actual.iter().any(|value| value == expected)
         }

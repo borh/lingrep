@@ -346,10 +346,11 @@ fn normalized_literals(output: &lingrep_core::fsm::CompileOutput) -> Vec<&str> {
 }
 
 #[test]
-fn a_set_that_only_surface_reads_does_not_report_normalized_literal() {
+fn exact_set_references_do_not_report_normalized_literal() {
     for references in [
         "p := [surface in @S].",
         "p := [surface not in @S].",
+        "p := x:[] where span(c, $x[feature in @S]).",
         "p := [surface in @S] [surface not in @S].\nq := [!(surface in @S)].",
         "test T := surface in @S.\np := [@T].",
         "p := (?<v> [upos=VERB]) where $v -[obj]-> [surface in @S].",
@@ -370,6 +371,7 @@ fn a_set_another_attribute_reads_reports_normalized_literal_at_its_member() {
     for references in [
         "p := [lemma in @S].",
         "p := [lemma not in @S].",
+        "p := x:[lemma in @S] where span(c, $x[memo not in @S]).",
         "p := [text in @S].",
         "p := [conllu.feats has any @S].",
         "p := [surface in @S].\nq := [lemma in @S].",

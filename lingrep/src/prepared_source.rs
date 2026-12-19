@@ -14,9 +14,6 @@ use lingrep_core::corpus::{
 };
 use lingrep_corpus::SourceObservation;
 
-/// The prepared build's document cursor: the generic Markdown/plain walk,
-/// or the BCCWJ inventory (one document stream per zip; the entries are the
-/// admitted documents, the zip is the discovered source).
 enum PreparedDiscovery {
     Generic(Box<CorpusDiscovery>),
     Bccwj {
@@ -36,9 +33,6 @@ impl PreparedDiscovery {
     fn finish(self) -> Result<DiscoveryReport, DiscoveryError> {
         match self {
             Self::Generic(discovery) => discovery.finish(),
-            // The digest the builder's discovered-source registration
-            // derives (`discovery_digest`) — the report check in
-            // `finish_guarded` compares against exactly this value.
             Self::Bccwj { cursor, .. } => Ok(cursor.report()),
         }
     }
@@ -103,9 +97,6 @@ impl PreparedBuildEvents {
         document: &SourceDocument,
     ) -> io::Result<Box<dyn Iterator<Item = io::Result<CorpusEvent>> + Send>> {
         if let Some(PreparedDiscovery::Bccwj { cursor, stream }) = &self.discovery {
-            // The zip is recovered from the document's own ordinal rather
-            // than stashed by the producer for the consumer, so there is no
-            // order-dependent channel between `next_document` and here.
             return stream.open(&self.observation, None, cursor.zip_for(document)?);
         }
         crate::direct_source::open_corpus_document(
@@ -118,10 +109,8 @@ impl PreparedBuildEvents {
         )
     }
 
-    /// Prefixes a reader error with the document it came from.
-    ///
-    /// The `ErrorKind` is preserved: callers classify on it, and a reader's
-    /// `InvalidData` must not become `Other` on the way to being readable.
+    /// Prefixes `error` with the active document name while preserving `error.kind()` for downstream
+    /// classifiers.
     fn name_source(&self, error: io::Error) -> io::Error {
         let Some(name) = self.current_document.as_deref() else {
             return error;
@@ -136,9 +125,7 @@ impl Iterator for PreparedBuildEvents {
     fn next(&mut self) -> Option<Self::Item> {
         loop {
             if let Some(event) = self.current.as_mut().and_then(Iterator::next) {
-                // Only this branch is named. Discovery's own errors below carry
-                // their own logical path and downcast to `DiscoveryError`,
-                // which re-wrapping would erase.
+                // Do not wrap discovery errors below: callers downcast them to `DiscoveryError`.
                 return Some(event.map_err(|error| self.name_source(error)));
             }
             self.current = None;
@@ -157,7 +144,7 @@ impl Iterator for PreparedBuildEvents {
                     let discovery = self
                         .discovery
                         .take()
-                        .expect("open discovery was just borrowed");
+                        .expect("discovery is Some on this branch");
                     match discovery.finish() {
                         Ok(report) => {
                             self.report = Some(report);
@@ -178,8 +165,6 @@ pub(crate) fn corpus_format_for_validated_root(
     override_format: Option<CorpusFormat>,
 ) -> CorpusFormat {
     if is_directory {
-        // A directory defaults to Markdown; an explicit override selects a
-        // supported CoNLL-U tree or the BCCWJ distribution root.
         override_format.unwrap_or(CorpusFormat::Markdown)
     } else {
         lingrep_core::corpus::resolve_input_format(Some(root), override_format)

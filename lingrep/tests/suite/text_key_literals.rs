@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used)]
-//! `text` literals the key fold changes, over a corpus whose `text` is the
-//! folded key and over one whose `text` is not.
+//! `text` literals that the key fold changes, over corpora with folded and
+//! unfolded `text`.
 
 use std::path::{Path, PathBuf};
 use std::process::Output;
@@ -105,8 +105,6 @@ fn folded_text_literals_preserve_records_and_regexes_use_the_authored_spelling()
     }
 }
 
-/// CoNLL-U publishes FORM as `surface` and its folded key as `text`, so a
-/// folded literal finds both spellings and the run reports no unfolded `text`.
 #[test]
 fn over_conllu_a_folded_text_literal_finds_every_spelling_of_form() {
     let directory = TempDir::new().unwrap();
@@ -168,8 +166,6 @@ fn over_conllu_a_folded_text_literal_finds_every_spelling_of_form() {
     );
 }
 
-/// Sudachi reads the folded view of the source, publishes the exact source
-/// as `surface`, and its `text` is the folded key the literals compile to.
 #[test]
 #[ignore = "requires the fixed Sudachi core dictionary"]
 fn over_sudachi_a_folded_text_literal_finds_the_written_spelling() {
@@ -216,7 +212,7 @@ fn over_sudachi_a_folded_text_literal_finds_the_written_spelling() {
 }
 
 #[test]
-fn check_names_the_fold_and_fingerprints_the_authored_spellings() {
+fn check_reports_the_fold_and_fingerprints_the_authored_spellings() {
     let directory = TempDir::new().unwrap();
     let check = |source: &str| {
         let catalog = write(directory.path(), "g.lx", source);

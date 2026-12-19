@@ -6,7 +6,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use crate::support::{dict_path, lingrep_without_dictionary, parse_jsonl};
 
 #[test]
-fn discover_names_annotations_and_question_documents() {
+fn discover_lists_annotations_and_question_documents() {
     let directory = tempfile::tempdir().unwrap();
     let source = directory.path().join("sample.conllu");
     let artifact = directory.path().join("sample.lingcorpus");
@@ -583,10 +583,8 @@ fn doctor_runs_explicit_probes_in_order_after_independent_failures() {
     }
 }
 
-/// The binding probe reads the corpus's stored schema, so `doctor` names the
-/// exact attributes a `matches` run over this pair would warn about.
 #[test]
-fn doctor_binding_probe_names_unavailable_attributes() {
+fn doctor_binding_probe_reports_unavailable_attributes() {
     let temp = tempfile::tempdir().unwrap();
     let input = temp.path().join("one.conllu");
     std::fs::write(
@@ -1163,7 +1161,7 @@ fn describe_lists_json_exactly_for_commands_that_accept_json() {
 }
 
 #[test]
-fn self_upgrade_refuses_an_unmanaged_binary_before_fetching() {
+fn self_upgrade_rejects_an_unmanaged_binary_before_fetching() {
     let output = lingrep_without_dictionary()
         .args(["self", "upgrade"])
         .env(

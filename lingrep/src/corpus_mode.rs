@@ -1,13 +1,7 @@
-//! Which corpus a query reads: ROOT directly, or a prepared artifact.
+//! Selects whether a query reads `ROOT` directly or opens a prepared artifact.
 //!
-//! Filesystem queries analyze ROOT directly by default. `--cache` explicitly
-//! requests reuse of a compatible prepared artifact beside ROOT, or creation
-//! when none exists. Stdin has no reopenable name and cannot be cached.
-//!
-//! Resolution happens before query execution. For `--cache`, it observes ROOT
-//! in full to derive the exact source identity, then states the same build
-//! request `corpus build` states. The two agree on which artifact answers to a
-//! source by construction rather than by convention.
+//! Filesystem queries analyze `ROOT` directly by default; `--cache` hashes `ROOT` to reuse or
+//! build a compatible artifact beside it using the same build request as `corpus build`.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -21,20 +15,13 @@ use crate::output::sanitize_terminal;
 use crate::presentation::{OutputMode, ProgressMode};
 use crate::terminal::TerminalArbiter;
 
-/// Which corpus the run will read, and how that was decided.
+/// Selected corpus artifact (if any) and how it was chosen.
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct ResolvedCorpus {
     /// The artifact to read, or `None` to analyze ROOT directly.
     pub corpus: Option<PathBuf>,
-    /// How the corpus was chosen.
-    ///
-    /// *Which* corpus answered is already in the run record: `RunCorpus`
-    /// distinguishes `prepared` — with the artifact's own source and analysis
-    /// identity — from `direct`, and everything a consumer must treat
-    /// differently between the two paths follows from that distinction rather
-    /// than from this one. So this is reported to a person, not to the
-    /// protocol, and no contract moves.
+    /// How the corpus was selected (for human status output; protocol records use `RunCorpus`).
     pub origin: CorpusOrigin,
 }
 
@@ -52,11 +39,10 @@ pub enum CorpusOrigin {
     Temporary,
 }
 
-/// Decides which corpus a query reads, before any reading begins.
+/// Selects whether a query reads a prepared artifact or analyzes `ROOT` directly, writing status
+/// output to stderr as configured.
 ///
-/// `markdown` is the query's own section policy: it decides which lines become
-/// sentences at all, so it is part of what the artifact *is* and reaches the
-/// identity this resolution matches against.
+/// `markdown` is hashed into the source identity matched by `--cache`.
 pub fn resolve(
     input: &QueryInputArgs,
     cache: &CacheArgs,
@@ -66,8 +52,6 @@ pub fn resolve(
     output: OutputMode,
 ) -> Result<ResolvedCorpus, CliError> {
     let resolved = decide(input, cache, markdown, config, terminal, output)?;
-    // A human-format run that creates an artifact prints its path in every
-    // `--progress` mode.
     if let (Selection::Prepared(path), OutputMode::Human) = (&resolved, output) {
         config
             .stderr
@@ -190,18 +174,18 @@ pub(crate) fn resolve_matching(
     }))
 }
 
-/// What the decision settles without reading anything.
+/// Resolution outcome determined from CLI arguments before opening any corpus.
 #[derive(Debug)]
 pub(crate) enum Preflight {
     Direct,
     Addressed(PathBuf),
-    /// Not settled: look beside this root for a matching artifact.
+    /// Look beside this root for a matching artifact.
     Search(PathBuf),
-    /// Not settled: `--corpus` is spelled as a corpus name.
+    /// `--corpus` parses as a saved corpus name.
     Named(crate::corpus_store::Reference),
 }
 
-/// Settles explicit/direct inputs and identifies named roots that may be cached.
+/// Classifies explicit and direct inputs before reading the filesystem.
 pub(crate) fn preflight(input: &QueryInputArgs, cache: &CacheArgs) -> Result<Preflight, CliError> {
     if let Some(reference) = input
         .corpus
@@ -290,7 +274,7 @@ mod tests {
     }
 
     #[test]
-    fn default_declines_an_artifact_without_looking_for_one() {
+    fn default_mode_resolves_filesystem_root_directly() {
         let args = input(Some("corpus.jsonl"));
         assert!(matches!(
             preflight(&args, &CacheArgs::default()).unwrap(),
@@ -298,7 +282,6 @@ mod tests {
         ));
     }
 
-    /// A filesystem root is cached only when requested.
     #[test]
     fn cache_searches_for_a_filesystem_root() {
         let args = input(Some("corpus.jsonl"));

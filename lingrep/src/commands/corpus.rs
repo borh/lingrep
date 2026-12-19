@@ -1,4 +1,4 @@
-//! Live and stored corpus inventory commands.
+//! Live and stored corpus commands (`inventory`, `build`, `list`, `inspect`, `render`).
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -188,22 +188,14 @@ pub fn run_render(
     Ok(CommandOutcome::Success)
 }
 
-/// Whether publishing the artifact is the run's own terminating act.
-///
-/// [`TerminalArbiter::try_claim_completion`](crate::terminal::TerminalArbiter::try_claim_completion)
-/// is a one-shot latch: it exists to make completion and a signal mutually
-/// exclusive, so exactly one of them decides the exit status. A run therefore
-/// has one completion to claim, and it belongs to whatever the run's last act
-/// is.
+/// Controls whether artifact publication claims the process's single
+/// [`TerminalArbiter::try_claim_completion`](crate::terminal::TerminalArbiter::try_claim_completion) latch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PublicationRole {
-    /// `corpus build`: publishing the artifact *is* the run's completion.
+    /// Claims terminal completion on artifact commit (used by `corpus build`).
     RunCompletion,
-    /// A query preparing its own corpus: publishing is an intermediate commit
-    /// and the run still owes an answer. Claiming the terminal here would
-    /// spend the run's one completion on the artifact, leaving the answer with
-    /// nothing to claim — which reports the query as cancelled, prints
-    /// nothing, and exits non-zero.
+    /// Checks cancellation without claiming completion so a downstream query
+    /// response can claim the latch.
     IntermediateCommit,
 }
 
@@ -216,12 +208,12 @@ pub(crate) struct BuildRequest {
     pub token_labels: Option<String>,
 }
 
-/// Resolves the prepared artifact for one request, building it when asked.
+/// Resolves a matching prepared artifact for `request`, building it when
+/// `create` is true.
 ///
-/// Returns the artifact and whether it was reused or published by this call.
-/// `Ok(None)` means either the run was cancelled, or `create` was false and no
-/// matching artifact exists — which the caller distinguishes by asking the
-/// terminal, because only one of the two is a reason to stop.
+/// Returns `Ok(None)` if cancelled or if `create` is false and no matching
+/// artifact exists; callers check `terminal.cancellation().is_cancelled()` to
+/// distinguish the two.
 pub(crate) fn ensure_artifact(
     request: &BuildRequest,
     config: &ExecutionCliConfig,
@@ -259,8 +251,6 @@ pub(crate) fn ensure_artifact(
     )?;
     let (destination, expected_analysis) = match resolved {
         None => return Ok(None),
-        // Nothing to build: an artifact of this exact identity already sits
-        // beside the source.
         Some(Destination::Reuse(path)) => return Ok(Some(EnsuredArtifact::Reused(path))),
         Some(Destination::Fresh { path, expected }) => (path, expected),
     };
@@ -318,23 +308,10 @@ pub(crate) fn ensure_artifact(
     .map_err(|error| execution_discovery_error(&error))?;
     let mut admitted = AdmittedCorpus::new(events);
 
-    // Read a bounded window of events, analyze the whole window across lanes,
-    // then replay it into the builder in exactly the order it was read.
-    //
-    // The two halves are separated because only one of them parallelizes:
-    // analysis is per-sentence and independent, while every builder call is
-    // ordered — a document must register before its sentences, and each
-    // sentence's stored location is assigned as it is pushed. Buffering the
-    // reader's *interleaving* rather than just its events is what keeps the
-    // replay faithful: a drained source registers exactly where it did before.
-    //
-    // Bound metadata and structural events as well as text, including a run
-    // of empty divisions. Shared active division metadata remains bounded by
-    // admission independently of this window.
-    //
-    // Reading, analysis and replay each run on their own thread, one window
-    // apart. Neither channel has a buffer, so at most three windows are
-    // resident: one read, one analyzed and one being replayed.
+    // Three-stage pipeline (read -> parallel analyze -> ordered builder replay)
+    // over unbuffered channels; at most three event windows are resident.
+    // Preserving document/event interleaving in each window keeps builder
+    // registration and sentence locations in input order.
     let completed = std::thread::scope(|scope| -> Result<bool, CliError> {
         let (window_sender, read_windows) = std::sync::mpsc::sync_channel::<Vec<BuildEntry>>(0);
         let (sender, windows) =
@@ -362,8 +339,6 @@ pub(crate) fn ensure_artifact(
                         },
                         build_input_error,
                     )?;
-                    // A closed channel means a later stage failed; its error
-                    // is the one returned.
                     if window_sender.send(window).is_err() {
                         break;
                     }
@@ -448,7 +423,7 @@ pub(crate) fn ensure_artifact(
             .map_err(CliError::Io)?;
 
         let analysis = (|| -> Result<bool, CliError> {
-            // Owned here so that returning closes both channels.
+            // Move both channel endpoints into this closure so early return unblocks the other threads.
             let (read_windows, sender) = (read_windows, sender);
             let mut active_physical: Option<SourceDocument> = None;
             for window in read_windows {
@@ -480,8 +455,7 @@ pub(crate) fn ensure_artifact(
             }
             Ok(true)
         })();
-        // Each stage is behind the one feeding it, so the error of the later
-        // stage is the earlier one in input order.
+        // Join downstream stages first so an earlier input-order error takes precedence over a closed-channel break.
         replay
             .join()
             .unwrap_or_else(|panic| std::panic::resume_unwind(panic))?;
@@ -498,9 +472,6 @@ pub(crate) fn ensure_artifact(
     if terminal.cancellation().is_cancelled() {
         return Ok(None);
     }
-    // Before publication, and on stderr regardless of `--progress`: this is not
-    // progress, it is a statement that the artifact about to be written is not
-    // a faithful copy of its source.
     let (events, _) = admitted.into_parts();
     let discovery = events
         .into_discovery_report()
@@ -520,8 +491,6 @@ pub(crate) fn ensure_artifact(
         || !terminal.cancellation().is_cancelled(),
         || match role {
             PublicationRole::RunCompletion => terminal.try_claim_completion(),
-            // Check cancellation before the rename. Keep completion
-            // available to the command that will return the result.
             PublicationRole::IntermediateCommit => !terminal.cancellation().is_cancelled(),
         },
     )?;
@@ -540,8 +509,6 @@ pub(crate) fn ensure_artifact(
     Ok(Some(EnsuredArtifact::Prepared(destination)))
 }
 
-/// The analysis inputs `corpus build` derives for one request, before it
-/// reads the source.
 pub(crate) struct BuildInputs {
     pub validated: lingrep_core::corpus::ValidatedCorpusRoot,
     pub reader_config: CorpusReadConfig,
@@ -569,8 +536,6 @@ pub(super) fn validate_build_root(
     Ok((validated, format))
 }
 
-/// Validates the root and resolves its reader and analyzer as `corpus build`
-/// does, loading the analyzer's resources.
 pub(crate) fn resolve_build_inputs(
     request: &BuildRequest,
     config: &ExecutionCliConfig,
@@ -607,10 +572,6 @@ pub(crate) fn resolve_build_inputs(
         .as_ref()
         .map(|labels| labels.descriptor(base_descriptor, &schema));
     let descriptor = annotated.as_ref().unwrap_or(base_descriptor);
-    // The dictionary fingerprint is a recorded inspection fact, not an
-    // identity input: the descriptor below already covers every resource that
-    // reaches output, and keying on the fingerprint alone is what let two
-    // Sudachi split modes address one artifact.
     let analysis = AnalysisInputs::with_token_schema(
         reader,
         lingrep_corpus::AdmissionIdentity::current(),
@@ -630,8 +591,6 @@ pub(crate) fn resolve_build_inputs(
     })
 }
 
-/// Whether automatic artifact resolution reused an existing artifact or
-/// published a new one.
 pub(crate) enum EnsuredArtifact {
     Reused(PathBuf),
     Prepared(PathBuf),
@@ -645,31 +604,16 @@ impl EnsuredArtifact {
     }
 }
 
-/// Where one `corpus build` run will publish, decided before any tokenizing
-/// work begins.
 enum Destination {
-    /// The run builds and publishes there.
     Fresh {
         path: PathBuf,
         expected: Option<AnalysisIdentity>,
     },
-    /// The canonical path already holds an artifact of this exact identity,
-    /// so the run has nothing left to do but report it.
     Reuse(PathBuf),
 }
 
-/// Resolves the publication destination, reusing a matching canonical artifact.
-///
-/// An explicit `--output` is taken as spelled and always [`Destination::Fresh`];
-/// the commit-time no-replace rename remains the sole guarantee that an existing
-/// artifact is never overwritten, and this function neither relaxes nor relies
-/// on anything but it. An omitted `--output` names the canonical
-/// content-addressed destination, which is only knowable once the source has
-/// been observed — and, when that destination already exists, is answered
-/// without a build.
-///
-/// `Ok(None)` means observation was cancelled before a canonical name could be
-/// derived, as it does for [`observe_root`].
+/// Resolves the output path, reusing an existing artifact of the same identity
+/// when `output` is `None`; returns `Ok(None)` on cancellation.
 #[allow(clippy::too_many_arguments)]
 fn resolve_destination(
     output: Option<&Path>,
@@ -701,18 +645,12 @@ fn resolve_destination(
     let expected = derive_analysis_identity(&observed, analysis);
     let destination = destination_for_analysis(root, &expected)?;
 
-    // Path existence is not the question: an artifact whose recorded identity
-    // matches can sit under a name this build would not derive, and checking
-    // whether the canonical path exists would rebuild it as a duplicate sibling.
-    // So the directory beside the source is scanned once, matching each candidate
-    // by its own recorded identity.
+    // Scan sibling artifacts by recorded identity rather than path name so existing realizations under alternate names are reused.
     let directory = lingrep_corpus::containing_directory(&destination);
     let report = SiblingScan::scan(directory).map_err(|error| {
         CliError::Corpus(format!("cannot scan for prepared realizations: {error}"))
     })?;
     for (path, error) in &report.diagnostics {
-        // A damaged sibling is reported and stepped over. It must not fail
-        // this build, and it must not hide the realizations beside it.
         config
             .stderr
             .diagnostic(|writer| {
@@ -792,10 +730,6 @@ fn resolve_destination(
             expected: Some(expected),
         })),
         BuildOutcome::ContradictoryDestination(path) => {
-            // The canonical name is a digest over everything below, so
-            // whatever disagrees, the analysis identity disagrees. Naming the
-            // specific field as well is what turns "some identity is wrong"
-            // into something an operator can act on.
             let detail = report
                 .realizations
                 .iter()
@@ -819,7 +753,6 @@ fn resolve_destination(
     }
 }
 
-/// The default artifact destination for this source and analysis.
 pub(crate) fn canonical_destination(
     root: &Path,
     observed: &ObservedSources,
@@ -846,11 +779,8 @@ fn destination_for_analysis(
     ))
 }
 
-/// Names, deterministically, what distinguishes a sibling from this request.
-///
-/// Ordered so the report is reproducible over unchanged bytes, and phrased so
-/// an identity-scheme difference is never reported as an analyzer difference:
-/// the two artifacts may be the same analysis, addressed two ways.
+/// Formats differing analysis dimensions in deterministic order and separates
+/// identity-scheme differences from analyzer semantics.
 fn describe_difference(
     sibling: &lingrep_corpus::SiblingRealization,
     analysis: &AnalysisInputs,
@@ -870,14 +800,11 @@ fn describe_difference(
         differences.push("token schema");
     }
     if differences.is_empty() {
-        // Everything semantic agrees, so the only thing left is how the
-        // address was derived.
         return format!("identity derivation only: {:?}", sibling.scheme);
     }
     differences.join(", ")
 }
 
-/// Reports a published or reused artifact as `corpus inspect` reports it.
 async fn report_artifact(
     artifact: PathBuf,
     output: OutputMode,
@@ -899,7 +826,6 @@ async fn report_artifact(
     .await
 }
 
-/// Analyzes every sentence in one read window without changing its text.
 fn analyze_window(
     window: &[BuildEntry],
     active: Option<&SourceDocument>,
@@ -1314,18 +1240,8 @@ async fn inspect_artifact(
     })
 }
 
-/// Preflight source observation used to name a canonical artifact before the
-/// build: consumes the bounded event stream once, tokenizing nothing. The
-/// analysis identity — and therefore the destination — is only knowable after
-/// the source has been observed, so this pass is the price of a
-/// content-addressed default. `Ok(None)` means the run was cancelled.
-///
-/// The preflight registers nothing, but it must still drain the discovered-
-/// document queue: `PreparedBuildEvents::next` pushes one entry per document
-/// onto an unbounded queue, so leaving it unread grows it across the whole
-/// traversal. The drain-then-break ordering matches `build_artifact`'s own
-/// loop: a trailing document that yields no events is enqueued by the same
-/// `next()` call that reports end of stream.
+/// Observes source content without tokenizing to derive a canonical artifact
+/// identity; returns `Ok(None)` on cancellation.
 pub(crate) fn observe_root(
     root: &Path,
     config: &ExecutionCliConfig,
@@ -1352,6 +1268,9 @@ pub(crate) fn observe_root(
             return Ok(None);
         }
         let event = events.next().transpose().map_err(build_input_error)?;
+        // Drain discovered documents before checking EOF: `PreparedBuildEvents::next`
+        // enqueues documents into an unbounded queue, including trailing empty documents
+        // on the EOF call.
         let discovered = events.take_documents();
         let drained = discovered.len() as u64;
         discovered.into_iter().for_each(&mut *on_document);
@@ -1371,7 +1290,7 @@ pub(crate) fn observe_root(
     let observed = observation.finish().map_err(CliError::corpus)?;
     if observed.document_count() != discovery.inventory.documents {
         return Err(CliError::Corpus(
-            "observed document count disagrees with the discovery inventory".into(),
+            "observed document count does not match the discovery inventory".into(),
         ));
     }
     Ok(Some(observed))
@@ -1397,8 +1316,6 @@ fn run_sources_to<W: Write>(
     let validated = CorpusDiscovery::validate_root(&args.root, config.traversal.clone())
         .map_err(|error| execution_discovery_error(&error))?;
     let format = if validated.is_directory() {
-        // A directory defaults to Markdown; an explicit override selects a
-        // supported CoNLL-U tree or the BCCWJ distribution root.
         args.input_format.unwrap_or(CorpusFormat::Markdown)
     } else {
         resolve_input_format(Some(&args.root), args.input_format)
@@ -1476,17 +1393,8 @@ impl SourceDiscovery for GenericSourcesDiscovery {
     }
 }
 
-/// The BCCWJ `corpus inventory` cursor: one `SourceData` per inventory
-/// **zip**, byte-sorted. Context files are not sources — they are identity
-/// inputs, reported nowhere here.
-///
-/// The unit is the zip because that is the unit this command's own
-/// completion record counts, and the unit every other format uses:
-/// `sources` lists what was discovered, not what was admitted from it, the
-/// same way it lists a JSONL file rather than its records. Streaming one row
-/// per zip *entry* while reporting `documents = <zip count>` made the
-/// listing and the completion line disagree on a real distribution by four
-/// orders of magnitude.
+/// Emits one `SourceData` per discovered BCCWJ zip archive to match the
+/// completion record's document count; context files are omitted.
 struct BccwjSourcesDiscovery(crate::bccwj_seam::BccwjCursor);
 
 impl BccwjSourcesDiscovery {

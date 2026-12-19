@@ -1,10 +1,7 @@
-//! Per-attribute presence over the admitted tokens, and the authored
-//! exclusions that presence exposes.
+//! Per-attribute presence over admitted tokens and the exclusions exposed by absent attributes.
 //!
-//! Shares `tokenize`'s token source and the query scope machinery. It reads
-//! the **unprojected** prepared source: projecting
-//! `required_attributes` — used by `summarize` — would report every
-//! unprojected attribute absent.
+//! Reads the unprojected prepared source because projecting `required_attributes` reports every
+//! unprojected attribute as absent.
 
 pub(crate) mod report;
 
@@ -43,8 +40,6 @@ pub fn run(
         ));
     }
 
-    // Compiled before any input is opened: a broken catalog is a usage error,
-    // not a run that reads a corpus and then fails.
     let catalog = args
         .catalog
         .catalog_input()
@@ -137,9 +132,6 @@ pub fn run(
         }
         presentation_progress.finish();
 
-        // Every count is final before the first record is written: this is an
-        // aggregate, and a partially-observed corpus cannot answer "is this
-        // attribute absent anywhere?".
         let source_stats = stream.source.into_stats();
         let scope_report = stream.scope.report_after_run(
             scope_clause.as_ref(),

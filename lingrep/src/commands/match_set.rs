@@ -86,7 +86,7 @@ pub(super) fn save(
     let identity = artifact.recorded_identity();
     let artifact_digest = identity.digest();
     let staging = StagingDirectory::create_beside(destination)?
-        .ok_or_else(|| invalid("the match set destination needs a file name"))?;
+        .ok_or_else(|| invalid("the match set destination requires a file name"))?;
     {
         let mut records = BufWriter::new(File::create(staging.join(RECORDS))?);
         let mut groups = BufWriter::new(File::create(staging.join(GROUPS))?);

@@ -488,13 +488,18 @@ impl CompiledCatalog {
         for definition in &parts.execution {
             for constraint in &definition.annotation_constraints {
                 match constraint {
-                    BoundAnnotationConstraint::Relation { .. } => document_links.relations = true,
+                    BoundAnnotationConstraint::Relation { filter, .. } => {
+                        document_links.relations = true;
+                        document_links.check_observation |= filter.polarity
+                            == crate::fsm::compiler::model::RelationPolarity::Negative;
+                    }
                     BoundAnnotationConstraint::SharedEntity { .. } => {
                         document_links.entity_memberships = true
                     }
                     _ => {}
                 }
-                document_links.peer_tokens |= constraint.peer_test().is_some();
+                document_links.peer_tokens |= constraint.peer_test().is_some()
+                    || constraint.document_bindings().next().is_some();
                 let Some(kind) = constraint.span_kind() else {
                     continue;
                 };

@@ -137,6 +137,9 @@ impl CompiledCatalog {
         K: Into<AttributeKey>,
     {
         let mut required: Vec<AttributeKey> = self.required_attributes();
+        if self.document_link_requirements().peer_tokens {
+            required.extend(crate::token_match::display_surface_attributes(schema));
+        }
         required.extend(additional.into_iter().map(Into::into));
         required.sort_unstable();
         required.dedup();

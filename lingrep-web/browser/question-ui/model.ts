@@ -18,7 +18,14 @@ export const textOf = (tokens:readonly Token[]):string => tokens.map((token,at)=
 export const textAround = (tokens:readonly Token[],start:number,end:number):readonly [string,string,string] => [textOf(tokens.slice(0,start))+(start>0&&start<end&&tokens[start]?.space_before?' ':''),textOf(tokens.slice(start,end)),(end>start&&tokens[end]?.space_before?' ':'')+textOf(tokens.slice(end))];
 export const attributeMembers = (value:AttributeValue|undefined):readonly string[] => value===undefined?[]:typeof value==='string'?[value]:value;
 export interface GraphNode { readonly node_kind: string; readonly token_index?: number; }
-export type GraphBinding = { readonly binding_kind: 'measure'; readonly name: string; readonly value: number | null; readonly status: 'ok' | 'empty' | 'unavailable' | 'invalid_tree' } | { readonly binding_kind: 'count'; readonly name: string; readonly value: number | null } | { readonly binding_kind: 'node'; readonly name: string; readonly node: GraphNode } | { readonly binding_kind: 'edge'; readonly name: string; readonly head: GraphNode; readonly dependent: GraphNode; readonly relation: string };
+export type DocumentEndpoint =
+  | {readonly kind:'referent';readonly referent:string}
+  | {readonly kind:'span';readonly sentence_ordinal:number;readonly span_id:number;
+     readonly span?:{readonly start:number;readonly end:number;readonly surface:string}};
+type DocumentBinding =
+  | {readonly kind:'endpoint';readonly endpoint:DocumentEndpoint}
+  | {readonly kind:'edge';readonly edge:{readonly source:DocumentEndpoint;readonly target:DocumentEndpoint;readonly label:string;readonly edge_ordinal:number}};
+export type GraphBinding = {readonly binding_kind:'document';readonly name:string;readonly value:DocumentBinding} | { readonly binding_kind: 'measure'; readonly name: string; readonly value: number | null; readonly status: 'ok' | 'empty' | 'unavailable' | 'invalid_tree' } | { readonly binding_kind: 'count'; readonly name: string; readonly value: number | null } | { readonly binding_kind: 'node'; readonly name: string; readonly node: GraphNode } | { readonly binding_kind: 'edge'; readonly name: string; readonly head: GraphNode; readonly dependent: GraphNode; readonly relation: string };
 export interface MatchRecord {
   readonly sequence: number;
   readonly pattern: string;

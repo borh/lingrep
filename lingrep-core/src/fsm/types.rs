@@ -271,6 +271,41 @@ pub(crate) enum AttrValueType {
 }
 
 impl AttrValueType {
+    pub(crate) fn matches_scalar(&self, actual: &str) -> bool {
+        match self {
+            AttrValueType::Single(expected) => actual == expected,
+            AttrValueType::OneOf(expected) => expected.iter().any(|candidate| candidate == actual),
+            AttrValueType::NotIn(excluded) => excluded.iter().all(|candidate| candidate != actual),
+            AttrValueType::Contains(needle) => actual.contains(needle.as_str()),
+            AttrValueType::NotContains(needle) => !actual.contains(needle.as_str()),
+            AttrValueType::Regex(regex) => regex.is_match(actual),
+            AttrValueType::NotRegex(regex) => !regex.is_match(actual),
+            Self::SetHas(_) | Self::SetNotHas(_) | Self::SetHasAny(_) | Self::SetNotHasAny(_) => {
+                false
+            }
+        }
+    }
+
+    pub(crate) fn owned_bytes(&self) -> Option<usize> {
+        Some(match self {
+            AttrValueType::Single(value)
+            | AttrValueType::SetHas(value)
+            | AttrValueType::SetNotHas(value)
+            | AttrValueType::Contains(value)
+            | AttrValueType::NotContains(value) => value.len(),
+            AttrValueType::OneOf(values)
+            | AttrValueType::NotIn(values)
+            | AttrValueType::SetHasAny(values)
+            | AttrValueType::SetNotHasAny(values) => values.iter().try_fold(
+                values
+                    .len()
+                    .checked_mul(size_of::<compact_str::CompactString>())?,
+                |sum, value| sum.checked_add(value.len()),
+            )?,
+            AttrValueType::Regex(regex) | AttrValueType::NotRegex(regex) => regex.as_str().len(),
+        })
+    }
+
     pub(crate) fn required_kind(&self) -> Option<crate::token_match::AttributeKind> {
         use crate::token_match::AttributeKind;
         match self {

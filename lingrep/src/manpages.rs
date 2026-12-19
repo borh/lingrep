@@ -130,7 +130,7 @@ mod tests {
     use crate::protocol::diagnostic::RetryPolicy;
 
     #[test]
-    fn cleanup_failure_names_the_owned_partial_directory() {
+    fn cleanup_failure_includes_owned_partial_directory() {
         let error = cleanup_failure(
             Path::new("/tmp/owned-partial-pages"),
             &std::io::Error::other("page write failed"),

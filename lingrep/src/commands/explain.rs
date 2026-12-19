@@ -309,9 +309,6 @@ fn query(
 }
 
 fn resolve_catalog(cli: &Cli) -> Result<(Option<String>, Option<String>), CliError> {
-    // Optional catalog: `None` only when neither spelling was given. Falling
-    // through to the catch-all below would report no provenance for a run that
-    // compiles a catalog and reports exclusions from it.
     if let Command::Attributes(args) = &cli.command {
         return match args.catalog.catalog_input() {
             None => Ok((None, None)),

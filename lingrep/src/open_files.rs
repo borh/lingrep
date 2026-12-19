@@ -39,7 +39,7 @@ pub struct OpenFiles {
 }
 
 impl OpenFiles {
-    /// `None` where the limit or the open descriptors cannot be read.
+    /// Returns `None` if the open-file limit or `/dev/fd` cannot be read.
     pub fn current() -> Option<Self> {
         #[cfg(unix)]
         {
@@ -52,7 +52,7 @@ impl OpenFiles {
         None
     }
 
-    /// The files that can still be opened under the soft limit.
+    /// Returns the remaining file descriptors available under the soft limit.
     pub fn available(self) -> usize {
         self.limit.saturating_sub(self.open)
     }

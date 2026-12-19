@@ -271,11 +271,21 @@ compound := [luw.lemma=圧力勾配]+.
 `=` and `!=` take literals only, `in` and `not in` take sets, and `~` and `!~`
 take a literal (substring containment) or a regex (substring search).
 
+Separate the attribute and word operators with whitespace, as in
+`[upos not in {VERB, AUX}]`. Inside sets, a `#` comment between members
+continues to the end of its line. In `[miscset.tag has any]`, `any` is a
+literal. In `[miscset.tag has any @TAGS]`, it introduces the set.
+
 String-set attributes use `has` and `not has` with one literal, or `has any` and
 `not has any` with an inline or named set. The scalar modes are rejected for them
 at schema binding, except `~` and `!~`, which read either kind. Over a set they
 are existential, as `has` is: `~` holds when some entry satisfies it, `!~` when
 none does. Use `~` to find a MISC entry by prefix, such as GiNZA's `Inf=`.
+
+A leading slash after `~` or `!~` opens a regex. Close it on the same
+line. Use `\n` inside a regex to match a line feed. Write
+`[lemma ~ \u002Ftmp]` for a literal substring beginning with a slash.
+An exact slash literal such as `[text=/]` needs no escape.
 
 Regex values use Rust `regex` syntax, not PCRE, and match one attribute value; an
 invalid regex is `InvalidRegex`. A regex operand with `=` or `!=` is a compile
@@ -331,9 +341,9 @@ pipe. `PipeInBareValue` identifies the unspaced spelling. Use
 typographic quote forms and reports their escapes.
 
 The compiler applies NFC to literals, sets, and lexicon members, except
-in `surface` comparisons. `NormalizedLiteral` reports the spelling
+in `surface` comparisons and span property tests. `NormalizedLiteral` reports the spelling
 change. Duplicate decoded set members fail compilation. Distinct
-members with the same NFC form are valid in a `surface` set and
+members with the same NFC form are valid for exact spelling comparisons and
 collide on a normalized reference. A `text` fold can merge distinct
 NFC spellings into one match key.
 
@@ -497,7 +507,7 @@ lexicon is a compile error (`InvalidPolicyValue`).
 ### Paths between annotated spans
 
 Use `where span(layer, path)` for annotated spans. Each arrow follows
-one governor-to-dependent link. The body sets token order.
+one link and points from governor to dependent. The body sets token order.
 
 ```pattern
 subject_phrase := noun:[upos=NOUN] []* verb:[upos=VERB]
@@ -511,13 +521,40 @@ Add `@label` for an exact phrase label. Quote labels containing punctuation
 or leading or trailing spaces. Layers may be identifiers, dotted names,
 or strings.
 
-Put exact annotation predicates in brackets on an operand. Join them with
-`&` to require every property on the same span. KNP exposes `feature`,
-`memo`, and `dependency_type`; clauses can supply `head_source` as
-`declared` or `derived`. Predicate base phrases can supply `case_frame`
-and `unfilled_case`. A missing annotation fails its predicate.
+Put property tests in brackets on a span operand. Join them with `&` to
+require one span to pass every test. Different entries on that span can
+satisfy different tests. `feature` and `unfilled_case` can repeat.
+`memo`, `dependency_type`, `case_frame` and `head_source` are optional
+single values.
+
+| Test | Passes when at least one value… |
+| --- | --- |
+| `feature="hidden"` | equals the literal |
+| `memo ~ "draft"` | contains the literal substring |
+| `memo ~ /^draft/` | matches the Rust regex |
+| `head_source in {declared, derived}` | equals an inline member |
+| `feature in @ROLE` | equals a member of the named set |
+
+Use `!=`, `!~` or `not in` to require **no matching value**. A span with
+both `hidden` and another feature fails `feature!="hidden"`. A span with
+no features passes it. The span itself must still exist. Token attributes
+differ here. Missing token fields fail both polarities and token string
+sets use `has any`.
+
+Each comparison preserves the decoded spelling. Quote punctuation in
+inline members, as in `feature in {"function=SBJ", "function=OB1"}`.
+Named sets use the usual set declaration syntax. Quoted search strings
+are literal, including slashes. Regexes search within each value unless
+anchored. In this NPCMJ example, the anchors exclude only a complete
+direct-child annotation with the trace marker `*T*`.
 
 ```pattern
+set ROLE := {function=SBJ, function=OB1}.
+argument := (?<a> []+) where span(phrase, $a.whole[feature in @ROLE]).
+
+gapless := (?<c> []+) where span(npcmj.phrase,
+    $c.whole[feature="category=IP-REL" & feature !~ /\Acovert=\S+ \*T\*\z/]).
+
 parallel := d:[] []* g:[]
   where span(bunsetsu, $g.head -["P"]-> $d.head[feature="並列"]).
 
@@ -529,6 +566,21 @@ A labeled arrow tests the dependency type on its dependent span. KNP
 records `D`, `P`, `A`, and `I`. The arrow requires a governor link.
 An explicitly annotated root can still satisfy an operand's
 `dependency_type` predicate.
+
+For a phrase inventory, ordinary selection keeps the longest passing interval
+at each start. To include shorter nested phrases starting at the same token,
+use `ling --json matches --raw-matches --candidates` with a whole-span capture
+such as `(?<c> []+) where span(npcmj.phrase, $c.whole[feature="category=IP-ADV" & feature="function=CONJ"])`.
+Count the match records. Two annotations over the identical token interval
+still yield one interval.
+
+Use `<- @label ->` for two distinct children of the same parent span.
+Two parents with identical labels still count as different parents.
+To reverse the word order, swap the captures in the body.
+
+```pattern
+pair := a:[] []* b:[] where span(phrase, $a.head@NP <- @S -> $b.head@VP).
+```
 
 Two edges in one path share the middle span. Separate clauses match
 witnesses independently, so overlapping spans can satisfy separate
@@ -600,6 +652,15 @@ A token test on the other endpoint, as in `argument:[lemma=本]`, checks
 the head word of a span endpoint, wherever the endpoint's sentence is in
 the document. A span without a head word, and an external referent, fail
 any test other than `[]`.
+
+Use `not relation(pas, $p.head -["ガ"]-> _)` to require an annotated
+predicate without a matching outgoing link. Put the capture on the right
+to check incoming links. Negation accepts the same label and property
+filters and cannot bind an edge or peer. It checks resolved links in scope,
+including external referents. An unresolved or out-of-scope link supplies
+no witness. The anchor must match a span and the sentence must have a
+relation record covering the layer or an incident edge in that layer.
+A record without a list of observed layers leaves the layer unrestricted.
 
 Use `_` to test whether an edge exists. Use `argument:[]` for one
 assignment per distinct endpoint, or add `as $case` for one per edge,

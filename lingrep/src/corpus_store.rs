@@ -42,8 +42,7 @@ fn choice<T: ValueEnum + Default + PartialEq>(flag: &str, value: T) -> Option<St
 }
 
 impl Entry {
-    /// Records the options of a completed `corpus build`, with paths made
-    /// absolute so the entry means the same from any working directory.
+    /// Captures `corpus build` options with paths resolved to absolute form.
     pub(crate) fn of_build(args: &CorpusBuildArgs) -> Result<Self, CliError> {
         let absolute = |path: &Path| std::path::absolute(path).map_err(CliError::Io);
         let token_labels = match args
@@ -166,8 +165,8 @@ impl Entry {
         words.join(" ")
     }
 
-    /// `base` with the analyzer this entry records in place of its own. An
-    /// entry without analyzer arguments records the default analyzer.
+    /// Returns `base` with analyzer settings replaced by those recorded in this entry (or the
+    /// default analyzer when `analyzer_arguments` is empty).
     pub(crate) fn config(&self, base: &ExecutionCliConfig) -> Result<ExecutionCliConfig, CliError> {
         let recorded = crate::cli::Cli::try_parse_from(
             ["ling", "corpus", "build"]
@@ -217,7 +216,7 @@ pub(crate) fn history_path(name: &str) -> Result<PathBuf, CliError> {
     };
     let directory = corpus_names::directory().ok_or_else(|| {
         CliError::InvalidArgs(
-            "named corpora need an absolute LINGREP_CORPUS_HOME, XDG_DATA_HOME or HOME to \
+            "named corpora require an absolute LINGREP_CORPUS_HOME, XDG_DATA_HOME or HOME to \
              locate the corpus store"
                 .into(),
         )
@@ -324,8 +323,8 @@ pub(crate) fn decide(reference: &Reference) -> Result<Decision, CliError> {
     }
 }
 
-/// The artifact `reference` stands for, building it when [`decide`] says to,
-/// and recording the result.
+/// Resolves `reference` to an artifact path, building and recording it when [`decide`] returns
+/// [`Decision::Build`].
 pub(crate) fn resolve(
     reference: &Reference,
     config: &ExecutionCliConfig,
@@ -350,7 +349,7 @@ pub(crate) fn resolve(
     Ok(found)
 }
 
-/// The artifact `reference` stands for in the record, without building.
+/// Resolves `reference` to its recorded artifact path without rebuilding.
 pub(crate) fn recorded(reference: &Reference) -> Result<PathBuf, CliError> {
     let line = reference
         .select(history(&reference.name)?)

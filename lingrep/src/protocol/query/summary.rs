@@ -2,8 +2,6 @@ use crate::summary::{AggregationGroup, SummaryRow};
 
 use super::{ProtocolKeyField, QueryEnvelope, QueryEvent, SummaryData, SummaryGroupData};
 
-// Scalar keys repeat the same JSON structure for every field. Keep dynamic
-// strings with serde_json and avoid allocating an owned protocol row.
 pub(crate) fn write_summary_json(
     lines: &mut Vec<u8>,
     pattern: &str,

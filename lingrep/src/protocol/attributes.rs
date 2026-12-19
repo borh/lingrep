@@ -1,14 +1,12 @@
-//! The `attributes` stream: what this corpus contains, and which authored
-//! exclusions it exposes.
+//! The `lingrep.attributes/v1` contract: attribute presence over admitted tokens and
+//! absence-exposed catalog exclusions.
 
 use super::query::AnalyzerRun;
 use serde::{Deserialize, Serialize};
 
 pub const SCHEMA: &str = super::ContractId::Attributes.as_str();
 
-/// One aggregate run. Not a live stream: every count is final before the first
-/// record is written, and the phases exist to give the three record shapes
-/// separate contracts rather than to promise incremental delivery.
+/// Aggregate run event emitted after all token counts are finalized.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum AttributesEvent {
@@ -29,12 +27,10 @@ pub struct ScopeData {
     /// `observed_prefix` for a limited direct one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<serde_json::Value>,
-    /// Which dictionary produced these tokens, as a stable identity rather
-    /// than a path — a prepared run has no dictionary path at all. A coverage
-    /// number is a fact about a binding, not about an attribute.
+    /// Stable identity digest of the dictionary that produced these tokens.
     pub dictionary_identity: String,
-    /// The catalog fingerprint the exclusions came from, absent when no
-    /// catalog was given.
+    /// Fingerprint of the catalog that produced the exclusions; absent when no catalog was
+    /// supplied.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub catalog_fingerprint: Option<String>,
 }
@@ -44,7 +40,7 @@ pub struct CoverageData {
     pub attribute: String,
     /// Set to a value other than `*`.
     pub present: u64,
-    /// Set to `*` — a supplied value, not an absence.
+    /// Tokens with the explicit unspecified value `*`.
     pub unspecified: u64,
     pub absent: u64,
 }
@@ -57,8 +53,7 @@ pub struct ExclusionData {
     pub declaration_line: usize,
     pub site_count: usize,
     pub reachable: bool,
-    /// Tokens of this corpus on which the attribute is absent. Exposure, not
-    /// impact: it does not claim a match was lost.
+    /// Admitted tokens on which the attribute is absent.
     pub absent_in_corpus: u64,
     /// `clean`, `exposed`, `inert`, or `unknown`.
     pub status: String,
@@ -77,11 +72,6 @@ pub struct ProjectionData {
 }
 
 define_protocol_envelope!(
-    /// The wire envelope. **Must** be a struct with a `schema` field:
-    /// [`super::discovery::envelope_schema`] rewrites `/properties/schema` and
-    /// returns `MissingSchemaProperty` when it is absent, so an alias for
-    /// [`AttributesEvent`] fails at contract construction. Mirrors
-    /// [`super::tokenize::TokenizeEnvelope`].
     pub struct AttributesEnvelope(AttributesEvent),
     schema = SCHEMA,
     extra_derives = [Eq],

@@ -101,8 +101,6 @@ fn matches_over_full_width(json: bool) -> String {
     String::from_utf8(output.stdout).expect("output is UTF-8")
 }
 
-/// The rendered surface and context show the source; only the token's `text`
-/// attribute carries the folded key.
 #[test]
 fn matches_render_the_exact_surface_where_text_is_folded() {
     let json = matches_over_full_width(true);

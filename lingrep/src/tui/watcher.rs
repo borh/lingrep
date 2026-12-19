@@ -117,7 +117,6 @@ mod tests {
 
         let mut watcher = PatternWatcher::new(path.clone());
 
-        // First check should return None since no change since creation
         assert!(watcher.check().is_none());
         assert!(watcher.check().is_none());
     }

@@ -20,8 +20,7 @@ use crate::interactive_execution::InteractiveExecution;
 use crate::terminal::TerminalArbiter;
 use crate::tui::{self, ExplorerOutcome};
 
-/// How long quitting waits for cancelled scans to remove their temporary
-/// files before the process exits without them.
+/// Wait limit for cancelled scans to remove temporary files before process exit.
 const WORKER_SHUTDOWN_WAIT: Duration = Duration::from_secs(2);
 
 pub fn run(
@@ -34,8 +33,7 @@ pub fn run(
             "external sample analyzers require Unix".to_owned(),
         ));
     }
-    // Catalog validation intentionally precedes terminal takeover so a syntax
-    // error is an ordinary usage diagnostic with no alternate-screen bytes.
+    // Validate the catalog before entering raw mode so syntax errors print without alternate-screen bytes.
     let catalog = load_and_compile(&args.query.catalog.catalog_input()?)?;
     let execution = Arc::new(
         InteractiveExecution::new(&args.query.input, config)?
@@ -152,9 +150,7 @@ where
             mouse_attempted: false,
             restored: false,
         };
-        // Once raw mode succeeds, conservatively attempt every terminal
-        // compensation on any later setup error. A command write may fail
-        // after the terminal consumed part of its escape sequence.
+        // A terminal write may fail after the terminal consumes part of its escape sequence.
         session.screen_attempted = true;
         session.mouse_attempted = true;
         if let Err(error) = session.ops.enter_screen(session.writer) {

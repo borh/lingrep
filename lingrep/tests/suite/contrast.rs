@@ -308,7 +308,7 @@ fn contrast_top_keeps_the_first_rows_of_the_full_ranking() {
 }
 
 #[test]
-fn contrast_rejects_clauses_a_count_table_cannot_answer() {
+fn contrast_rejects_clauses_unsupported_by_a_count_table() {
     let fixture = fixture();
     for flag in ["--where", "--versus"] {
         let output = run(&fixture, "contrast", &[flag, "@sentence.speaker = \"a\""]);
@@ -751,7 +751,7 @@ mod served {
     }
 
     #[test]
-    fn a_scope_the_table_cannot_answer_is_reported_with_its_flag() {
+    fn a_scope_unsupported_by_the_table_is_reported_with_its_flag() {
         let fixture = fixture();
         let server = serve(&fixture);
         let reply = get_json(

@@ -1,14 +1,6 @@
-//! Diagnostics for the catalog ↔ corpus binding seam.
-//!
-//! Binding a lingrep patterns catalog against a token schema can end three ways: a
-//! clean bind, a bind that carries referenced-but-unavailable attributes
-//! ([`lingrep_core::fsm::BoundCatalog::unavailable_attributes`]), or an error when a
-//! dependency `where` clause's edge attributes are missing (or a key's value
-//! kind conflicts). This module turns the second into per-attribute
-//! `warning[attribute_unavailable]` notices naming the referencing
-//! definitions and the token schema, and the third into an invalid-invocation
-//! error explaining what to change, rather than reporting a setup failure as
-//! a read failure.
+//! Formats schema-binding errors and compatibility warnings (`attribute_unavailable`,
+//! `text_unfolded`, `division_unavailable`, `span_kind_unavailable`, `label_outside_declared_set`)
+//! for the CLI.
 
 use lingrep_core::fsm::{
     BoundCatalog, CatalogAnalysis, CompileOutput, DiagnosticCode, SchemaBindError,
@@ -22,15 +14,10 @@ use crate::protocol::diagnostic::DiagnosticStage;
 /// How many referencing definitions one notice names before eliding.
 const NAMED_REFERRERS: usize = 3;
 
-/// Wraps a bind error as an invalid invocation.
+/// Wraps a bind error as [`CliError::CatalogBinding`] (when a source location is present) or
+/// [`CliError::InvalidArgs`].
 ///
-/// `schema` is the human name of the token schema, e.g. `"vibrato
-/// morphology"` or `"pretokenized syntax"` — the recorded analyzer family and
-/// extraction profile, which is what
-/// [`analyzer_name`] builds. The messages attribute the error to the **schema** and not
-/// "the analyzer": which attributes a morphology schema carries is determined by
-/// the dictionary supplying the feature columns, so a tokenizer that reads a
-/// different dictionary is a different schema and the same analyzer.
+/// `schema` is the display name of the token schema (typically from [`analyzer_name`]).
 pub(crate) fn bind_refusal(error: &SchemaBindError, schema: &str) -> CliError {
     let message =
         format!("the catalog cannot bind to this corpus's token schema ({schema}): {error}");
@@ -114,8 +101,7 @@ pub(crate) fn unavailable_attribute_messages(
         .collect()
 }
 
-/// Writes the notices to stderr, unconditionally — the finding is a silent
-/// zero-match in the making, so it is not gated on `--progress`.
+/// Writes `attribute_unavailable` warnings to stderr regardless of `--progress`.
 pub(crate) fn write_unavailable_attribute_notices(
     bound: &BoundCatalog,
     analysis: &CatalogAnalysis,
@@ -134,10 +120,8 @@ pub(crate) fn write_unavailable_attribute_notices(
     Ok(())
 }
 
-/// Writes the compiler's Unicode normalization warnings to stderr,
-/// unconditionally: a literal compiled as its NFC form or its folded `text`
-/// key, or a regex compiled as written although NFC or the fold would change
-/// it, means the run matches something other than the bytes in the catalog.
+/// Writes compiler normalization warnings (`literal_normalized`, `regex_not_nfc`,
+/// `literal_folded`, `regex_not_folded`) to stderr regardless of `--progress`.
 pub(crate) fn write_normalization_notices(
     compiled: &CompileOutput,
     config: &ExecutionCliConfig,
@@ -167,8 +151,8 @@ pub(crate) fn write_normalization_notices(
     Ok(())
 }
 
-/// The `text_unfolded` message when the catalog compares `text` and the
-/// corpus's `text` is not the folded key its literals are compiled to.
+/// Returns a `text_unfolded` warning when the catalog references `text` and `schema` stores `text`
+/// unfolded (without `surface`).
 pub(crate) fn unfolded_text_message(
     schema: &TokenSchema,
     analysis: &CatalogAnalysis,
@@ -209,8 +193,7 @@ pub(crate) fn unfolded_text_message(
     ))
 }
 
-/// Writes [`unfolded_text_message`] to stderr, unconditionally, as
-/// `write_unavailable_attribute_notices` does.
+/// Writes [`unfolded_text_message`] to stderr regardless of `--progress`.
 pub(crate) fn write_unfolded_text_notice(
     schema: &TokenSchema,
     analysis: &CatalogAnalysis,
@@ -243,10 +226,8 @@ pub(crate) fn write_unobserved_division_notices(
     Ok(())
 }
 
-/// Writes one `span_kind_unavailable` warning per span kind that no admitted
-/// sentence carried: each kind the catalog's span constraints name, by
-/// `report.span_kinds_observed`, and the `--by-span` kind when the flag paired
-/// with it is false. Writes nothing for a run that admitted no sentence.
+/// Writes a `span_kind_unavailable` warning for each catalog span constraint and `--by-span` kind
+/// absent from `report.span_kinds_observed`; emits nothing when no sentences were admitted.
 pub(crate) fn write_unobserved_span_kind_notices(
     catalog: &lingrep_core::fsm::CompiledCatalog,
     report: &lingrep_core::execution::ExecutionReport,
@@ -298,14 +279,8 @@ pub(crate) fn write_unobserved_span_kind_notices(
     Ok(())
 }
 
-/// The schema name a notice carries, from the artifact's recorded analyzer
-/// family and extraction profile.
-///
-/// This is the closest an artifact gets to naming its schema: an
-/// [`AnalyzerRecord`](lingrep_corpus::AnalyzerRecord) carries no dictionary name,
-/// only the content digest folded into `resource_manifest_digest`. So
-/// `"vibrato morphology"` identifies the layout by the analyzer that produced
-/// it rather than by the UniDic release that defined its columns.
+/// Formats an artifact's recorded analyzer family and extraction profile as a schema label
+/// (for example, `"vibrato morphology"`).
 pub(crate) fn analyzer_name(record: &lingrep_corpus::AnalyzerRecord) -> String {
     format!("{} {}", record.family, record.profile)
 }
@@ -389,7 +364,7 @@ mod tests {
     }
 
     #[test]
-    fn a_notice_names_the_attribute_the_referrers_and_the_schema() {
+    fn unavailable_attribute_notice_includes_attribute_referrers_and_schema() {
         let output = compiled("p := [unidic.cform~連用形].\nq := [unidic.cform=終止形-一般].");
         let bound = output
             .matcher
@@ -412,7 +387,7 @@ mod tests {
     }
 
     #[test]
-    fn a_policy_only_attribute_falls_back_to_the_policy_as_referrer() {
+    fn policy_only_attribute_reports_catalog_configuration_as_referrer() {
         let output = compiled("key: [unidic.pos1]\npattern p := [text=猫].");
         let bound = output
             .matcher
@@ -460,7 +435,7 @@ mod tests {
     }
 
     #[test]
-    fn a_where_refusal_reads_as_a_requirement_not_a_read_failure() {
+    fn dependency_where_bind_error_reports_requirement_as_invalid_args() {
         let output =
             compiled("pattern p := (?<s> [text=猫]) (?<v> [text=走る]) where $v -[nsubj]-> $s.");
         let error = output

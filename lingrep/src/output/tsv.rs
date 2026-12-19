@@ -106,8 +106,8 @@ pub struct MatchTsvRow {
     pub right_surface: Option<String>,
 }
 
-/// One word of one match's `--evidence`, with the match's provenance repeated
-/// so that every row stands alone. An absent value is an empty field.
+/// One word of a match's `--evidence` output, repeating match provenance on each row and encoding
+/// absent values as empty fields.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EvidenceTsvRow<'a> {
     pub sequence: u64,
@@ -144,9 +144,8 @@ pub struct TokenizeTsvRow {
     pub cform: String,
 }
 
-/// One attribute's presence over the admitted tokens. `admitted_tokens`
-/// repeats on every row so a row stands alone as the denominator its three
-/// counts partition.
+/// Presence counts for one attribute over admitted tokens; `admitted_tokens` is the denominator
+/// partitioned by `present`, `unspecified`, and `absent`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AttributesTsvRow {
     pub attribute: String,
@@ -182,7 +181,6 @@ pub fn write_tsv_field<W: Write>(writer: &mut W, value: &str) -> io::Result<()> 
     }
 }
 
-/// One TSV column: its contract name and the field text of a row.
 struct Column<R> {
     name: &'static str,
     value: for<'r> fn(&'r R) -> Cow<'r, str>,
@@ -192,7 +190,6 @@ const fn column<R>(name: &'static str, value: fn(&R) -> Cow<'_, str>) -> Column<
     Column { name, value }
 }
 
-/// The contract columns of `columns`, in order.
 const fn specs<R, const N: usize>(columns: &[Column<R>; N]) -> [ColumnSpec; N] {
     let mut specs = [ColumnSpec {
         name: "",

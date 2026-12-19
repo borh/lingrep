@@ -142,7 +142,7 @@ fn depth_zero_dims_all_context_without_a_foreground_color() {
 }
 
 #[test]
-fn color_policy_respects_no_color_never_and_redirected_auto() {
+fn color_policy_disables_color_for_no_color_never_and_redirected_auto() {
     assert!(ColorPolicy::resolve(ColorMode::Always, false, false).enabled());
     assert!(!ColorPolicy::resolve(ColorMode::Always, true, true).enabled());
     assert!(!ColorPolicy::resolve(ColorMode::Never, false, true).enabled());
@@ -151,7 +151,7 @@ fn color_policy_respects_no_color_never_and_redirected_auto() {
 }
 
 #[test]
-fn flowing_uses_quiet_styled_and_marked_plain_hits() {
+fn flowing_uses_bold_styled_and_bracketed_plain_hits() {
     let mut plain = Vec::new();
     renderer(ColorMode::Never, 80, HumanMatchLayout::Flowing, "")
         .match_row(&mut plain, &row())
@@ -306,9 +306,6 @@ fn strip_ansi(value: &str) -> String {
     stripped
 }
 
-/// Tokens chosen to attack the escape-sequence boundary: complete sequences,
-/// a bare `ESC`, a payload with its introducer removed, and a C1 introducer.
-/// Corpus text is untrusted, so each of these is a value a document can carry.
 const ESCAPE_HOSTILE_TOKENS: &[&str] = &[
     "\u{1b}[38;2;32;208;176m",
     "\u{1b}[0m",
@@ -320,13 +317,8 @@ const ESCAPE_HOSTILE_TOKENS: &[&str] = &[
     "𠀋",
 ];
 
-/// Strictly scan one rendered row, returning its visible text.
-///
-/// Unlike [`strip_ansi`], which tolerates anything and is only used to recover
-/// visible width, this rejects every departure from the one shape the renderer
-/// is allowed to emit: a complete `ESC [ <0-9;>* m`, opened and closed in
-/// strict alternation, closed before the row ends. A sliced sequence, a bare
-/// `ESC`, a non-SGR final byte, or a row that ends mid-style is an error here.
+/// Validates that `row` contains only balanced `ESC[<0-9;>*m` SGR sequences and returns its
+/// visible text.
 fn scan_sgr(row: &str) -> Result<String, String> {
     let mut visible = String::new();
     let mut open = false;
@@ -374,13 +366,11 @@ fn scan_sgr(row: &str) -> Result<String, String> {
 }
 
 #[test]
-fn scan_sgr_rejects_the_shapes_the_guard_exists_to_catch() {
+fn scan_sgr_rejects_malformed_and_unbalanced_escape_sequences() {
     assert!(scan_sgr("\u{1b}[1m猫\u{1b}[0m\n").is_ok());
-    // The observed fragment: a sequence sliced before its final byte.
     assert!(scan_sgr("\u{1b}[38;2;32\n").is_err());
     assert!(scan_sgr("\u{1b}").is_err());
     assert!(scan_sgr("\u{1b}X").is_err());
-    // A non-SGR final byte, which is what makes a partial sequence visible.
     assert!(scan_sgr("\u{1b}[38;2;32C;208;176m\n").is_err());
     assert!(scan_sgr("\u{1b}[1m猫\n").is_err());
     assert!(scan_sgr("\u{1b}[1m\u{1b}[2m猫\u{1b}[0m\n").is_err());

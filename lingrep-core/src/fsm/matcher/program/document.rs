@@ -51,21 +51,45 @@ pub(super) fn extend_assignments<S: TokenSequence + ?Sized>(
         let mut witnesses = BTreeSet::new();
         match constraint {
             BoundAnnotationConstraint::Relation { anchor, filter, .. } => {
+                let absent =
+                    filter.polarity == crate::fsm::compiler::model::RelationPolarity::Negative;
+                let mut observed = links
+                    .observed
+                    .as_deref()
+                    .is_some_and(|layers| layers.is_empty() || layers.contains(&filter.layer));
+                if absent {
+                    budget.work(&definition.name, spans.len())?;
+                    if !spans.iter().any(|span| {
+                        span_matches(filter.layer.span_kind(), anchor, candidate, start, span)
+                    }) {
+                        return Ok(Assignments::default());
+                    }
+                }
                 for row in &links.edges {
                     budget.step(&definition.name)?;
+                    observed |= row.annotation.layer == filter.layer;
                     if !matches_anchor(anchor, filter, row, links.sentence, candidate, start, spans)
                         || !endpoint.relation_passes(filter.anchor_end, row)
                     {
                         continue;
                     }
+                    if absent {
+                        return Ok(Assignments::default());
+                    }
                     if !named {
                         witnesses.insert(Vec::new());
                         break;
                     }
-                    if let Some(bindings) = witness(filter, row) {
+                    if let Some(bindings) = witness(filter, row, &endpoint) {
                         budget.allocate(&definition.name, binding_bytes(&bindings))?;
                         witnesses.insert(bindings);
                     }
+                }
+                if absent {
+                    if !observed {
+                        return Ok(Assignments::default());
+                    }
+                    continue;
                 }
             }
             BoundAnnotationConstraint::SharedEntity {
@@ -91,10 +115,7 @@ pub(super) fn extend_assignments<S: TokenSequence + ?Sized>(
                     let bindings = vec![GraphBinding::Document {
                         name: name.clone(),
                         value: Box::new(DocumentBinding::Endpoint {
-                            endpoint: DocumentEndpoint::Span {
-                                sentence_ordinal: peer.sentence,
-                                span_id: peer.span,
-                            },
+                            endpoint: endpoint.span_endpoint(peer.sentence, peer.span),
                         }),
                     }];
                     budget.allocate(&definition.name, binding_bytes(&bindings))?;
@@ -138,6 +159,32 @@ struct PeerTest<'a, S: ?Sized> {
 }
 
 impl<S: TokenSequence + ?Sized> PeerTest<'_, S> {
+    fn span_endpoint(&self, sentence_ordinal: u64, span_id: u32) -> DocumentEndpoint {
+        fn describe<T: TokenSequence + ?Sized>(
+            tokens: &T,
+            id: u32,
+        ) -> Option<crate::corpus::document_relations::EndpointSpan> {
+            let span = tokens.spans().get(id as usize)?;
+            Some(crate::corpus::document_relations::EndpointSpan {
+                start: span.start,
+                end: span.end,
+                surface: crate::token_match::display_text(tokens, span.start..span.end),
+            })
+        }
+        let span = if sentence_ordinal == self.links.sentence {
+            describe(self.tokens, span_id)
+        } else {
+            self.links
+                .peer_sentence(sentence_ordinal)
+                .and_then(|tokens| describe(tokens, span_id))
+        };
+        DocumentEndpoint::Span {
+            sentence_ordinal,
+            span_id,
+            span,
+        }
+    }
+
     /// Tests the endpoint at the other end from `anchor_end`.
     fn relation_passes(&self, anchor_end: RelationAnchor, row: &StoredRelation) -> bool {
         if self.tests.is_none() {
@@ -231,17 +278,15 @@ fn matches_anchor(
         .is_some_and(|span| span_matches(filter.layer.span_kind(), anchor, candidate, start, span))
 }
 
-fn witness(filter: &DocumentRelationFilter, row: &StoredRelation) -> Option<Vec<GraphBinding>> {
+fn witness<S: TokenSequence + ?Sized>(
+    filter: &DocumentRelationFilter,
+    row: &StoredRelation,
+    peer: &PeerTest<'_, S>,
+) -> Option<Vec<GraphBinding>> {
     let annotation = &row.annotation;
-    let source = DocumentEndpoint::Span {
-        sentence_ordinal: row.source_sentence,
-        span_id: annotation.source_span,
-    };
+    let source = peer.span_endpoint(row.source_sentence, annotation.source_span);
     let target = match &annotation.target {
-        RelationTarget::Span { span, .. } => DocumentEndpoint::Span {
-            sentence_ordinal: row.target_sentence?,
-            span_id: *span,
-        },
+        RelationTarget::Span { span, .. } => peer.span_endpoint(row.target_sentence?, *span),
         RelationTarget::Referent { referent } => DocumentEndpoint::Referent {
             referent: referent.clone(),
         },

@@ -10,16 +10,11 @@ use lingrep_corpus::SourceObservation;
 
 use crate::direct_source::{OrderedInventoryObservation, identity_io_error};
 
-/// One BCCWJ distribution's zips, walked once in inventory order.
+/// Walks one BCCWJ distribution's zip files once in inventory order.
 ///
-/// The cursor owns two invariants so the seams do not restate them:
-///
-/// - a handed-out document's `ordinal` indexes [`Self::zip_for`], which is
-///   what lets a caller recover the zip without the producer stashing it for
-///   the consumer; and
-/// - `target_group_ordinal == ordinal`, because a target is a distinct
-///   physical file and the zips are distinct files. See
-///   [`bccwj_inventory_summary`].
+/// Each emitted [`SourceDocument`] sets `ordinal` to its [`Self::zip_for`] index and
+/// `target_group_ordinal == ordinal` (each zip is a distinct physical file; see
+/// [`bccwj_inventory_summary`]).
 pub(crate) struct BccwjCursor {
     zips: Vec<BccwjZip>,
     next: usize,
@@ -30,8 +25,6 @@ impl BccwjCursor {
         Self { zips, next: 0 }
     }
 
-    /// The next zip as a discovered source, or `None` once the inventory is
-    /// drained.
     pub(crate) fn next_document(&mut self) -> Option<SourceDocument> {
         let zip = self.zips.get(self.next)?;
         let ordinal = self.next as u64;
@@ -45,14 +38,8 @@ impl BccwjCursor {
         })
     }
 
-    /// The zip a handed-out document came from.
-    ///
-    /// # Errors
-    ///
-    /// A document this cursor did not produce. Unreachable through the
-    /// seams, which pass back what [`Self::next_document`] just returned;
-    /// it is an error rather than a panic so a future caller that gets it
-    /// wrong fails loudly instead of indexing past the end.
+    /// Returns the zip corresponding to `document.ordinal`, or an error if the ordinal is outside
+    /// this inventory.
     pub(crate) fn zip_for(&self, document: &SourceDocument) -> io::Result<&BccwjZip> {
         usize::try_from(document.ordinal)
             .ok()
@@ -78,18 +65,12 @@ impl BccwjCursor {
     }
 }
 
-/// The per-run BCCWJ facts every zip of one distribution shares.
-///
-/// Holding them together is what makes "a BCCWJ stream is open" a single
-/// fact. The direct seam used to keep the root and the metadata lock as two
-/// independent `Option` fields beside the cursor, so the type admitted a
-/// BCCWJ walk with no table to join against and guarded that state at
-/// runtime.
+/// Shared per-run state for opening zips from one BCCWJ distribution.
 pub(crate) struct BccwjStream {
     root: PathBuf,
     /// Built once on the first zip and shared by every later one.
     metadata: BccwjMetadataLock,
-    /// The run's `max_input_record_bytes`, applied per C-XML entry.
+    /// Per-C-XML-entry byte limit (`max_input_record_bytes`).
     record_limit: usize,
 }
 
@@ -102,20 +83,13 @@ impl BccwjStream {
         }
     }
 
-    /// Opens one zip's document stream on one handle: stat, hash for
-    /// identity, rewind, parse. The zip is the logical *source* (one
-    /// `begin_source`, and one ordered-inventory observation when the caller
-    /// keeps a live inventory); its entries are the *documents*, one
-    /// `DocumentStart` each.
-    ///
-    /// The zip is the only identifier passed: its path, logical name and
-    /// sampling all travel together, so no caller can pair one zip's path
-    /// with another's name.
+    /// Opens one zip on a single file handle, hashes it for source identity, rewinds, and streams
+    /// its C-XML entries as `DocumentStart` events.
     ///
     /// # Errors
     ///
-    /// The handle cannot be opened or stat-ed, the identity observation
-    /// rejects the source, or the zip is not a readable container.
+    /// Returns an error if the file cannot be opened or stat-ed, `source` or `inventory` rejects
+    /// it, or the zip is unreadable.
     pub(crate) fn open(
         &self,
         source: &SourceObservation,
@@ -131,7 +105,6 @@ impl BccwjStream {
                 .observe(&zip.logical_name)
                 .map_err(identity_io_error)?;
         }
-        // Drain the same handle that is parsed, for the content observation.
         let mut hasher =
             crate::direct_source::HashingReader::new(&file, source.clone(), &zip.logical_name)
                 .map_err(identity_io_error)?;
@@ -148,16 +121,7 @@ impl BccwjStream {
         Ok(Box::new(events))
     }
 
-    /// The same open, with the sentence labels fed to the run's unused-label
-    /// sink.
-    ///
-    /// The Markdown dialect feeds that sink from inside its reader; the
-    /// BCCWJ reader has no such hook, so the seam observes them on the way
-    /// past.
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::open`].
+    /// Opens a zip as in [`Self::open`] and forwards each sentence's active labels to `diagnostics`.
     pub(crate) fn open_observing_labels(
         &self,
         source: &SourceObservation,
@@ -195,25 +159,11 @@ where
     }
 }
 
-/// The discovery-level stats and digest one BCCWJ inventory derives: the
-/// zips are the discovered sources, each its own target group.
+/// Computes discovery statistics (one target per zip, zero aliases) and the `discovery_digest`
+/// over `zip_names` in registration order.
 ///
-/// A *target* is a distinct physical file, and `alias_documents` counts
-/// logical documents that resolve onto one — the double-counted content a
-/// symlinked Markdown root produces, which is what `summarize` warns about.
-/// The zips of a distribution are distinct files with distinct content, so
-/// the honest figures are one target each and no aliases; filing them all in
-/// group 0 made every multi-zip run report `alias_documents = zips - 1` and
-/// draw that warning. Like a JSONL file, one zip carries many admitted
-/// documents — that ratio is the builder's *admitted* multiplicity, not an
-/// alias.
-///
-/// The digest is the builder's `discovery_digest` over the same names —
-/// each logical name as a little-endian u64 length prefix plus the UTF-8
-/// bytes, in registration (byte-sorted zip) order, no other framing. The
-/// build's `finish_guarded` checks the report against exactly that value,
-/// and `validate_ordered_inventory` checks a run's observed read order
-/// against it, so every report over one inventory must use this one shape.
+/// Frames each logical name as a little-endian `u64` byte length followed by UTF-8 bytes,
+/// matching `CorpusBuilder::finish_guarded` and `validate_ordered_inventory`.
 pub(crate) fn bccwj_inventory_summary<'a>(
     zip_names: impl IntoIterator<Item = &'a str>,
 ) -> (lingrep_core::corpus::InventoryStats, [u8; 32]) {
@@ -237,16 +187,12 @@ pub(crate) fn bccwj_inventory_summary<'a>(
     )
 }
 
-/// Observe the BCCWJ `DOC/` context files (byte-sorted, the inventory
-/// order) through the source observation, before the first zip's
-/// `begin_source`. Called by both the naming pass and the build pass — and
-/// by direct execution — so the three cannot disagree about what was
-/// observed or in what order.
+/// Observes BCCWJ `DOC/` context files in byte-sorted inventory order before the first zip's
+/// `begin_source`.
 ///
 /// # Errors
 ///
-/// A context file outside the root, unreadable, or rejected by the
-/// observation's phase rules.
+/// Returns an error if a context file is outside `root`, unreadable, or rejected by `observation`.
 pub(crate) fn observe_bccwj_context_files(
     inventory: &BccwjInventory,
     root: &Path,
@@ -283,14 +229,6 @@ pub(crate) fn observe_bccwj_context_files(
 mod tests {
     use super::*;
 
-    /// The report a cursor publishes and the order a run actually reads in
-    /// must be two independent derivations that agree.
-    ///
-    /// `validate_ordered_inventory` compares them, so this is what makes
-    /// that check meaningful rather than tautological — the direct seam used
-    /// to build the report *from* the observation, and the comparison could
-    /// not fail. It holds only while both frame a name as
-    /// `len_le_u64 + utf8`; this fails if either framing moves.
     #[test]
     fn a_run_that_reads_the_inventory_in_order_validates_against_the_report() {
         let names = [
@@ -307,8 +245,6 @@ mod tests {
         crate::direct_source::validate_ordered_inventory(&read_in_order, &report)
             .expect("a run that read the inventory in order validates");
 
-        // And the check can actually fail: the same names in a different
-        // order must not validate.
         let mut read_reordered = OrderedInventoryObservation::default();
         for name in [names[1], names[0], names[2]] {
             read_reordered.observe(name).expect("observe");
@@ -337,8 +273,6 @@ mod tests {
 
         for (ordinal, document) in [&first, &second].into_iter().enumerate() {
             assert_eq!(document.ordinal, ordinal as u64);
-            // The invariant the seams depend on: a target is a distinct
-            // physical file, and each zip is one.
             assert_eq!(document.target_group_ordinal, document.ordinal);
             assert!(!document.external_target);
             assert_eq!(document.logical_name, names[ordinal]);
@@ -346,14 +280,12 @@ mod tests {
     }
 
     #[test]
-    fn a_document_recovers_its_zip_without_the_cursor_stashing_it() {
+    fn zip_for_resolves_document_by_ordinal_after_cursor_advances() {
         let mut cursor = BccwjCursor::new(vec![
             zip("C-XML/FIXED/LB/LB.zip"),
             zip("C-XML/FIXED/PN/PN.zip"),
         ]);
         let first = cursor.next_document().expect("first zip");
-        // Advance past it: the lookup is by the document's own ordinal, not
-        // by where the cursor happens to be standing.
         let _second = cursor.next_document().expect("second zip");
         assert_eq!(
             cursor.zip_for(&first).expect("zip").logical_name,

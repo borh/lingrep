@@ -1,21 +1,10 @@
 #![allow(clippy::unwrap_used)]
 //! Golden fingerprint baseline for the prepared-artifact pipeline.
 //!
-//! Every literal here must remain byte-identical unless the corresponding
-//! identity contract changes:
-//!
-//! - `source_identity` and `ordered_inventory_digest` pin the observation
-//!   **order** (two documents swapped produce the same content digest set
-//!   and a different `source_identity`);
-//! - `analysis_identity` / `reader_identity` / `admission_identity` pin the
-//!   identity derivation the seams feed;
-//! - `locations.v1` is pinned by its bytes, and `tokens.v1.zst`,
-//!   `postings.v1` and `provenance.sqlite` by their decoded content, which
-//!   does not depend on the zstd or SQLite version that wrote them.
-//!
-//! The fixture is the smallest multi-document Markdown corpus with
-//! frontmatter: two documents, three sentences, built through the real
-//! `corpus build` command against the hermetic `MiniDictionary`.
+//! Every pinned literal changes only when its corresponding identity contract
+//! changes: `locations.v1` is pinned by raw bytes, while `tokens.v1.zst`,
+//! `postings.v1`, and `provenance.sqlite` are pinned by decoded content so the
+//! pins do not depend on the zstd or SQLite version.
 
 use std::fs;
 
@@ -49,7 +38,6 @@ fn the_prepared_artifact_identity_literals_are_pinned() {
         serde_json::Value::Null
     );
 
-    // Identity — the bytes a later run compares against.
     assert_eq!(
         manifest["source_identity"],
         "11cd4420a2791ea4c347beb959291606a297a16b1d9cba6abf0bb34630c7c0da"
@@ -75,7 +63,6 @@ fn the_prepared_artifact_identity_literals_are_pinned() {
         "5e2668740b0901083b99266ded2e7ee9a2bebb5f7482c0a437e0cd80f4f0e672"
     );
 
-    // Inventory — observation order made into bytes.
     assert_eq!(
         manifest["ordered_inventory_digest"],
         "fd606b705a567120339acda0eb3db88288a99b85e474171c94f409ad5a93c87b"
@@ -83,9 +70,6 @@ fn the_prepared_artifact_identity_literals_are_pinned() {
     assert_eq!(manifest["document_count"], 2);
     assert_eq!(manifest["sentence_count"], 3);
 
-    // Components: locations.v1 is written by lingrep alone, so its bytes are
-    // pinned. The other three contain zstd or SQLite output and are pinned by
-    // their decoded content in the tests below.
     let components = manifest["components"].as_object().unwrap();
     assert_eq!(
         components.keys().map(String::as_str).collect::<Vec<_>>(),
@@ -458,8 +442,6 @@ fn the_prepared_provenance_reads_back_the_pinned_rows() {
 
 #[test]
 fn the_baseline_is_deterministic_across_builds() {
-    // The literals above are only meaningful if the pipeline is stable:
-    // build twice and compare every identity-bearing field.
     let (_directory_a, artifact_a) = build_fixture_artifact();
     let (_directory_b, artifact_b) = build_fixture_artifact();
     let read = |artifact: &std::path::Path| {

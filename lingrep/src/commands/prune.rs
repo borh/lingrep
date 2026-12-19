@@ -323,15 +323,10 @@ impl Planned<'_> {
     }
 }
 
-/// Whether `--keep` can name `entry`: a readable realization that is not
-/// damaged.
 fn keepable(entry: &RealizationEntry) -> bool {
     entry.recorded.is_some() && entry.status != RealizationStatus::Damaged
 }
 
-/// The `message` of a kept record: the validation failure of a damaged
-/// realization, the entries that are not artifact components, or the corpus
-/// names that stand for it.
 fn kept_message(
     reason: PruneKeep,
     failure: Option<&str>,
@@ -359,8 +354,6 @@ fn kept_message(
     }
 }
 
-/// Resolves each `--keep` to the readable realization in the scan it names;
-/// a damaged one is not readable.
 fn keep(
     requested: &[PathBuf],
     realizations: &[RealizationEntry],

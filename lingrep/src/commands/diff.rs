@@ -1,5 +1,4 @@
-//! `diff`: the occurrences two `ling matches --json` runs share, and those
-//! only one of them has.
+//! `diff`: compares occurrences shared by or unique to two `ling matches --json` runs.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, BufRead, BufReader, Write};
@@ -50,7 +49,6 @@ pub fn run(args: &DiffArgs, mode: OutputMode) -> Result<CommandOutcome, CliError
     Ok(CommandOutcome::Success)
 }
 
-/// One match record, reduced to what a comparison reads.
 #[derive(Debug)]
 struct Record {
     pattern: String,
@@ -59,9 +57,9 @@ struct Record {
     document_sentence_ordinal: u64,
     corpus_sentence_ordinal: u64,
     span: Span,
-    /// Each capture's and graph binding's position, by name.
+    /// Capture and graph-binding positions by name.
     roles: BTreeMap<String, String>,
-    /// The published record in a canonical text form.
+    /// Canonical JSON text of the published record.
     published: String,
     surface: String,
     sentence: Option<String>,
@@ -89,7 +87,6 @@ fn read_stream(path: &Path, label: &str, level: DiffLevel) -> Result<Stream, Cli
     let mut line = 0;
     while reader.read_until(b'\n', &mut bytes).map_err(read_error)? != 0 {
         line += 1;
-        // Accept a saved stream without a final LF.
         if !bytes.ends_with(b"\n") {
             bytes.push(b'\n');
         }
@@ -110,8 +107,7 @@ fn read_stream(path: &Path, label: &str, level: DiffLevel) -> Result<Stream, Cli
                 run = Some(event);
             }
             QueryEvent::Definition(definition) => {
-                // Records carry the published name, which several
-                // definitions can share.
+                // Match records use the published `output_name`, which multiple definitions may share.
                 let name = definition
                     .metadata
                     .get("output_name")
@@ -152,7 +148,7 @@ fn read_stream(path: &Path, label: &str, level: DiffLevel) -> Result<Stream, Cli
 
 fn record(mut data: MatchData, level: DiffLevel) -> Result<Record, String> {
     if data.span.end.checked_sub(data.span.start) != Some(data.tokens.len() as u64) {
-        return Err("the match span does not agree with its token count".into());
+        return Err("the match span does not match its token count".into());
     }
     if let Some(capture) = data.captures.iter().find(|capture| {
         capture.span.start < data.span.start
@@ -235,7 +231,6 @@ fn role_positions(data: &MatchData) -> BTreeMap<String, String> {
     captures.chain(bindings).collect()
 }
 
-/// A word's number, or an empty node as `boundary.subindex`.
 fn node(id: &GraphNodeId) -> String {
     match id {
         GraphNodeId::Word { token_index } => (u128::from(*token_index) + 1).to_string(),
@@ -243,7 +238,7 @@ fn node(id: &GraphNodeId) -> String {
     }
 }
 
-/// JSON with object keys in bytewise order, so equal values have equal text.
+/// Serializes JSON with object keys in bytewise order.
 fn canonical(value: &Value, out: &mut String) {
     match value {
         Value::Object(object) => {
@@ -277,8 +272,6 @@ fn canonical(value: &Value, out: &mut String) {
 /// A complete event's corpus kind, source identity and analysis identity.
 type CorpusIdentity<'a> = (&'static str, Option<&'a str>, &'a str);
 
-/// The corpus identities a stream's complete event records, when it records
-/// an analysis identity.
 fn corpus_identity(corpus: &CompleteCorpus) -> Option<CorpusIdentity<'_>> {
     match corpus {
         CompleteCorpus::Prepared {
@@ -299,8 +292,8 @@ fn corpus_identity(corpus: &CompleteCorpus) -> Option<CorpusIdentity<'_>> {
     }
 }
 
-/// The corpus a stream ran over and the sentence bound its records are
-/// complete below, or `None` for a run that read every admitted sentence.
+/// Returns the stream's corpus identity and the exclusive sentence bound of
+/// complete records, or `None` when all admitted sentences completed.
 fn comparable_extent<'a>(
     stream: &'a Stream,
     label: &str,
@@ -316,10 +309,8 @@ fn comparable_extent<'a>(
             "{label}: the run records no corpus analysis identity, as with standard input or direct input stopped at --limit; run over files with --limit all, or over a prepared corpus (`ling corpus build`)"
         )
     })?;
-    // A full run has no committed prefix and a prefix run has one, as
-    // `validate_query_stream` checks. Records are published in corpus order,
-    // so the sentence holding the last published record may be incomplete
-    // and every earlier one is complete.
+    // Records publish in corpus order, so the sentence at `committed_prefix`
+    // may be incomplete while all earlier sentences are complete.
     let bound = complete
         .committed_prefix
         .as_ref()
@@ -553,7 +544,6 @@ fn compare_pair(
                 .join(" "),
         })
     };
-    // Keyed by sentence, then the unit.
     let mut counts: BTreeMap<Key, ([u64; 2], &Record)> = BTreeMap::new();
     for (side, records, label) in [(0, a, "A"), (1, b, "B")] {
         for &record in records {
@@ -586,8 +576,7 @@ fn compare_pair(
     diff.b_only = one_sided.1.len() as u64;
     let mut shown = Vec::new();
     for (status, mut list) in [(Side::AOnly, one_sided.0), (Side::BOnly, one_sided.1)] {
-        // Corpus order: within a sentence the token span, which the unit's
-        // text does not order.
+        // Sort by token span within a sentence because the serialized unit text does not preserve span order.
         list.sort_by_key(|(key, _, record)| {
             (key.0, key.1, &key.2, record.span.start, record.span.end)
         });
@@ -603,7 +592,7 @@ fn compare_pair(
                 corpus_sentence_ordinal: Some(record.corpus_sentence_ordinal),
                 span: record.span,
                 unit: match level {
-                    // The canonical record is long; its span and roles name it.
+                    // Summarize a full record by its span and roles instead of the canonical JSON.
                     Level::Record => {
                         std::iter::once(format!("{}..{}", record.span.start, record.span.end))
                             .chain(
@@ -638,7 +627,6 @@ impl Comparison {
             .chain(std::iter::once(DiffEvent::Complete(self.complete)))
     }
 
-    /// The sentences compared, as the closing line states them.
     fn scanned(&self) -> String {
         let sampled = if self.run.sample.is_some() {
             " of the --sample selection"

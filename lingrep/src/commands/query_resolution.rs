@@ -198,11 +198,6 @@ impl QueryProjection<'_> {
     }
 }
 
-/// Validates a direct input root against `format` and builds its `CorpusReadConfig`.
-///
-/// Shared by direct query commands (`matches`, `summarize`, `tokenize`,
-/// `attributes`) and `InteractiveExecution` so every direct surface enforces
-/// the same format-root rules and Markdown frontmatter limit.
 pub(crate) fn build_direct_reader_config(
     format: CorpusFormat,
     root: Option<&Path>,
@@ -235,15 +230,14 @@ pub(crate) struct OpenedDirectCorpus<'a> {
     analyzer_name: String,
 }
 
-/// A corpus opened far enough to know its analyzer and token schema, before
-/// binding a projection or opening its sentence stream.
+/// A corpus whose analyzer and token schema are resolved, before projection
+/// binding or sentence streaming.
 pub(crate) enum OpenedCorpus<'a> {
     Prepared(Box<OpenedPreparedCorpus>),
     Direct(Box<OpenedDirectCorpus<'a>>),
 }
 
-/// The command family a sentence source is opened for, from which its
-/// oversized-sentence handling follows.
+/// Command family that determines oversized-sentence handling for a sentence source.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SourceProfile {
     /// `tokenize` and `attributes`, which read tokens without matching.
@@ -257,8 +251,6 @@ pub(crate) enum SourceProfile {
 }
 
 impl SourceProfile {
-    /// How a prepared source admits a sentence whose tokens exceed the
-    /// tokenized-byte limit.
     fn prepared_oversized_admission(self) -> TokenizedAdmission {
         match self {
             Self::TokenStream | Self::Interactive => TokenizedAdmission::Fail,
@@ -266,8 +258,6 @@ impl SourceProfile {
         }
     }
 
-    /// Whether a direct Markdown run skips oversized sentences, then fails
-    /// after processing the remaining input.
     fn skips_oversized_direct_markdown(self) -> bool {
         matches!(self, Self::Matching(QueryMode::Matches) | Self::FullMatches)
     }
@@ -278,7 +268,6 @@ pub(crate) enum SourceSentences<'a> {
     Candidates(&'a SentenceFilter),
 }
 
-/// Options governing how an [`OpenedCorpus`] opens its sentence stream.
 pub(crate) struct CorpusSourceSpec<'a> {
     pub(crate) profile: SourceProfile,
     pub(crate) reading_constraint: bool,
@@ -298,8 +287,6 @@ pub(crate) struct CorpusSourceSpec<'a> {
 }
 
 impl CorpusSourceSpec<'_> {
-    /// A spec reading every sentence with character offsets and no
-    /// selection, metadata, lookaround or cancellation.
     pub(crate) fn new(profile: SourceProfile, projection: BoundProjection) -> Self {
         Self {
             profile,
@@ -329,7 +316,6 @@ impl CorpusSourceSpec<'_> {
     }
 }
 
-/// A fully opened direct or prepared sentence source and its run metadata.
 pub(crate) struct ResolvedCorpusSource {
     pub(crate) source: BoxQuerySource,
     pub(crate) lifecycle: CompletionObservation,
@@ -341,8 +327,6 @@ pub(crate) struct ResolvedCorpusSource {
     pub(crate) pretokenized_conllu: bool,
 }
 
-/// A schema-bound token stream for non-matching corpus commands (`tokenize`,
-/// `attributes`).
 pub(crate) struct BoundTokenStream {
     pub(crate) source: Box<dyn QuerySentenceSource>,
     pub(crate) lifecycle: CompletionObservation,
@@ -352,9 +336,8 @@ pub(crate) struct BoundTokenStream {
 }
 
 impl ResolvedCorpusSource {
-    /// Wraps a direct native analyzer in [`NativeAnalysisSource`] so callers
-    /// that read tokens directly (`tokenize`, `attributes`) always consume
-    /// `ExecutionBatch::BoundTokenized`.
+    /// Wraps direct native analyzers in [`NativeAnalysisSource`] so the returned
+    /// stream always yields `ExecutionBatch::BoundTokenized`.
     pub(crate) fn into_bound_stream(
         self,
         projection: BoundProjection,
@@ -633,8 +616,6 @@ impl OpenedPreparedCorpus {
     }
 }
 
-/// Opens `artifact`'s sentence stream as `spec` selects, opening the
-/// provenance reader the selection reads.
 pub(crate) fn open_prepared_sentence_stream(
     artifact: &CorpusArtifact,
     spec: &CorpusSourceSpec<'_>,
@@ -652,8 +633,6 @@ pub(crate) fn open_prepared_sentence_stream(
     )
 }
 
-/// Opens `artifact`'s sentence stream as `spec` selects, admitting the
-/// sentences `admission` admits and `excluded` does not name.
 fn prepared_sentence_stream(
     artifact: &CorpusArtifact,
     spec: &CorpusSourceSpec<'_>,
@@ -816,14 +795,12 @@ impl OpenedDirectCorpus<'_> {
     }
 }
 
-/// What reading a direct input observed beside its sentences.
 pub(crate) enum DirectReadObservation {
     Stdin(StdinObservation),
     Filesystem(MarkdownDiagnostics),
 }
 
-/// Opens the direct sentence stream under `root`, or over stdin when `root`
-/// is `None`, as `spec` selects.
+/// Opens a direct sentence stream from `root`, or from stdin when `root` is `None`.
 pub(crate) fn open_direct_sentence_stream(
     root: Option<&Path>,
     reader_config: CorpusReadConfig,
@@ -912,8 +889,6 @@ impl QuerySampling {
     }
 }
 
-/// Typed specification for opening a matching-query session (`matches`,
-/// `summarize`, `window_counts`).
 pub(crate) struct MatchingQuerySpec<'a> {
     pub(crate) input: &'a QueryInputArgs,
     pub(crate) selected_corpus: Option<&'a Path>,
@@ -930,9 +905,6 @@ pub(crate) struct MatchingQuerySpec<'a> {
     pub(crate) needs_provenance: bool,
 }
 
-/// Shared execution session for matching queries (`matches`, `summarize`,
-/// `window_counts`), owning the caller-owned Rayon pool, bound catalog,
-/// resolved corpus source, and run identity.
 pub(crate) struct MatchingQuerySession {
     pub(crate) pool: Arc<ThreadPool>,
     pub(crate) run_id: String,
@@ -1077,8 +1049,6 @@ impl MatchingQuerySession {
         }))
     }
 
-    /// Runs `execute_observed` over the session's bound catalog and corpus,
-    /// tracking tokenized-batch high-water bytes and honoring scope admission.
     pub(crate) fn execute<S>(
         mut self,
         publication: impl Into<Publication>,
@@ -1095,10 +1065,6 @@ impl MatchingQuerySession {
             max_tokenized_bytes = max_tokenized_bytes.max(observation.charged_bytes);
             Ok(())
         };
-        // Analysis lanes, not one session: tokenization is the single-threaded
-        // stage an uncached run is paced by, and the pool matching already
-        // uses is idle while it runs. A prepared source analyzes nothing and
-        // builds none of this.
         let binding = self.analysis.binding(config.workers, &self.pool);
         let admission = self
             .scope

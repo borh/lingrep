@@ -265,7 +265,7 @@ impl<'a> Pass<'a> {
 
     fn values(&self, set: Node<'_>) -> Vec<&'a str> {
         let mut cursor = set.walk();
-        set.named_children(&mut cursor)
+        set.children_by_field_name("member", &mut cursor)
             .map(|child| self.text(child))
             .collect()
     }
@@ -301,15 +301,11 @@ impl<'a> Pass<'a> {
                     }
                 }
                 Some(Term::Other(
-                    super::render(node, self.source, self.source)
-                        .trim_end()
-                        .to_owned(),
+                    super::render(node, self.source).trim_end().to_owned(),
                 ))
             }
             "test_reference" => Some(Term::Other(
-                super::render(node, self.source, self.source)
-                    .trim_end()
-                    .to_owned(),
+                super::render(node, self.source).trim_end().to_owned(),
             )),
             "test_negation" | "parenthesized_test" => {
                 let inner = self.predicate(first()?, changed)?.source();
@@ -461,6 +457,7 @@ mod tests {
             "s := (?<v> []) where $v -[enhanced obj|obj:*]-> (?<o> []).\n",
             "t := (?<v> []) where $v -[obj]-> [] as $n.\n",
             "u := (?<v> []) where $v -[obj]-> _, $v -[nsubj]-> _.\n",
+            "z := x:[] where span(c, $x[feature in @VALUES & memo !~ /a b/]).\n",
             "w := (?<v> []) where $v -[obj| # exact\n obj:*]-> _.\n",
         );
         for mode in [RewriteMode::Simplify, RewriteMode::Normalize] {
@@ -484,6 +481,7 @@ mod tests {
                 "where $v -[enhanced family(obj)]-> (?<o> [])",
                 "where $v -[obj]-> [] as $n",
                 "where $v -[obj]-> _, $v -[nsubj]-> _",
+                "feature in @VALUES & memo !~ /a b/",
                 "# exact",
             ] {
                 assert!(out.contains(fragment), "{fragment}: {out}");

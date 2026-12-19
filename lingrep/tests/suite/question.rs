@@ -1,4 +1,4 @@
-//! `ling question run` answers a saved question like the command it stands for.
+//! Integration tests for `ling question run` parity with direct subcommand invocations.
 
 // Exempt test code from the workspace panic deny-floor (see docs/lint-policy.md).
 #![allow(clippy::panic, clippy::unwrap_used)]
@@ -25,7 +25,7 @@ fn saved_match_sets_preserve_grouping_and_require_the_prepared_artifact() {
     let other = scratch.path().join("b.lingcorpus");
     let question = scratch.path().join("query.json");
     let destination = scratch.path().join("saved.lingmatches");
-    let refused = scratch.path().join("refused.lingmatches");
+    let rejected = scratch.path().join("rejected.lingmatches");
     let build = |path: &std::path::Path| {
         assert_success(
             &lingrep()
@@ -105,9 +105,9 @@ fn saved_match_sets_preserve_grouping_and_require_the_prepared_artifact() {
     assert!(!save(&destination).output().unwrap().status.success());
     assert_eq!(fs::read(destination.join("matches.jsonl")).unwrap(), stored);
     for flag in ["--limit=1", "--retain=1"] {
-        let partial = save(&refused).args(["--", flag]).output().unwrap();
+        let partial = save(&rejected).args(["--", flag]).output().unwrap();
         assert!(!partial.status.success());
-        assert!(!refused.exists());
+        assert!(!rejected.exists());
     }
     fs::write(
         destination.join("groups.jsonl"),
@@ -247,7 +247,7 @@ fn question_selection_applies_after_publication_policy() {
 }
 
 #[test]
-fn a_question_is_answered_like_its_command_and_only_for_the_analysis_it_names() {
+fn a_question_matches_its_command_only_for_the_recorded_analysis() {
     let dictionary = MiniDictionary::new();
     let directory = tempfile::tempdir().unwrap();
     let store = directory.path().join("store");
@@ -348,7 +348,7 @@ fn a_question_is_answered_like_its_command_and_only_for_the_analysis_it_names() 
 }
 
 #[test]
-fn sample_exclusions_and_grouping_answer_like_their_options() {
+fn sample_exclusions_and_grouping_match_their_options() {
     let dictionary = MiniDictionary::new();
     let directory = tempfile::tempdir().unwrap();
     let store = directory.path().join("store");
@@ -469,7 +469,7 @@ fn sample_exclusions_and_grouping_answer_like_their_options() {
 }
 
 #[test]
-fn a_question_without_a_corpus_is_asked_of_the_one_given() {
+fn a_question_without_a_corpus_runs_against_the_supplied_corpus() {
     let dictionary = MiniDictionary::new();
     let directory = tempfile::tempdir().unwrap();
     let store = directory.path().join("store");
@@ -577,7 +577,7 @@ fn a_question_without_a_corpus_is_asked_of_the_one_given() {
 }
 
 #[test]
-fn a_question_with_several_patterns_answers_for_each() {
+fn a_question_with_several_patterns_runs_for_each() {
     let dictionary = MiniDictionary::new();
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().join("corpus.md");
@@ -659,7 +659,7 @@ fn write_table_rejects_questions_with_a_document_or_pattern_selection() {
 }
 
 #[test]
-fn a_contrast_question_answers_like_contrast_over_a_count_table() {
+fn a_contrast_question_matches_contrast_over_a_count_table() {
     let fixture = crate::contrast::fixture();
     let source = fs::read_to_string(&fixture.catalog).unwrap();
     let scope = "@document.genre = \"novel\"";

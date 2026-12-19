@@ -217,8 +217,6 @@ pub fn run(
         })
         .transpose()?;
     let bound_projection = opened.full_projection()?;
-    // `tokenize` publishes the tokenizer's own output, so every attribute is
-    // in scope by definition. Built once for the selected schema.
     let full_projection = PublishedProjection::new(opened.schema().keys());
     let metadata = if args.match_reading {
         Some(lingrep_core::corpus::SourceMetadataProjection::new(vec![
@@ -259,8 +257,7 @@ pub fn run(
     let prepared = matches!(run_corpus, RunCorpus::Prepared { .. });
     let limits = if prepared {
         MatcherLimits {
-            // Prepared tokenization publishes one sentence at a time, matching
-            // the direct path's exact resident-token boundary.
+            // Match the direct path's one-sentence resident-token boundary on prepared input.
             max_stage_sentences: 1,
             ..config.limits
         }
@@ -295,9 +292,7 @@ pub fn run(
             max_temp_bytes: config.max_temp_bytes,
         },
         traversal_limits: stream.run.traversal_limits,
-        // Tokenization is ordered and sentence-at-a-time, so its resident-token
-        // bound is exact. Report that effective execution width rather than the
-        // shared CLI's requested pool size.
+        // Tokenization runs single-threaded one sentence at a time; report effective width 1 instead of the CLI worker pool size.
         worker_count: 1,
     })));
 

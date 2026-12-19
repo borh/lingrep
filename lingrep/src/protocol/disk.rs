@@ -63,8 +63,8 @@ pub struct DiskRun {
     /// directory is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
-    /// Whether realizations were classified as current or superseded, which
-    /// requires the analysis inputs `corpus build` takes.
+    /// Whether realizations were classified as current or superseded, which requires the analysis
+    /// inputs that `corpus build` takes.
     pub current_classified: bool,
 }
 
@@ -73,8 +73,7 @@ pub struct DiskRun {
 pub struct DiskSource {
     /// The source's file name, as its realizations' names record it.
     pub name: String,
-    /// The path `corpus build` would be given to select the current
-    /// realization.
+    /// Path passed to `corpus build` to select the current realization.
     pub path: String,
     pub current: SourceCurrent,
 }
@@ -97,7 +96,7 @@ pub enum SourceCurrent {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct DiskRealization {
     pub path: String,
-    /// The source the entry's name records; absent for a non-canonical name.
+    /// Source recorded in the entry's name; absent for a non-canonical name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
     pub status: RealizationStatus,
@@ -120,7 +119,7 @@ pub struct DiskRealization {
     /// the current request, in a fixed order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub differences: Vec<VariantDifference>,
-    /// The reason the default prune retains this realization, when applicable.
+    /// Reason that the default prune retains this realization, when applicable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kept_by_prune: Option<PruneKeep>,
     /// The error returned when opening the entry.
@@ -133,8 +132,8 @@ pub struct DiskRealization {
 )]
 #[serde(rename_all = "snake_case")]
 pub enum RealizationStatus {
-    /// Readable, and the realization `corpus build` would reuse for its
-    /// source under the given analysis inputs.
+    /// Readable realization that `corpus build` would reuse for its source under the given
+    /// analysis inputs.
     Current,
     /// A readable realization with a matching name and manifest that the
     /// current analysis request would skip.
@@ -148,8 +147,8 @@ pub enum RealizationStatus {
     /// A later artifact generation, manifest schema, provenance schema, or
     /// an unsupported manifest field.
     NewerFormat,
-    /// Cannot be opened for any other reason: its manifest or a component
-    /// fails the validation `corpus inspect` runs.
+    /// Cannot be opened for any other reason: its manifest or a component fails the validation
+    /// that `corpus inspect` runs.
     Damaged,
     /// Readable, but its name records a different analysis identity or trust
     /// than its manifest.
@@ -161,15 +160,14 @@ pub enum RealizationStatus {
     NonCanonicalName,
 }
 
-/// Reasons the default prune excludes an entry from removal.
+/// Reasons that the default prune excludes an entry from removal.
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, schemars::JsonSchema,
 )]
 #[serde(rename_all = "snake_case")]
 pub enum PruneKeep {
-    /// Differs in reader or admission policy and in no analysis dimension,
-    /// such as the artifact lingrep-web reads a Markdown source into.
-    /// Deleted with `--include-all-superseded`.
+    /// Differs in reader or admission policy and in no analysis dimension (for example, an
+    /// artifact built for `lingrep-web`); deleted with `--include-all-superseded`.
     ReaderVariant,
     /// An earlier source revision, eligible with `--include-all-superseded`.
     SourceRevision,
@@ -182,16 +180,16 @@ pub enum PruneKeep {
     /// Differs from the current request in no dimension, yet `corpus build`
     /// would not select it. `corpus prune` never deletes it.
     IdenticalToCurrent,
-    /// An unexpected entry, a non-regular component, an entry on another
-    /// filesystem, or a mount point. These entries are excluded from removal.
+    /// An unexpected entry, a non-regular component, an entry on another filesystem, or a mount
+    /// point; excluded from removal.
     ForeignEntries,
     /// A realization retained because a protected table would otherwise
     /// have no bound artifact in the scanned directory.
     KeptTable,
     /// The realization is `damaged`. `corpus prune` never deletes it.
     Damaged,
-    /// The artifact a corpus name stands for: the last one its record in the
-    /// corpus store names. `corpus prune` never deletes it.
+    /// Artifact referenced by a saved corpus name in the corpus store; `corpus prune` never
+    /// deletes it.
     Named,
 }
 
@@ -216,7 +214,7 @@ pub struct DiskTable {
     pub apparent_bytes: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub modified_unix_seconds: Option<u64>,
-    /// The analysis identity the table's header binds.
+    /// Analysis identity bound by the table header.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub analysis_identity: Option<String>,
     pub binding: TableBinding,
@@ -232,8 +230,8 @@ pub struct DiskTable {
     pub message: Option<String>,
 }
 
-/// The state of the artifacts a count table binds. A table whose binding is
-/// `superseded` or `absent` is orphaned.
+/// State of the artifacts that a count table binds; a table whose binding is `superseded` or
+/// `absent` is orphaned.
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, schemars::JsonSchema,
 )]
@@ -257,8 +255,8 @@ pub enum TableBinding {
 /// did not finish deleting.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct DiskLeftover {
-    /// The name the staging directory would have been published under, or
-    /// the name the pruned realization or count table had.
+    /// Target name under which the staging directory would have been published, or the name of
+    /// the pruned realization or count table.
     pub published_name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub staging: Option<String>,
@@ -267,7 +265,7 @@ pub struct DiskLeftover {
     /// The hidden directory of an `interrupted_prune`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pruning: Option<String>,
-    /// Reason an interrupted removal is excluded from cleanup.
+    /// Reason that an interrupted removal is excluded from cleanup.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kept_by_prune: Option<PruneKeep>,
     pub status: LeftoverStatus,
@@ -328,16 +326,14 @@ pub enum CacheKind {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct DiskComplete {
-    /// Count and apparent size for each item kind and status present,
-    /// ordered by item, then by status in the order the status types list
-    /// them.
+    /// Count and apparent size for each item kind and status present, ordered by item and then by
+    /// status enum order.
     pub totals: Vec<DiskTotal>,
     /// Sum of every measured item's apparent size.
     pub apparent_bytes: u64,
 }
 
-/// The items of one kind and status, by the field their own records carry
-/// it in.
+/// Totals for one item kind and status, tagged by item.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "item", rename_all = "snake_case")]
 pub enum DiskTotal {

@@ -184,13 +184,13 @@ fn diff_requires_the_same_prepared_sentence_exclusions() {
     let b = run("b.jsonl", Some(&second));
     let full = run("full.jsonl", None);
     for other in [&b, &full] {
-        let refused = lingrep_without_dictionary()
+        let rejected = lingrep_without_dictionary()
             .args(["--json", "diff"])
             .args([&a, other])
             .output()
             .unwrap();
-        assert_eq!(refused.status.code(), Some(2), "{refused:?}");
-        assert!(String::from_utf8_lossy(&refused.stderr).contains("--exclude-sentences"));
+        assert_eq!(rejected.status.code(), Some(2), "{rejected:?}");
+        assert!(String::from_utf8_lossy(&rejected.stderr).contains("--exclude-sentences"));
     }
     let repeat = run("repeat.jsonl", Some(&first));
     let events = diff(&a, &repeat, &[]);
@@ -212,7 +212,6 @@ fn records_that_differ_only_in_captures_are_shared_spans_and_distinct_records() 
     };
     let (left, right) = (published(&a), published(&b));
     assert_eq!(left.len(), 5);
-    // The two runs publish the same spans and different captures.
     for (left, right) in left.iter().zip(&right) {
         assert_eq!(left["span"], right["span"]);
         assert_eq!(left["captures"][0], right["captures"][0]);
@@ -255,7 +254,6 @@ fn records_that_differ_only_in_captures_are_shared_spans_and_distinct_records() 
         );
         assert_eq!(occurrences[0]["sentence"], "新聞を子どもが読む");
         assert_eq!(occurrences[0]["corpus_sentence_ordinal"], 0);
-        // Both records have the same span and different capture positions.
         assert_ne!(occurrences[0]["unit"], occurrences[2]["unit"], "{level}");
         assert_eq!(of(&events, "complete")[0]["differences_found"], true);
     }
@@ -264,8 +262,8 @@ fn records_that_differ_only_in_captures_are_shared_spans_and_distinct_records() 
 #[test]
 fn a_run_stopped_at_a_limit_is_compared_over_the_sentences_it_completed() {
     let directory = tempfile::tempdir().unwrap();
-    // A direct run stopped at --limit records no corpus identity; a prepared
-    // corpus states it before the first sentence.
+    // Direct runs stopped at --limit record no corpus identity, so prefix diffs
+    // require a prepared corpus.
     let corpus = directory.path().join("fixture.lingcorpus");
     let built = lingrep_without_dictionary()
         .args(["corpus", "build", "--input-format", "conllu", "--output"])
@@ -297,13 +295,13 @@ fn a_run_stopped_at_a_limit_is_compared_over_the_sentences_it_completed() {
         SUBJECTS,
         &["--limit", "2"],
     );
-    let refused = lingrep_without_dictionary()
+    let rejected = lingrep_without_dictionary()
         .arg("diff")
         .args([&direct, &direct])
         .output()
         .unwrap();
-    assert_eq!(refused.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&refused.stderr).contains("prepared corpus"));
+    assert_eq!(rejected.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("prepared corpus"));
 
     let events = diff(&a, &full, &[]);
     assert_eq!(
@@ -363,7 +361,6 @@ fn definitions_are_paired_by_name_or_named_and_incomparable_runs_exit_2() {
     std::fs::write(&both_path, &both.stdout).unwrap();
     let a = matches(directory.path(), "a.jsonl", BASE, &[]);
 
-    // Two definitions of one run.
     let events = diff(
         &both_path,
         &both_path,
@@ -374,7 +371,6 @@ fn definitions_are_paired_by_name_or_named_and_incomparable_runs_exit_2() {
         &json!({"a": "p", "b": "subjects", "shared": 2, "a_only": 3, "b_only": 0})
     );
 
-    // Two catalog revisions: `subjects` exists only in the second.
     let events = diff(&a, &both_path, &[]);
     assert_eq!(of(&events, "definition").len(), 1);
     let complete = of(&events, "complete")[0];

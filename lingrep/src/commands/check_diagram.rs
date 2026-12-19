@@ -136,8 +136,8 @@ fn output_limit_exceeded() -> CliError {
     )
 }
 
-/// Returns `None`, leaving no `destination`, if cancellation is requested
-/// before the staging directory is renamed to `destination`.
+/// Stages SVG files and renames them to `destination`; returns `None` without creating
+/// `destination` if cancelled before the rename.
 fn publish_svg_files(
     diagrams: &DiagramCatalog,
     selected: &[&str],

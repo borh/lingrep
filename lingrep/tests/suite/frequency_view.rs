@@ -1157,7 +1157,7 @@ fn unsupported_frequency_queries_return_an_explanation() {
 }
 
 #[test]
-fn the_view_appears_only_with_tables_and_answers_under_a_subpath() {
+fn the_view_appears_only_with_tables_and_serves_under_a_subpath() {
     let fixture = fixture();
     let plain = served(&fixture, &[]);
     let (status, index) = get(&plain, "/");

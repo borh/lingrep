@@ -78,7 +78,6 @@ impl MatchingQuerySession {
         let mut report = plan.matcher.initial_report();
         let mut max_tokenized_bytes = 0;
         while !cancel.is_cancelled() {
-            // Blocks of a logical batch share one output budget, even across workers.
             let budgets: Vec<_> = (0..plan.max_batches)
                 .map(|_| plan.matcher.new_batch_budget())
                 .collect();

@@ -273,8 +273,8 @@ fn assess_binding(
         ),
         CheckSchemaArg::Conllu => ("conllu", lingrep_core::corpus::conllu::token_schema()),
     };
-    // The same set a run binds: matching attributes plus the publication
-    // projection, so `check` and `matches` report one finding for one catalog.
+    // Bind the same attribute set as a run (matching attributes plus publication projection) so
+    // `check` and `matches` report identical findings.
     let projected = lingrep_core::execution::cached_run_attributes(&output.matcher);
     match output
         .matcher
@@ -535,8 +535,6 @@ fn publish_check<W: Write>(
                     }
                 }
             }
-            // One line per drifting name: report which catalogs carry each
-            // distinct body, never a structural diff.
             for entry in &data.drift {
                 let bodies: Vec<String> = entry
                     .bodies
@@ -563,12 +561,6 @@ fn publish_check<W: Write>(
     Ok(CommandOutcome::Success)
 }
 
-/// Compares the primary catalog against each `--compare-with` file.
-///
-/// Drift is a notice unless the caller requests `--fail-on-drift`. A *compile*
-/// failure in a compared catalog is the
-/// existing catalog-compile path, the same rule the primary follows — drift
-/// measured over a broken catalog is meaningless.
 fn compare_catalogs(
     primary: &CatalogSource,
     compare_with: &[CatalogSource],
@@ -594,9 +586,6 @@ fn compare_catalogs(
         table.map(|table| table as &dyn lingrep_core::fsm::WordVectors),
     )
     .map_err(|error| {
-        // Pair the failure with the text of the catalog it came from, so the
-        // rendered diagnostic carries the right source context rather than the
-        // primary's.
         let source_text = error
             .diagnostics
             .first()
@@ -689,7 +678,6 @@ fn compare_catalogs(
     Ok((drift, comparison))
 }
 
-/// The human rendering of one explanation, one line per fact.
 fn explanation_lines(explanation: &crate::protocol::check::NoMatchExplanation) -> Vec<String> {
     let spans = || {
         explanation
@@ -1054,7 +1042,6 @@ fn verify_examples(
     })
 }
 
-/// Candidates kept per definition and relaxation.
 const CANDIDATES_PER_RELAXATION: usize = 3;
 
 fn propose_counterexamples(
@@ -1127,11 +1114,6 @@ mod tests {
     use crate::commands::CommandOutcome;
     use crate::terminal::TerminalArbiter;
 
-    /// Every identity the fingerprint claims to cover, recomputed here.
-    ///
-    /// A golden hex would pin the same thing, but it would say only "this
-    /// changed" — this says *which* input is missing when it fails, and it
-    /// fails if `catalog_fingerprint` ever stops folding one in.
     #[test]
     fn the_fingerprint_covers_the_grammar_the_compiler_and_the_policy_engine() {
         let source = "p := [text=a].";
@@ -1149,7 +1131,6 @@ mod tests {
         assert_eq!(catalog_fingerprint(source), expected);
     }
 
-    /// Leading and trailing whitespace is not catalog identity.
     #[test]
     fn the_fingerprint_ignores_surrounding_whitespace() {
         assert_eq!(

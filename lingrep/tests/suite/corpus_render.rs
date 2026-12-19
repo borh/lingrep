@@ -191,7 +191,7 @@ fn pages_cover_every_block_once_within_their_byte_bound() {
 }
 
 #[test]
-fn open_rejects_a_key_that_differs_and_names_the_field() {
+fn open_rejects_a_key_that_differs_and_reports_the_field() {
     let fixture = fixture();
     let output = fixture.scratch.join("papers.reading");
     assert_success(&render(&fixture, &output, &[]));
@@ -441,8 +441,7 @@ fn render_writes_the_records_0_8_1_wrote_for_an_artifact_0_8_1_built() {
     ));
     let output = directory.path().join("rendered");
     assert_success(&render_0_8_1(directory.path(), "plain", &output));
-    // The records are the ones 0.8.1 wrote; only the renderer revision in the
-    // key has moved since.
+    // Match the 0.8.1 sidecar bytes after updating only the renderer revision.
     let expected: Vec<(String, Vec<u8>)> = files(&directory.path().join("plain/papers.reading"))
         .into_iter()
         .map(|(name, bytes)| {
@@ -498,9 +497,6 @@ const VARIANT_PARAGRAPHS: [&str; 5] = [
     "長～い道。",
 ];
 
-/// The reader highlights exactly the source text of a word and of a whole
-/// sentence, whether the corpus stores the source (the default) or its NFC
-/// form, whose first word of 臭氣 is U+81ED alone.
 #[test]
 fn a_variant_spelling_highlights_its_exact_source_text() {
     let directory = tempfile::tempdir().unwrap();
@@ -515,6 +511,7 @@ fn a_variant_spelling_highlights_its_exact_source_text() {
         "長～い",
     ];
     let mut nfc_words = source_words;
+    // Under NFC, U+FA5C normalizes to U+81ED, which UniDic segments separately from 氣.
     nfc_words[3] = "\u{FA5C}";
 
     for (normalization, words) in [

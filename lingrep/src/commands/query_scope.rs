@@ -31,12 +31,10 @@ pub(super) fn warn_unavailable_metadata(
     ).map_err(CliError::Io)
 }
 
-/// Parses a `--where` clause, reporting the offending byte.
 pub(crate) fn parse_scope(clause: Option<&str>) -> Result<Option<ScopeClause>, CliError> {
     parse_scope_flag("--where", clause)
 }
 
-/// [`parse_scope`] for a clause given to `flag`, which the error names.
 pub(crate) fn parse_scope_flag(
     flag: &str,
     clause: Option<&str>,
@@ -53,7 +51,7 @@ pub(crate) fn parse_scope_flag(
         .transpose()
 }
 
-/// Resolves a prepared-corpus clause and returns recorded section labels for diagnostics.
+/// Resolves a prepared-corpus scope clause and returns the artifact's recorded section labels.
 pub(crate) fn resolve_prepared_scope(
     reader: &BlockingProvenance,
     clause: &ScopeClause,
@@ -104,14 +102,12 @@ pub(crate) fn resolve_document(
     )))
 }
 
-/// Builds the scope report a completion record carries.
+/// Builds the completion record's scope report.
 ///
-/// The `basis` is the load-bearing field. A prepared run's universe is
-/// precomputed from the whole artifact and does not shrink when the run stops
-/// early, so it stays `Corpus`. A direct run's counts are whatever its reader
-/// observed — and the reader crosses document boundaries to fill a batch while
-/// the runner can stop inside an earlier partition, so once a run is limited
-/// those counts are neither the corpus nor the matched prefix.
+/// Prepared runs always report [`ScopeBasis::Corpus`] because their scope
+/// universe is resolved over the full artifact; limited direct runs report
+/// [`ScopeBasis::ObservedPrefix`] because batch reading crosses document
+/// boundaries ahead of the stop point.
 pub(crate) fn build_scope_report(
     clause: Option<&ScopeClause>,
     prepared: Option<&ScopeResolution>,

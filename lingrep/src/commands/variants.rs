@@ -1,13 +1,6 @@
-//! `corpus variants` — what prepared realizations exist beside one source.
-//!
-//! This command reports; it never builds or selects a realization, and it
-//! deletes only with `--prune`, and only artifacts of the target's source that
-//! [`lingrep_corpus::is_older_format`] classifies. It scans with the same
-//! `SiblingScan` as `corpus build`, so it lists exactly the realizations that
-//! `corpus build` selects from.
-//!
-//! Given an artifact instead of a source, it reports each realization's
-//! differences from that artifact.
+//! Lists prepared realizations beside a source or artifact (`corpus variants`).
+//! Reports differences from an artifact target and deletes only older-format
+//! artifacts classified by [`lingrep_corpus::is_older_format`] under `--prune`.
 
 use std::io::{self, Write};
 
@@ -39,8 +32,6 @@ pub(crate) fn run_to<W: Write>(
     writer: &mut W,
 ) -> Result<CommandOutcome, CliError> {
     let reference = CorpusArtifact::open(&args.target).ok();
-    // Realizations sit in the target's parent directory: `canonical_artifact_path`
-    // names every realization with `with_file_name`.
     let directory = lingrep_corpus::containing_directory(&args.target);
 
     let report = SiblingScan::scan(directory).map_err(|error| {
@@ -73,9 +64,7 @@ pub(crate) fn run_to<W: Write>(
         })),
     )?;
 
-    // The reference realization is the one at the target path, when the scan
-    // found it. Comparing against the *scanned* record rather than the opened
-    // artifact keeps both sides reading the same recorded facts.
+    // Compare against the scanned record so both sides use the same manifest fields.
     let anchor = reference.as_ref().and_then(|_| {
         report
             .realizations
@@ -144,8 +133,6 @@ pub(crate) fn run_to<W: Write>(
     Ok(CommandOutcome::Success)
 }
 
-/// File name of the source whose realizations `target` names: the target's own
-/// name, or the source part of a canonical artifact name.
 fn source_name(target: &std::path::Path) -> String {
     let name = target
         .file_name()
@@ -154,16 +141,9 @@ fn source_name(target: &std::path::Path) -> String {
     parse_artifact_name(name).map_or_else(|| name.to_owned(), |parsed| parsed.source_name)
 }
 
-/// Names every dimension on which `realization` differs from `anchor`.
-///
-/// With no anchor — the argument was a source — a realization differs from
-/// nothing and reports an empty list; the reader groups by `source_identity`
-/// instead.
-///
-/// The identity scheme is its own dimension and is never folded into the
-/// analyzer one. Two artifacts can be the same analysis addressed two ways,
-/// and reporting that as an analyzer difference would tell an operator to
-/// rebuild something already correct.
+/// Compares semantic analyzer identity separately from `identity_scheme` so two
+/// artifacts of the same analysis under different schemes do not report an
+/// analyzer difference.
 fn describe(
     realization: &SiblingRealization,
     anchor: Option<&SiblingRealization>,
@@ -217,11 +197,6 @@ fn scheme_name(scheme: lingrep_corpus::IdentityScheme) -> String {
     scheme.address_component().to_owned()
 }
 
-/// `has_reference` distinguishes the two human renderings. Without it every
-/// realization in a source-argument run reads as "reference", because each one
-/// correctly reports no differences — there is nothing to differ *from*. The
-/// machine stream needs no such flag: it carries the reference in the run
-/// record.
 fn publish<W: Write>(
     writer: &mut W,
     output: OutputMode,
@@ -248,8 +223,6 @@ fn publish<W: Write>(
         },
         VariantsEvent::Variant(record) => {
             let summary = if !has_reference {
-                // No reference: group by recorded source content instead, so
-                // realizations of one corpus are visibly a set.
                 format!(
                     "source {}",
                     record.source_identity.chars().take(12).collect::<String>()
@@ -273,8 +246,6 @@ fn publish<W: Write>(
                 record.sentence_count
             )
         }
-        // Human output caps detail, never the count: a run that showed three
-        // of forty says forty.
         VariantsEvent::Complete(complete) => write_complete(writer, complete),
     }
     .map_err(CliError::stdout)

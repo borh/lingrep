@@ -34,8 +34,7 @@ struct Prepared {
     semantic_identity: [u8; 32],
 }
 
-/// The exact interpreter release, which the bundle's runtime identity records.
-/// A bare `3.14` resolves to the newest release the host's uv lists.
+/// Pinned Python release recorded in the bundle's runtime identity; a bare `3.14` resolves to the newest release that the host's `uv` lists.
 const MANAGED_PYTHON: &str = "3.14.9";
 
 fn failed(message: impl Into<String>) -> CliError {
@@ -383,7 +382,7 @@ pub(crate) fn run(
         })?;
         checked(Command::new(&executable).args([
             "-I", "-c",
-            "import sys; sys.exit(0 if sys.implementation.name == 'cpython' and sys.version_info[:2] == (3, 14) else 'analyzer preparation needs CPython 3.14')",
+            "import sys; sys.exit(0 if sys.implementation.name == 'cpython' and sys.version_info[:2] == (3, 14) else 'analyzer preparation requires CPython 3.14')",
         ]))?;
         Ok::<_, CliError>(executable)
     }).transpose()?;

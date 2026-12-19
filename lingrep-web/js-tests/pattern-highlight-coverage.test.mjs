@@ -2,7 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
-import { highlightRangesFromCaptures } from "../assets/editor/pattern-editor.js";
+import { EditorState } from "../assets/editor/vendor/codemirror.js";
+import { unknownUposValues, updatePatternTree, highlightRangesFromCaptures } from "../assets/editor/pattern-editor.js";
 
 const vendor = `${process.cwd()}/lingrep-web/assets/editor/vendor`;
 const { Parser, Language, Query } = await import(`${vendor}/web-tree-sitter.js`);
@@ -185,4 +186,41 @@ test("constants, numbers, booleans and metadata types are highlighted", () => {
     const start = source.indexOf(text);
     assert.ok(ranges.some((range) => range.start === start && range.end === start + text.length && range.cls === cls), text);
   }
+});
+
+test("incremental trees and highlights agree with fresh parses after edits", () => {
+  let state = EditorState.create({doc: "一 := [lemma ~ /猫/].\n二 := [upos=VERB].\n三 := []."});
+  let tree = parser.parse(state.doc.toString());
+  let ranges = highlights(state.doc.toString());
+  const check = () => {
+    const fresh = parser.parse(state.doc.toString());
+    assert.equal(tree.rootNode.toString(), fresh.rootNode.toString());
+    assert.deepEqual(ranges, highlightRangesFromCaptures(query.captures(fresh.rootNode)));
+    fresh.delete();
+  };
+  check();
+  for (const change of [
+    s => [{from: 0, insert: "# 🐈\n"}, {from: s.indexOf("VERB"), to: s.indexOf("VERB")+4, insert: "NOUN"}],
+    s => ({from: s.indexOf("猫"), to: s.indexOf("猫")+1, insert: "🐈猫"}),
+    s => ({from: s.indexOf("/]"), to: s.indexOf("/]")+1}),
+    s => ({from: s.indexOf("]"), insert: "/"}),
+    s => ({from: 0, to: s.indexOf("二")}),
+    s => ({from: s.length, insert: "\n四 := x:[] where span(c, $x[feature in {one,two}])."}),
+  ]) {
+    const tr = state.update({changes: change(state.doc.toString())});
+    state = tr.state;
+    const next = updatePatternTree(parser, query, tree, ranges, tr, state.doc.toString());
+    tree.delete();
+    tree = next.tree;
+    ranges = next.spans;
+    check();
+  }
+  tree.delete();
+});
+
+test("UPOS lint reads literal set members and skips regex operands", () => {
+  const tree = parser.parse("p := [upos=VERBB] [upos=VERB] [upos in {NOUN, Noun}] [upos ~ /V.*/] [lemma=VERBB].");
+  assert.equal(tree.rootNode.hasError, false);
+  assert.deepEqual(unknownUposValues(tree.rootNode).map(node => node.text), ["VERBB", "Noun"]);
+  tree.delete();
 });

@@ -132,13 +132,13 @@ pub fn run(
     };
     if document.is_some() && required.is_none() {
         return Err(CliError::InvalidArgs(
-            "`corpus.document` needs `corpus.analysis`, which identifies the document's artifact"
+            "`corpus.document` requires `corpus.analysis` to identify the document's artifact"
                 .into(),
         ));
     }
     if question.exclude_sentences.is_some() && required.is_none() {
         return Err(CliError::InvalidArgs(format!(
-            "{}: `exclude_sentences` needs `corpus.analysis`, which says what the ordinals count",
+            "{}: `exclude_sentences` requires `corpus.analysis` to identify the artifact whose sentences the ordinals index",
             args.file.display()
         )));
     }
@@ -236,7 +236,9 @@ pub fn run(
         let name = reference
             .map(|reference| reference.name)
             .or_else(|| artifact.file_stem()?.to_str().map(str::to_owned))
-            .ok_or_else(|| CliError::InvalidArgs("the saved corpus needs a UTF-8 name".into()))?;
+            .ok_or_else(|| {
+                CliError::InvalidArgs("the saved corpus requires a UTF-8 name".into())
+            })?;
         let mut saved = question.clone();
         saved.corpus = Some(CorpusReference {
             name,
@@ -384,8 +386,8 @@ fn recorded_analysis(name: &str, analysis: &str) -> Option<PathBuf> {
     recorded_artifact(&lingrep_cli_common::corpus_names::directory()?, &reference).ok()
 }
 
-/// Help headings of the options that choose how the answer is written, bounded
-/// or reported. An option under any other heading is rejected after `--`.
+/// Help headings for options permitted after `--`; options under other
+/// headings are rejected.
 const OUTPUT_HEADINGS: [&str; 5] = [
     "Output",
     "Diagnostics",
@@ -450,8 +452,8 @@ fn reject_answer_options(subcommand: &str, options: &[String]) -> Result<(), Cli
     Ok(())
 }
 
-/// Rejects an artifact with a different analysis. For an ordinal selection,
-/// the error explains why changing analyses would change the selected records.
+/// Rejects an artifact whose analysis differs from `required` and omits the
+/// `--any-analysis` hint when `ordinals` is true.
 fn require_analysis(
     artifact: &Path,
     corpus: &str,
@@ -504,9 +506,8 @@ fn lower(command: Vec<OsString>, subcommand: &str) -> Result<Cli, CliError> {
     Ok(lowered)
 }
 
-/// Reads the lowered command's `--pattern` text as a complete catalog. A
-/// question's catalog may publish several patterns; `--pattern` text typed
-/// on a command line may publish one.
+/// Moves the lowered `--pattern` text into `catalog_text` so a question
+/// catalog may publish multiple patterns.
 fn whole_catalog(cli: &mut Cli) {
     let catalog = match &mut cli.command {
         Command::Matches(args) => &mut args.catalog,

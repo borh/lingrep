@@ -90,7 +90,8 @@ fn served(fixture: &Fixture, extra: &[&dyn AsRef<std::ffi::OsStr>]) -> Server {
     )
 }
 
-/// `server` once its default corpus answers reader requests.
+/// Waits until `server`'s default corpus returns a non-503 response on the
+/// document reader endpoint.
 fn ready(server: Server) -> Server {
     for _ in 0..500 {
         if get(&server, "/api/read/default/0/0/1/document").0 != 503 {
@@ -219,10 +220,10 @@ fn the_reader_shows_the_headings_and_paragraphs_of_the_source_rendering() {
     assert!(most >= 5, "the long document took {most} pages");
 }
 
-/// Over the local corpus that `docs/testing-guide.md`'s
-/// `LINGREP_READER_*` variables name; prints counts only.
+/// Runs against the local corpus configured by `LINGREP_READER_*` in
+/// `docs/testing-guide.md`; prints counts only.
 #[test]
-#[ignore = "needs a local Markdown corpus and its sidecar"]
+#[ignore = "requires a local Markdown corpus and its sidecar"]
 fn the_reader_matches_the_source_rendering_on_a_local_corpus() {
     let path = |name: &str| {
         PathBuf::from(
@@ -326,8 +327,8 @@ fn a_sidecar_that_matches_no_served_corpus_stops_startup() {
         }
     }
 
-    // A corpus lingrep-web prepares from a source tree has no artifact a
-    // sidecar can bind to.
+    // A corpus that lingrep-web prepares from a source tree has no prepared
+    // artifact for a sidecar to bind to.
     let (code, stderr) = serve(
         fixture.directory.path(),
         fixture.dictionary.path(),

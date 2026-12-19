@@ -161,7 +161,7 @@ fn tokenize_tsv_preserves_fullwidth_surfaces_in_escaped_rows() {
 }
 
 #[test]
-fn tokenize_emits_markdown_provenance_and_sparse_tokens_without_an_pattern_catalog() {
+fn tokenize_emits_markdown_provenance_and_sparse_tokens_without_a_pattern_catalog() {
     let dictionary = MiniDictionary::new();
     let directory = TempDir::new().unwrap();
     std::fs::write(
@@ -293,7 +293,7 @@ fn tokenize_stdin_uses_one_run_local_stream_id_and_only_an_observed_digest_at_eo
 }
 
 #[test]
-fn tokenize_stdin_honors_the_declared_markdown_reader() {
+fn tokenize_stdin_uses_the_declared_markdown_reader() {
     let dictionary = MiniDictionary::new();
     let output = lingrep()
         .arg("--json")
@@ -581,16 +581,6 @@ fn raw_tokenize_command(root: &std::path::Path) -> (MiniDictionary, Child) {
     (dictionary, child)
 }
 
-/// Human `tokenize` renders the token surface, not a placeholder.
-///
-/// The renderer read `orth`, which is UniDic's name for that field and is in
-/// no published namespace: the portable key is `text`. So the lookup missed
-/// on every token of every run and printed the fallback, turning whole
-/// corpora into `?`. It survived because every other test on this command
-/// reads JSONL, where the attribute map is correct.
-///
-/// This asserts the rendered glyphs, which is the only place the defect was
-/// visible.
 #[test]
 fn human_tokenize_rows_carry_the_token_surface() {
     let dictionary = MiniDictionary::new();
@@ -623,14 +613,6 @@ fn human_tokenize_rows_carry_the_token_surface() {
     );
 }
 
-/// Every content column of a `tokenize --tsv` row carries a value.
-///
-/// `orth`, `pos` and `cform` are UniDic/lingrep patterns-era spellings that are in no
-/// published namespace — the published keys are the portable surface key,
-/// `upos`, and `unidic.cform`. Three of the four content columns were
-/// therefore empty on every row of every run, and `unwrap_or_default()`
-/// turned that total miss into a well-formed record rather than a failure,
-/// so the arity-and-escaping test that guards this row stayed green.
 #[test]
 fn tokenize_tsv_content_columns_are_populated() {
     let dictionary = MiniDictionary::new();

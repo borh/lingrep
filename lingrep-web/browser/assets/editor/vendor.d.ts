@@ -1,5 +1,6 @@
 // The subset of the pinned editor bundles used by the browser. Both bundles
 // load dynamically so plain text editing remains available if either fails.
+type Point = {row: number; column: number};
 export interface SyntaxNode {
   text: string;
   type: string;
@@ -18,6 +19,11 @@ export interface SyntaxNode {
 }
 export interface Tree {
   rootNode: SyntaxNode;
+  getChangedRanges(next: Tree): {startIndex: number; endIndex: number}[];
+  edit(change: {
+    startIndex: number; oldEndIndex: number; newEndIndex: number;
+    startPosition: Point; oldEndPosition: Point; newEndPosition: Point;
+  }): void;
   delete(): void;
   walk(): {
     currentNode: SyntaxNode;
@@ -32,7 +38,7 @@ export type Capture = {name: string; node: SyntaxNode};
 export interface TreeSitter {
   Parser: {
     init(options: {locateFile(name: string): string}): Promise<void>;
-    new(): {setLanguage(language: object): void; parse(source: string): Tree | null};
+    new(): {setLanguage(language: object): void; parse(source: string, oldTree?: Tree | null): Tree | null};
   };
   Language: {load(url: string): Promise<object>};
   Query: new(language: object, source: string) => {captures(root: SyntaxNode): Capture[]};
@@ -62,7 +68,10 @@ export interface View {
   dispatch(transaction: Transaction): void;
   focus(): void;
 }
-export type Update = {view: View; state: EditorState; docChanged: boolean; selectionSet: boolean};
+export type Update = {
+  startState: EditorState;
+  changes: {iterChangedRanges(f: (fromA: number, toA: number, fromB: number, toB: number) => void): void};
+  view: View; state: EditorState; docChanged: boolean; selectionSet: boolean};
 export type Lint = {from: number; to: number; severity: "warning" | "error"; message: string; source: string};
 export type CompletionContext = {state: EditorState; pos: number; explicit: boolean};
 type Tooltip = {pos: number; end?: number; above: boolean; create(): {dom: HTMLElement}};

@@ -1,17 +1,8 @@
-//! The Soranoha archive seam: open one bulk archive, hash it, and stream its
-//! works.
+//! Opens a Soranoha bulk archive on one file handle, hashes it for source identity, and streams
+//! its works.
 //!
-//! A Soranoha archive is one discovered source and one `SoranohaEvents`
-//! stream, so the seam is a single function rather than a cursor: there is no
-//! inventory to walk and no per-zip facts to carry. The direct query stream
-//! and the prepared build both reach it through
-//! [`crate::direct_source::open_corpus_document`].
-//!
-//! The archive is drained for its content observation before it is opened as
-//! a container, and the file stat taken then is compared at end of stream, so
-//! the bytes that were hashed are the bytes that were parsed. That check is
-//! the same one the BCCWJ stream makes; a run that stops before the last entry
-//! never reaches it, which is the accepted residual there and here.
+//! File metadata captured before hashing is re-checked at end of stream; runs that terminate early
+//! do not reach the end-of-stream check.
 
 use std::fs::File;
 use std::io::{self, Seek};
@@ -25,13 +16,13 @@ use lingrep_corpus::SourceObservation;
 
 use crate::direct_source::{HashingReader, OrderedInventoryObservation, identity_io_error};
 
-/// Opens one archive's document stream on one handle: stat, hash for identity,
-/// rewind, parse.
+/// Opens `document` on one handle, hashes it into `source`, rewinds, and returns an
+/// integrity-checked event iterator.
 ///
 /// # Errors
 ///
-/// The handle cannot be opened or stat-ed, the identity observation rejects
-/// the source, or the archive is not a readable Soranoha archive.
+/// Returns an error if the file cannot be opened or stat-ed, `source` or `inventory` rejects it,
+/// or the archive is unreadable.
 pub(crate) fn open(
     source: &SourceObservation,
     inventory: Option<&mut OrderedInventoryObservation>,
@@ -46,7 +37,6 @@ pub(crate) fn open(
             .observe(&document.logical_name)
             .map_err(identity_io_error)?;
     }
-    // Drain the same handle that is parsed, for the content observation.
     let mut hasher = HashingReader::new(&file, source.clone(), &document.logical_name)
         .map_err(identity_io_error)?;
     io::copy(&mut hasher, &mut io::sink())?;

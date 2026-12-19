@@ -5,25 +5,12 @@ use lingrep_core::fsm::{CatalogPolicy, OperationCounters, PolicyTrace, TracedOut
 use crate::error::CliError;
 use crate::terminal::RunStderr;
 
-/// The longest statement label a trace line carries before eliding.
+/// Maximum character width of a statement label in trace output before eliding with `…`.
 ///
-/// Elision happens **here**, at display, and never at storage: a stored label is
-/// what a diagnostic quotes back to the author, and a shortened one would send
-/// them looking for text their file does not contain.
-///
-/// Wide enough that a realistic statement survives whole — the longest in
-/// `patterns/discourse/sentence-final-experimental.lx` is 85 characters — because the trailing
-/// `evidence:` argument is exactly what a researcher is checking when they ask
-/// why a statement selected what it did.
-///
-/// The tracked `require %s0_conditional … evidence: current.` statement must
-/// fit without losing the evidence argument; projection tests pin that bound.
+/// Fits the 85-character `require %s0_conditional … evidence: current.` statement in
+/// `patterns/discourse/sentence-final-experimental.lx` without truncating its `evidence:` clause.
 const LABEL_DISPLAY_WIDTH: usize = 88;
 
-/// A label short enough for one trace line.
-///
-/// Counts characters rather than bytes: a lingrep patterns statement can name a Japanese
-/// definition, and slicing one mid-codepoint would panic.
 fn elided(text: &str, width: usize) -> String {
     let mut characters = text.chars();
     let head: String = characters.by_ref().take(width).collect();
@@ -34,7 +21,6 @@ fn elided(text: &str, width: usize) -> String {
     }
 }
 
-/// What one statement did to one record, as a trace line reads it.
 fn outcome_text(outcome: &TracedOutcome) -> String {
     match *outcome {
         TracedOutcome::NotSelected => "not selected".to_string(),
@@ -110,9 +96,6 @@ pub(crate) fn write_trace(
         "policy trace ({count} record{})",
         if count == 1 { "" } else { "s" }
     )?;
-    // Zero records has two very different causes and the researcher cannot tell
-    // them apart from an empty list. A catalog with no statements explains
-    // nothing because there is nothing to explain.
     if labels.is_empty() {
         writeln!(writer, "  {NO_POLICY_BLOCK}")?;
     }
@@ -138,8 +121,7 @@ pub(crate) fn write_trace(
 
 const NO_POLICY_BLOCK: &str = "This catalog declares no policy statements.";
 
-/// Writes the `--trace-policy N` report to stderr: totals, then, for a positive
-/// N, the trace. Returns an error if the write to stderr fails.
+/// Writes policy totals and, when `trace` is `Some`, per-record decisions to stderr.
 pub(crate) fn write_requested(
     stderr: &RunStderr,
     policy: &CatalogPolicy,

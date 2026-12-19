@@ -1,4 +1,4 @@
-//! Snapshot tests for the ling CLI surface (help text etc.).
+//! Snapshot tests for the `ling` CLI surface.
 
 #[cfg(feature = "web")]
 #[test]

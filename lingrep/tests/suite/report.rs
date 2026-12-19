@@ -182,7 +182,7 @@ fn static_report_keeps_admitted_tokens_and_publishes_only_selected_evidence() {
         (
             admissions_path.as_path(),
             None,
-            "document admissions disagree",
+            "document admissions do not match",
         ),
         (summary.as_path(), Some(mismatched.as_path()), "scope"),
     ] {

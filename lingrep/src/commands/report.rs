@@ -190,8 +190,7 @@ fn run_question(
     })
 }
 
-/// Rewrites the child's JSON diagnostics as the lines a human-output command
-/// prints, once per distinct diagnostic. Other lines pass through.
+/// Formats each distinct child JSON diagnostic for human output and passes other lines through.
 fn relay_diagnostics(stderr: impl Read, shown: &mut BTreeSet<String>) {
     for line in BufReader::new(stderr).lines().map_while(Result::ok) {
         let text = match serde_json::from_str::<DiagnosticEnvelope>(&line) {
@@ -400,7 +399,7 @@ fn read_query(
     if result_rows != complete.counters.records_emitted {
         return Err(invalid(
             path,
-            "result rows disagree with the complete record",
+            "result rows do not match the complete record",
         ));
     }
     Ok(Some(QueryStream {
@@ -525,7 +524,7 @@ fn render_summary(
                     if row.document.is_some() != admitted.last_document.is_some() {
                         return Err(invalid(
                             &args.summary,
-                            "frequency rows disagree with document admissions",
+                            "frequency rows do not match document admissions",
                         ));
                     }
                     SummaryTable::Frequencies {
@@ -578,7 +577,7 @@ fn render_summary(
     {
         return Err(invalid(
             &args.summary,
-            "document admissions disagree with the complete record",
+            "document admissions do not match the complete record",
         ));
     }
     if let Some(table) = active {

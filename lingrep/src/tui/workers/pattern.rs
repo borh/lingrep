@@ -112,8 +112,8 @@ impl MatchSink for PatternSink {
         {
             *self.batch.entry(pattern).or_insert(0) += 1;
         }
-        // Every match reaches the tally. Collapsing repeats of one pattern
-        // within a sentence is aggregation, not discard.
+        // Report `matches.len()` because deduplicating repeated pattern hits within one sentence
+        // is aggregation.
         Ok(SinkControl::Continue {
             records_emitted: matches.len(),
         })
@@ -147,7 +147,7 @@ mod tests {
     }
 
     #[test]
-    fn new_pattern_worker_emits_data_before_one_terminal_completion() {
+    fn pattern_worker_emits_data_before_one_terminal_completion() {
         let (_directory, worker) = direct_worker(RequestId(12));
         let (tx, rx) = crossbeam_channel::unbounded();
 
@@ -183,7 +183,7 @@ mod tests {
     }
 
     #[test]
-    fn new_pattern_worker_cancellation_is_terminal_without_completion() {
+    fn pattern_worker_cancellation_is_terminal_without_completion() {
         let (_directory, worker) = direct_worker(RequestId(13));
         worker.cancel.cancel();
         let (tx, rx) = crossbeam_channel::unbounded();

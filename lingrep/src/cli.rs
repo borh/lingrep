@@ -17,11 +17,7 @@ use crate::presentation::{ColorMode, ExplicitLimit, OutputMode};
 
 const DEFAULT_MAX_TEMP_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 
-/// The flag that sets each [`ExecutionLimits`] field.
-///
-/// `ExecutionLimits` owns every rule relating one bound to another and names
-/// the violated field in its own vocabulary. This is the only place that
-/// vocabulary is translated back to the one a researcher typed.
+/// Maps an [`ExecutionLimits`] field name to its CLI flag.
 fn limit_flag(field: &str) -> &str {
     match field {
         "max_sentence_bytes" => "--max-sentence-bytes",
@@ -33,7 +29,6 @@ fn limit_flag(field: &str) -> &str {
     }
 }
 
-/// Renders execution-limit errors using CLI flag names.
 fn limit_diagnostic(error: &lingrep_core::execution::ExecutionError) -> String {
     match error {
         lingrep_core::execution::ExecutionError::InvalidLimit { field, message } => {
@@ -87,21 +82,11 @@ fn positive_usize(raw: &str) -> Result<usize, String> {
         })
 }
 
-/// The pool width a run uses when `--workers` is not given.
+/// Default worker count when `--workers` is omitted: the smaller of process CPU availability
+/// (bounded by cgroup quotas) and physical core count.
 ///
-/// The smaller of what this process is *allowed* to run on and how many
-/// physical cores exist. Neither bound alone is correct:
-///
-/// `available_parallelism` respects a cgroup CPU quota, which
-/// `num_cpus::get_physical` does not — a container limited to four CPUs on a
-/// large host must not be handed the host's core count. But on an SMT machine
-/// it reports *logical* CPUs, and this workload does not want them. Measured on
-/// a 16-core/32-thread 7950X3D over a 2,000-document corpus, 32
-/// workers was the worst or near-worst point on every path — 3.91 s against
-/// 3.59 s at 16 direct, 2.21 s against 2.12 s prepared, 2.47 s against 2.39 s
-/// prepared record-emitting — while burning 30–35% more CPU and ~12% more
-/// resident bytes for it. Matching and analysis are both memory-latency bound
-/// and Rayon spin-waits, so an SMT sibling mostly contends with its twin.
+/// Physical cores cap logical SMT threads because analysis and matching are memory-latency bound
+/// under Rayon spin-waiting.
 fn default_workers() -> usize {
     let permitted = std::thread::available_parallelism().map_or(1, usize::from);
     permitted.min(num_cpus::get_physical()).max(1)
@@ -700,7 +685,7 @@ pub struct AnalyzerArgs {
 pub enum AnalyzerCommand {
     /// List language and package choices for an analyzer.
     ///
-    /// Stanza requires tokenize, adds mwt where the tokenizer needs it,
+    /// Stanza requires tokenize, adds mwt when required for the language,
     /// and uses pos and lemma together for morphology. Pass --resources
     /// to read a local catalog without fetching metadata.
     Packages(AnalyzerPackagesArgs),
@@ -908,18 +893,17 @@ pub enum DiagramFormat {
     Svg,
 }
 
-/// The declared token schemas `check --schema` can bind against.
+/// Declared token schemas accepted by `check --schema`.
 ///
-/// These name **schemas**, not analyzers. A morphology layout belongs to the
-/// dictionary that supplies the columns, so `unidic-morphology` is what
-/// Vibrato produces over any of the packaged UniDic dictionaries.
+/// Values identify token-attribute layouts rather than analyzer engines: `unidic-morphology`
+/// describes the UniDic column layout produced by Vibrato over any packaged UniDic dictionary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub enum CheckSchemaArg {
     /// UniDic morphology, as Vibrato reads it: the portable keys plus `unidic.*`.
     UnidicMorphology,
     /// Sudachi morphology: the portable keys plus `sudachi.*`.
     SudachiMorphology,
-    /// Surface-only tokenization: `text` alone.
+    /// Surface-only tokenization: `text` and `surface`.
     Tokenize,
     /// Pretokenized CoNLL-U: portable keys, `feat.*`, `conllu.*`, `dep.*`.
     Conllu,
@@ -2175,12 +2159,8 @@ impl CatalogArgs {
     }
 }
 
-/// [`CatalogArgs`] without `required = true`.
-///
-/// Other commands require a catalog, so `CatalogArgs` marks the argument
-/// required. Here a bare coverage run is the common case — checking attribute
-/// coverage before writing patterns — while the two options remain mutually
-/// exclusive.
+/// Optional catalog source (`--patterns` or `--pattern`, mutually exclusive) for commands such as
+/// `coverage` that also run without a catalog.
 #[derive(Debug, Args)]
 #[group(required = false, multiple = false)]
 pub struct OptionalCatalogArgs {
@@ -2210,9 +2190,6 @@ impl OptionalCatalogArgs {
     }
 }
 
-/// `coverage` reads tokens and counts, so it takes the same input and
-/// resource groups as `tokenize`; the catalog is optional because coverage is
-/// worth having on its own.
 #[derive(Debug, Args)]
 pub struct AttributesArgs {
     #[command(flatten)]
@@ -2233,8 +2210,7 @@ pub struct AttributesArgs {
     /// catalog analysis adds a second table with different columns. Use
     /// `--json` to receive both record types.
     ///
-    // The catalog conflict is checked after parsing so its diagnostic can
-    // name `--json` as the recovery.
+    // Checked after parsing so the error can suggest `--json`.
     #[arg(long, conflicts_with = "json", help_heading = "Output")]
     pub tsv: bool,
 
@@ -2309,12 +2285,7 @@ pub struct ScopeArgs {
     pub(crate) document: Option<u64>,
 }
 
-/// Sentence subsampling for commands that report over a corpus.
-///
-/// Separate from [`ScopeArgs`] although both select sentences: a scope clause
-/// restricts counting to a named subset, so its counts are a census of that
-/// subset, while a sample's counts estimate the whole corpus. Sharing a group
-/// would put those two on the same footing.
+/// Deterministic sentence subsampling options (`--sample`, `--sample-blocks`, `--sample-seed`).
 #[derive(Clone, Debug, Default, Args)]
 pub struct SampleArgs {
     /// Analyze this fraction of input; for example, 0.1 selects 10%.
@@ -2394,12 +2365,9 @@ pub struct CacheArgs {
     pub cache: bool,
 }
 
-/// The two formats whose root shape is part of the format: `bccwj` is a
-/// distribution root (a directory containing `C-XML/` and `DOC/`), and
-/// `soranoha` is one bulk archive file. Every command that declares
-/// `--input-format` calls this before opening any input, so a directory or
-/// stdin given for these formats is reported as a format mismatch. Returns the
-/// message; each caller wraps it in its own error type.
+/// Validates that `root` has the filesystem shape required by `format` (`bccwj` requires a
+/// directory; `soranoha` and `soranoha-tei` require a regular file), returning an error message
+/// on mismatch.
 pub(crate) fn validate_format_root(
     format: CorpusFormat,
     root: Option<&Path>,
@@ -3168,8 +3136,6 @@ impl Cli {
             max_stage_input_bytes: resources.batch_raw_bytes,
             max_tokenized_bytes: resources.max_tokenized_bytes,
         };
-        // `ExecutionLimits::validate` checks every rule that relates one bound to
-        // another; this function does not repeat those checks.
         limits
             .validate()
             .map_err(|error| CliError::InvalidArgs(limit_diagnostic(&error)))?;

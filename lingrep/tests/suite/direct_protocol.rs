@@ -599,10 +599,6 @@ fn where_clause_catalog_runs_direct_and_prepared_identically() {
 
 #[test]
 fn conllu_sentence_identity_scopes_direct_and_prepared_identically() {
-    // Three sentences over two `# newdoc` documents, each with a `# sent_id`:
-    // `--where 'sent_id = …'` selects one cited sentence at sentence grain,
-    // and `--where 'newdoc_id = …'` selects one document as ordinary document
-    // metadata. Both paths must publish the same sentences for each clause.
     let directory = TempDir::new().unwrap();
     let input = directory.path().join("identity.conllu");
     let sentence = |sent_id: &str, noun: &str, comments: &str| {
@@ -751,10 +747,6 @@ fn conllu_treebank_directory_is_discovered_recursively_for_direct_and_prepared_q
     assert_eq!(match_events(&prepared), direct_matches);
 }
 
-/// With a catalog that references an attribute which the corpus's token schema
-/// does not carry, the run completes, publishes zero matches, and writes a
-/// warning to stderr, as a diagnostic record under `--json` on both execution
-/// paths.
 #[test]
 fn an_unavailable_attribute_produces_a_warning_and_the_run_completes() {
     let directory = TempDir::new().unwrap();
@@ -821,7 +813,7 @@ fn an_unavailable_attribute_produces_a_warning_and_the_run_completes() {
 }
 
 #[test]
-fn a_where_catalog_on_a_morphology_corpus_is_refused_as_invalid_invocation() {
+fn a_where_catalog_on_a_morphology_corpus_is_rejected_as_invalid_invocation() {
     let directory = TempDir::new().unwrap();
     let input = directory.path().join("input.txt");
     std::fs::write(&input, "猫が走る。\n").unwrap();
@@ -841,7 +833,7 @@ fn a_where_catalog_on_a_morphology_corpus_is_refused_as_invalid_invocation() {
     assert!(stderr.contains("dep.head, dep.rel"), "{stderr}");
     assert!(
         !stderr.contains("source failed before sentence"),
-        "the refusal must not be framed as a read failure: {stderr}"
+        "the rejection must not be reported as a read failure: {stderr}"
     );
 }
 
@@ -890,19 +882,6 @@ fn sudachi_portable_catalog_publishes_nonzero_context_without_unidic_fields() {
     );
 }
 
-/// A Sudachi artifact is queryable, and its records are the direct run's.
-///
-/// The end-to-end half of `AnalysisBinding`. A unit test can pin the
-/// executor's contract, but not that the CLI hands it the artifact's schema
-/// rather than a constant — which is the mistake that shipped: `corpus build
-/// --analyzer sudachi` published a well-formed artifact that every read of
-/// failed with `bound lingrep patterns schema does not match the analyzer schema`, because
-/// a prepared run with no analyzer session assumed Vibrato's.
-///
-/// It also asserts stderr is silent. The `featurization_policy_mismatch`
-/// notice compared every artifact against one global schema — Vibrato's — so
-/// a Sudachi artifact this build had just written was reported as stale and
-/// told to rebuild, which would have produced the identical artifact.
 #[test]
 #[ignore = "requires the fixed Sudachi core dictionary and resources"]
 fn a_sudachi_artifact_is_queryable_and_agrees_with_the_direct_run() {
@@ -1293,9 +1272,6 @@ fn human_conllu_matches_preserve_word_spacing_direct_and_prepared() {
     }
 }
 
-/// Whitespace between tokens is not a token; the concordance line shows it
-/// from the tokens' source spans, over direct text and over the artifact
-/// built from it.
 #[test]
 fn human_matches_keep_the_spaces_the_source_has_between_tokens() {
     let directory = TempDir::new().unwrap();
@@ -3095,10 +3071,8 @@ fn first_sigterm_cancels_between_pushes_and_exits_143_without_complete() {
     }
 }
 
-/// Bytes the child has written to its stdout pipe that nobody has read.
-///
-/// `FIONREAD` on the read end is the only way to see the *writer's* state from
-/// here without consuming the very backpressure being established.
+/// Returns unread bytes queued in the child's stdout pipe via `FIONREAD`
+/// without draining backpressure.
 #[cfg(unix)]
 fn buffered_on_pipe(reader: &BufReader<std::process::ChildStdout>) -> usize {
     let pending =
@@ -3106,13 +3080,8 @@ fn buffered_on_pipe(reader: &BufReader<std::process::ChildStdout>) -> usize {
     pending.try_into().unwrap()
 }
 
-/// Block until the child is parked in `write` on a full stdout pipe.
-///
-/// A pipe whose buffered byte count stops growing while this side reads nothing
-/// is a pipe whose writer is blocked, and a blocked writer cannot reach
-/// `TerminalArbiter::try_claim_completion`. That is a *state*, not a moment: it
-/// persists until this test chooses to drain, which is what lets the caller
-/// order a signal against it.
+/// Waits until the child blocks on a full stdout pipe so a signal can be
+/// delivered before completion.
 #[cfg(unix)]
 fn wait_until_parked_on_backpressure(reader: &BufReader<std::process::ChildStdout>) {
     let mut previous = 0;
@@ -3133,26 +3102,6 @@ fn wait_until_parked_on_backpressure(reader: &BufReader<std::process::ChildStdou
     panic!("child never filled its stdout pipe");
 }
 
-/// A configured `--limit` must not let a cancelled run claim completion.
-///
-/// The ordering here is established by backpressure rather than by racing the
-/// signal against the run, because the race has no predictable order: a run that
-/// finishes before the signal lands exits 0, so a
-/// test that signals a short run and asserts 130 pins an interleaving and not a
-/// contract. `--limit 1` over a matching corpus completes in the time it takes
-/// to deliver a signal.
-///
-/// So the child is parked mid-publication instead: its result set is far larger
-/// than the pipe can hold, it blocks writing, and it stays blocked until this
-/// test drains. Cancellation is therefore observed first by construction, and
-/// the assertion is about `TerminalArbiter`'s wiring rather than about which
-/// thread the scheduler happened to pick.
-///
-/// The limit is reachable — 100,000 sentences supply 200,000 single-token
-/// matches — so the run is on course to claim completion and must not. Whether
-/// the limit is reached *simultaneously* with the signal is not separately
-/// reachable, and is not a distinct contract: the arbiter is one CAS, pinned by
-/// `terminal::tests::first_signal_atomically_wins_over_completion_and_later_signals`.
 #[cfg(unix)]
 #[test]
 fn cancellation_wins_over_a_configured_result_limit_in_the_process_protocol() {
@@ -3234,18 +3183,6 @@ fn completion_claim_wins_over_a_signal_observed_after_the_complete_event() {
     );
 }
 
-/// Two runs of one binary over one input differ **only** in the fields
-/// [`lingrep::protocol::query::RUN_VARIANT_FIELDS`] names.
-///
-/// This is what makes that constant trustworthy rather than merely plausible.
-/// Every performance campaign discharges the output-parity requirement by
-/// comparing two binaries' streams, and an incomplete list reports a difference
-/// that is not there. That is not hypothetical: `elapsed_millis` was found only
-/// after a parity comparison had already been misread as a semantic difference,
-/// and the check that settled it was running one binary twice — this test.
-///
-/// The un-normalized comparison is asserted first so the normalized one cannot
-/// pass vacuously: `run_id` is fresh per run, so the raw streams always differ.
 #[test]
 fn two_runs_of_one_binary_differ_only_in_the_named_run_variant_fields() {
     let dictionary = MiniDictionary::new();
@@ -3295,10 +3232,6 @@ fn two_runs_of_one_binary_differ_only_in_the_named_run_variant_fields() {
     assert_eq!(normalize(raw_first), normalize(raw_second));
 }
 
-/// A label set collapses an *n*-pattern enumeration into one pattern without
-/// losing which label matched: the matched label is the dependent capture's
-/// own `dep.rel`, so an ordered key reports it. This is the claim the
-/// 2026-08-29 design round rests on, end to end through publication.
 #[test]
 fn a_label_set_reports_which_member_matched_through_an_ordered_key() {
     let input =
@@ -3334,13 +3267,9 @@ fn a_label_set_reports_which_member_matched_through_an_ordered_key() {
         keys
     };
 
-    // `obl` and `obl:tmod` are two labels: the wildcard takes the subtyped
-    // one only, and the union spelling takes both.
     assert_eq!(observed("obl"), ["obl"]);
     assert_eq!(observed("obl:*"), ["obl:tmod"]);
     assert_eq!(observed("obl|obl:*"), ["obl", "obl:tmod"]);
-    // A `@set` term means what the inline spelling means, and the set may be
-    // declared after the pattern that references it.
     let named = {
         let output = lingrep()
             .args([
@@ -3373,10 +3302,8 @@ fn a_label_set_reports_which_member_matched_through_an_ordered_key() {
     assert_eq!(named, observed("obl|obl:*"));
 }
 
-/// The two refusals a label set adds are invocation errors that say what to
-/// change, not silent zero-match catalogs.
 #[test]
-fn contradictory_and_repeated_label_sets_are_refused_by_name() {
+fn contradictory_and_repeated_label_sets_are_rejected_by_name() {
     for (pattern, code) in [
         (
             "pattern p := (?<a> []) (?<c> []) where $a -[obj]-> $c, $a -[obl]-> $c.",
@@ -3549,8 +3476,6 @@ fn a_soranoha_archive_queries_and_publishes_its_catalog_bibliography() {
     let directory = TempDir::new().unwrap();
     let archive = crate::support::soranoha_archive(&directory.path().join("akutagawa.zip"));
 
-    // One author's work, selected by bibliography, publishes the citation
-    // fields the catalog carries.
     let output = run_direct_with_pattern(
         &archive,
         "kumo := [text=猫].",
@@ -3584,8 +3509,8 @@ fn a_soranoha_archive_queries_and_publishes_its_catalog_bibliography() {
         "c373bb085971c6a88d8aa1c164788c53ebf304ab501a6f5188c3077ac5482916"
     );
 
-    // The catalog length is typed as a number, so an ordered comparison
-    // selects by it rather than comparing digits as text.
+    // `body_character_count` is numeric, so `< 9` compares numerically rather
+    // than lexicographically.
     let output = run_direct_with_pattern(
         &archive,
         "hit := [text=犬].",
@@ -3605,7 +3530,7 @@ fn a_soranoha_archive_queries_and_publishes_its_catalog_bibliography() {
 }
 
 #[test]
-fn jsonl_sentence_metadata_scopes_and_projections_agree_for_direct_and_prepared() {
+fn jsonl_sentence_metadata_scopes_and_projections_match_for_direct_and_prepared() {
     let dictionary = MiniDictionary::new();
     let directory = TempDir::new().unwrap();
     let input = directory.path().join("sentence-metadata.jsonl");
@@ -4256,7 +4181,7 @@ fn a_surface_key_requires_alignment_only_between_tokens() {
     assert_eq!(events[0]["data"]["surface"], "NHKnews");
     assert!(events[0]["data"]["char_span"].is_null());
     crate::support::assert_success(&run(&["summarize", "--pattern", "p := []."]));
-    let refused = run(&[
+    let rejected = run(&[
         "summarize",
         "--json",
         "--pattern",
@@ -4264,8 +4189,8 @@ fn a_surface_key_requires_alignment_only_between_tokens() {
         "--write-table",
         table.to_str().unwrap(),
     ]);
-    assert!(!refused.status.success());
-    let diagnostic = assert_post_run_diagnostic(&refused, "missing_surface_offsets", "matching");
+    assert!(!rejected.status.success());
+    let diagnostic = assert_post_run_diagnostic(&rejected, "missing_surface_offsets", "matching");
     assert_eq!(diagnostic["data"]["location"]["token_index"], 1);
     assert!(!table.exists());
 }
@@ -4319,7 +4244,7 @@ fn conllu_native_phrase_edges_survive_preparation_without_word_dependencies() {
 }
 
 #[test]
-fn npcmj_phrase_spans_answer_dominance_function_and_covert_child_queries() {
+fn npcmj_phrase_spans_support_dominance_function_and_covert_child_queries() {
     // `adapter.py import-npcmj` output for
     // `(IP-MAT (PP-SBJ (NP (IP-REL (NP-SBJ *T*) (VB 泣く)) (N 子)) (P-ROLE が)) (VB 寝る))`.
     let directory = TempDir::new().unwrap();
@@ -4503,6 +4428,7 @@ fn native_document_relations_resolve_in_both_directions_inside_the_artifact() {
     std::fs::write(
         &patterns,
         r#"
+missing := (?<p> []) where not relation(pas, $p.head -["ガ"]-> _).
 object := (?<p> [lemma=読む] []?) where relation(pas, $p.whole -["ヲ"]-> _).
 argument := (?<a> [text=本]) where relation(pas, _ -["ヲ"]-> $a.whole).
 bridge := (?<p> [lemma=読む]) where relation(bridging, $p.head -["ノ"]-> _).
@@ -4548,7 +4474,8 @@ edge := (?<p> [lemma=読む]) where relation(pas, $p.head -["ヲ" as $case]-> (?
             .map(|event| &event["data"])
             .collect::<Vec<_>>()
     };
-    assert_eq!(matches.len(), 9);
+    assert_eq!(matches.len(), 10);
+    assert_eq!(matched("missing")[0]["surface"], "本");
     assert_eq!(matched("object")[0]["surface"], "読む");
     assert_eq!(matched("argument")[0]["surface"], "本");
     assert_eq!(matched("bridge")[0]["surface"], "読む");
@@ -4566,6 +4493,14 @@ edge := (?<p> [lemma=読む]) where relation(pas, $p.head -["ヲ" as $case]-> (?
     assert_eq!(bindings.len(), 2);
     assert_eq!(bindings[0]["name"], "argument");
     assert_eq!(bindings[0]["value"]["endpoint"]["sentence_ordinal"], 1);
+    assert_eq!(
+        bindings[1]["value"]["edge"]["target"],
+        bindings[0]["value"]["endpoint"]
+    );
+    assert_eq!(
+        bindings[1]["value"]["edge"]["source"]["span"]["surface"],
+        "読む"
+    );
     assert_eq!(bindings[1]["name"], "case");
     assert_eq!(bindings[1]["value"]["edge"]["label"], "ヲ");
     assert_ne!(
@@ -4801,7 +4736,16 @@ wrong_person := (?<a> [lemma=太郎]) where same_entity($a.head, (?<peer> [lemma
             })
             .collect::<Vec<_>>()
     };
-    let span = |sentence: u64, span: u64| serde_json::json!({"kind": "span", "sentence_ordinal": sentence, "span_id": span});
+    let span = |sentence: u64, span: u64| {
+        let (start, end, surface) = match (sentence, span) {
+            (0, 0) => (0, 2, "太郎が"),
+            (1, 0 | 3) => (0, 3, "その本を"),
+            (1, 1) => (3, 5, "彼が"),
+            (1, 2) => (5, 6, "読む"),
+            _ => unreachable!(),
+        };
+        serde_json::json!({"kind": "span", "sentence_ordinal": sentence, "span_id": span, "span":{"start":start,"end":end,"surface":surface}})
+    };
     let peer = |name: &str, endpoint: serde_json::Value| {
         serde_json::json!([{
             "name": name,
@@ -5017,7 +4961,7 @@ fn document_link_capacity_counts_only_admitted_peers() {
         assert_eq!(matches.len(), 1);
         assert_eq!(
             matches[0]["data"]["graph_bindings"][0]["value"]["endpoint"],
-            serde_json::json!({"kind": "span", "sentence_ordinal": 1, "span_id": 0})
+            serde_json::json!({"kind": "span", "sentence_ordinal": 1, "span_id": 0,"span":{"start":0,"end":1,"surface":"peer1"}})
         );
         let failure = query(true, false).assert().failure();
         let diagnostic = parse_jsonl(&failure.get_output().stderr);

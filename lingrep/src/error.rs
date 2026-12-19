@@ -1,4 +1,4 @@
-//! CLI-specific error handling
+//! CLI error types, diagnostic classifications, and shell exit-code mappings.
 
 use thiserror::Error;
 
@@ -16,9 +16,7 @@ pub enum Termination {
     SigTerm,
 }
 
-/// Stable failure categories whose process projection is fixed at the CLI
-/// boundary. Later command implementations may add detail without changing
-/// this mapping.
+/// Stable failure categories mapped to process exit status at the CLI boundary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FailureCode {
     CommandNotImplemented,
@@ -46,8 +44,7 @@ impl FailureCode {
     }
 }
 
-/// Convert a typed terminal state to the process status promised by the public
-/// command contract.
+/// Maps a [`Termination`] state to its shell exit code.
 pub const fn exit_code(termination: Termination) -> i32 {
     match termination {
         Termination::Success => 0,
@@ -58,14 +55,14 @@ pub const fn exit_code(termination: Termination) -> i32 {
     }
 }
 
-/// Artifact, input, execution, and output failures all exit one. In
-/// particular, publication durability uncertainty is not a usage error even
-/// though retrying blindly is unsafe.
+/// Maps all runtime [`FailureCode`] variants, including
+/// [`FailureCode::PublicationDurabilityUncertain`], to [`Termination::Failure`] (exit code 1).
 pub const fn termination_for_failure(_code: FailureCode) -> Termination {
     Termination::Failure
 }
 
-/// Project only the two cooperatively handled process signals.
+/// Maps `SIGINT` and `SIGTERM` to their [`Termination`] variants; returns `None` for other
+/// signals.
 #[cfg(unix)]
 pub const fn termination_for_signal(signal: i32) -> Option<Termination> {
     match signal {
@@ -1059,7 +1056,7 @@ mod tests {
     }
 
     #[test]
-    fn oversized_sentence_omission_is_a_stable_after_change_failure() {
+    fn oversized_sentence_omission_classifies_as_after_change_failure() {
         let error = CliError::OversizedSentencesSkipped {
             count: 2,
             first_source_name: "00027.md".into(),

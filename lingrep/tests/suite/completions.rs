@@ -97,11 +97,9 @@ printf '%s\n' "${COMPREPLY[@]}"
     String::from_utf8(output.stdout).unwrap()
 }
 
-/// The prompt the Zsh and Elvish pty runtimes configure inside
-/// `completest_pty`.
-///
-/// Its presence on the captured screen is what separates a completion *result*
-/// from a harness timeout — see [`complete_after_the_shell_is_ready`].
+/// The prompt that `completest_pty` configures for Zsh and Elvish; its presence
+/// distinguishes a completion result from a startup timeout (see
+/// [`complete_after_the_shell_is_ready`]).
 #[cfg(unix)]
 const SHELL_PROMPT: &str = "% ";
 

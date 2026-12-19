@@ -79,8 +79,7 @@ const SUMMARY_PUBLISH_ROWS: usize = 16 * 1024;
 const SUMMARY_SERIALIZE_ROWS: usize = 256;
 
 fn summary_batch_rows(workers: usize) -> usize {
-    // Row storage overlaps both the resident tally and serialized chunks.
-    // Give each worker four chunks while retaining the global batch cap.
+    // Bound per-batch rows because resident counts and serialized chunks coexist in memory.
     workers
         .saturating_mul(4 * SUMMARY_SERIALIZE_ROWS)
         .min(SUMMARY_PUBLISH_ROWS)
@@ -725,8 +724,6 @@ fn summary_selection<'a>(
     Ok((projection.selected, Some(metadata)))
 }
 
-/// Whether a group can key on surface text: `--by-span`, or a multi-token
-/// definition with no declared key.
 fn needs_surface_offsets(args: &SummarizeArgs, compiled: &CompileOutput) -> bool {
     let policy = compiled.matcher.catalog_policy();
     let single_tokens: BTreeSet<_> = compiled
@@ -814,7 +811,6 @@ impl<'a> PreparedSummary<'a> {
     }
 }
 
-/// The inputs a `--write-table` finalization adds to the accumulated counts.
 struct TableContext<'a> {
     catalog_fingerprint: String,
     pattern_ordinals: &'a BTreeMap<String, u64>,
@@ -913,7 +909,6 @@ impl<'a> SummaryAccumulator<'a> {
     }
 }
 
-/// The per-run values the `document`, `section` and `metadata_value` records read.
 struct ExtrasContext<'a> {
     pattern_names: &'a [&'a str],
     grouping_coverage: Option<crate::summary::GroupingCoverageRows>,
@@ -1094,7 +1089,6 @@ pub fn run(
         );
     }
 
-    // Project `surface` for `--by surface` when the schema includes it.
     let projected_attributes = projection_keys(
         cached_run_attributes(&compiled.matcher),
         [attribute_key("surface")],
@@ -1105,8 +1099,6 @@ pub fn run(
         .collect::<Vec<_>>();
     let (selected, section_metadata) = summary_selection(args, &pattern_names, &descriptors)?;
 
-    // Parsed before any input is opened: a clause is authored text, so a bad
-    // one is a usage error rather than a run that reads a corpus and fails.
     let scope_clause = parse_scope(args.selection.clause.as_deref())?;
     let sample = super::query_support::resolve_query_sample(
         &args.sample,
@@ -1193,12 +1185,10 @@ pub fn run(
             pattern_metadata: section_metadata
                 .as_ref()
                 .map(|metadata| metadata.request.clone()),
-            // `summarize` publishes counts, never token evidence.
             published_attributes: Vec::new(),
             published_source_metadata: mode
                 .metadata_projection()
                 .map_or_else(Vec::new, |projection| projection.keys().to_vec()),
-            // Grouped output carries no span, so there is nowhere to put an offset.
             char_offsets: false,
             requested_context: 0,
             requested_limit: None,
@@ -1241,8 +1231,6 @@ pub fn run(
             output,
             ResultDelivery::Deferred,
         );
-        // `summarize` has no `--raw-matches`: a summary of the raw stream
-        // would count records the catalog does not publish.
         let outcome = match session.execute_with_blocks(
             publication(PolicySelection::Apply, args.trace_policy)
                 .with_policy_drops(args.policy_drops),
@@ -1345,8 +1333,6 @@ pub fn run(
             write_alias_warning(config, &run_id, inventory)?;
         }
 
-        // `summarize` publishes no per-match prefix, so it always runs to
-        // completion: its basis is the corpus on both paths.
         let scope_report = query
             .metrics
             .scope_report(scope_clause.as_ref(), false, config)?;
@@ -1456,15 +1442,9 @@ struct SummarySink<'a> {
     accumulator: SummaryAccumulator<'a>,
     pattern_ordinals: &'a BTreeMap<String, u64>,
     selected_patterns: Option<&'a BTreeSet<u64>>,
-    /// Consulted per record to decide what it groups by.
     policy: &'a CatalogPolicy,
-    /// Records whose pattern declares a `key:` that this match could not
-    /// satisfy — an alternation branch that skipped the capture.
-    ///
-    /// Counted rather than folded in under a partial key, which would collide
-    /// with some other pattern's complete one, and counted rather than dropped
-    /// silently, because a row that vanished without a number is
-    /// indistinguishable from one that never matched.
+    /// Count of matches whose pattern declares a `key:` that an unmatched
+    /// optional or alternation capture left incomplete.
     records_unkeyed: u64,
 }
 
@@ -1723,7 +1703,7 @@ impl SpillPlan {
             .map_err(|minimum_files| CliError::CommandFailure {
                 code: FailureCode::Io,
                 message: format!(
-                    "summarize needs at least {} more open files, but the open-file limit is {} \
+                    "summarize requires at least {} more open files, but the open-file limit is {} \
                      and {} are open; raise the open-file limit",
                     minimum_files, files.limit, files.open,
                 ),
@@ -1859,11 +1839,6 @@ fn write_count_table(
     Ok((staged, budget.peak_used_bytes()))
 }
 
-/// Renders one typed group in the human and TSV surfaces.
-///
-/// Scalar surface and unit groups retain their bare value. A projected key is
-/// a compact JSON object whose entries preserve lingrep patterns source order, retain each
-/// canonical field name, and remain one TSV cell regardless of key width.
 fn aggregation_group_display(group: &AggregationGroup) -> String {
     match group {
         AggregationGroup::Surface(value)
@@ -1878,9 +1853,8 @@ fn aggregation_group_display(group: &AggregationGroup) -> String {
     }
 }
 
-/// The TSV `group` cell is JSON, but does not repeat query/v2's type labels for
-/// every field. `SerializeMap` writes entries in this iterator's source order;
-/// duplicate canonical names are already a compile error.
+/// Serializes projected key fields as a compact JSON object in source order
+/// without query/v2 type labels; duplicate canonical names are rejected at compile time.
 struct CompactKeyGroup<'a>(&'a [lingrep_core::fsm::ProjectedKeyField]);
 
 struct CompactLexicalKeyGroup<'a>(&'a [lingrep_core::fsm::LexicalProjectedKeyField]);
@@ -1918,7 +1892,6 @@ impl Serialize for CompactLexicalKeyGroup<'_> {
     }
 }
 
-// Raw matches borrow the caller's batch. Published records surrender their projected fields.
 trait SummaryRecord {
     fn view(&self) -> RecordView<'_>;
 
@@ -1983,8 +1956,6 @@ impl SummarySink<'_> {
         }
     }
 
-    /// Records one admitted sentence: whether it carries a `--by-span` span,
-    /// and its document tally under `--by-document` or `--write-table`.
     fn observe_sentence(
         &mut self,
         location: &SentenceLocation,
@@ -2196,8 +2167,6 @@ impl MatchSink for SummarySink<'_> {
         records: Vec<Vec<PublishedRecord>>,
         cancel: &CancellationFlag,
     ) -> Result<(Vec<SinkControl>, bool), ExecutionError> {
-        // Bounded fan-out: at most PARTITION_PUBLICATION_WIDTH concurrent
-        // tasks, however wide the shared pool is.
         let chunk = locations
             .len()
             .div_ceil(lingrep_core::execution::PARTITION_PUBLICATION_WIDTH)

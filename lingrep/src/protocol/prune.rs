@@ -1,4 +1,4 @@
-//! The `lingrep.prune/v1` contract: what `corpus prune` deletes, or would.
+//! The `lingrep.prune/v1` contract: planned and executed `corpus prune` removals.
 
 use serde::{Deserialize, Serialize};
 
@@ -59,8 +59,8 @@ pub struct PruneRun {
     pub source: Option<String>,
     /// Artifacts kept by `--keep` in addition to each source's current one.
     pub keep: Vec<String>,
-    /// Whether realizations the default prune keeps as `reader_variant`,
-    /// `source_revision` or `source_unknown` are deleted too.
+    /// Whether realizations that the default prune keeps as `reader_variant`,
+    /// `source_revision`, or `source_unknown` are also deleted.
     pub include_all_superseded: bool,
     /// Whether the run executes the removal plan.
     pub execute: bool,
@@ -111,7 +111,7 @@ pub enum RemovalReason {
     OlderFormat,
     /// A count table whose bound artifacts are all removed by this run.
     TableOfRemoved,
-    /// A realization or count table an earlier `corpus prune --execute`
+    /// A realization or count table that an earlier `corpus prune --execute`
     /// renamed for deletion and did not finish deleting, as
     /// `lingrep.disk/v1` reports it.
     InterruptedPrune,

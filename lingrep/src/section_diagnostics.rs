@@ -102,11 +102,7 @@ fn render(labels: &[&str]) -> String {
         .join(", ")
 }
 
-/// Warns that a named label is a self-label, and so selects nothing.
-///
-/// # Errors
-///
-/// Returns an error if the diagnostic stream cannot be written.
+/// Warns when a requested label is a heading self-label that selects no sentences; returns an error if writing diagnostics fails.
 pub(crate) fn warn_self_label_no_ops(
     labels: &[String],
     config: &ExecutionCliConfig,

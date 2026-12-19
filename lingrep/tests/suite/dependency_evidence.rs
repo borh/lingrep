@@ -216,7 +216,7 @@ fn graph_assignment_exhaustion_reports_a_matching_error_without_complete_results
 }
 
 #[test]
-fn evidence_names_graph_bound_words_outside_the_span_direct_and_prepared() {
+fn evidence_reports_graph_bound_words_outside_the_span_direct_and_prepared() {
     let directory = TempDir::new().unwrap();
     let catalog = write(directory.path(), "class6.lx", CATALOG);
     let corpus = [nonadjacent(), adjacent(), head_first(), two_verbs(), long()].concat();

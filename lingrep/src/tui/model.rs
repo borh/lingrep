@@ -28,7 +28,6 @@ pub fn derive_viewmodel(model: &Model, viewport_width: u16) -> ViewModel<'_> {
     let patterns = model.ordered_patterns();
     let total_matches: u64 = patterns.iter().map(|(_, _, count)| *count).sum();
 
-    // Derive surface entries for selected pattern from the active request only
     let mut surface_entries: Vec<&SurfaceEntry> = Vec::new();
     let mut surface_total = 0;
     let mut surface_window_start = 0;
@@ -46,7 +45,6 @@ pub fn derive_viewmodel(model: &Model, viewport_width: u16) -> ViewModel<'_> {
             .cmp(&left.count)
             .then_with(|| left.form.as_bytes().cmp(right.form.as_bytes()))
     });
-    // Derive KWIC lines for selected pattern from the active request only
     let mut kwic_lines: Vec<&KwicLine> = Vec::new();
     let mut kwic_total = 0;
     let mut kwic_window_start = 0;
@@ -59,13 +57,11 @@ pub fn derive_viewmodel(model: &Model, viewport_width: u16) -> ViewModel<'_> {
         kwic_window_start = lines.window_start;
     }
 
-    // Bound selected_kwic_idx to actual line count
     let selected_kwic_idx = model
         .selected_kwic_line
         .checked_sub(kwic_window_start)
         .filter(|index| *index < kwic_lines.len());
 
-    // Compute column widths for KWIC display
     let kwic_key_width = kwic_lines
         .iter()
         .map(|line| UnicodeWidthStr::width(sanitize_terminal(&line.key).as_ref()))
@@ -134,7 +130,8 @@ pub struct Model {
     pub tasks: TaskStates,
     pub cache: ResultCache,
     pub pattern_draft: String,
-    /// Surface and KWIC requests use the source behind the frequency table.
+    /// Pattern source submitted for the active frequency scan, used by Surface and KWIC detail
+    /// requests.
     pub scanned_pattern: String,
     pub selected_pattern: Option<PatternId>,
     pub scroll: ScrollState,
@@ -223,8 +220,8 @@ pub enum PlaygroundResult {
 }
 
 impl PlaygroundResult {
-    /// `request_id`'s outcome when `request_id` is the pending request;
-    /// otherwise `self` unchanged.
+    /// Transitions to `outcome` if `self` is `Pending(request_id)`; otherwise returns `self`
+    /// unchanged.
     #[must_use]
     pub fn settled(
         self,
@@ -371,11 +368,8 @@ impl Model {
         patterns
     }
 
-    /// Clamps the active tab's scroll position against the cached result's
-    /// known row count and returns an asynchronous window-load command whenever
-    /// the resident page window does not start at the clamped offset.
-    ///
-    /// Pure: performs no disk or filesystem I/O.
+    /// Clamps the active tab's scroll offset and returns a window-load command if the resident
+    /// window does not start there; performs no I/O.
     pub(crate) fn clamp_scroll_and_plan_window_load(&mut self) -> Option<Command> {
         let pattern_id = self.selected_pattern?;
         match self.mode {
@@ -521,7 +515,7 @@ mod tests {
     }
 
     #[test]
-    fn old_viewmodel_sorts_surfaces_and_preserves_kwic_arrival_order() {
+    fn viewmodel_sorts_surfaces_and_preserves_kwic_arrival_order() {
         use crate::tui::cache::{KwicLine, PagedResult, SurfaceEntry};
 
         let mut model = Model::default();

@@ -9,7 +9,6 @@ use super::lower::lower_authored_document;
 use super::model::{
     LookDirection, LookPolarity, ParsedDefinitionBody, ParsedExpr, ParsedProgram, SourceSpan,
 };
-use super::source_text::parser_text;
 use super::{CompileError, CompileLimits, ExpandError, PatternSource};
 use crate::fsm::PositionAssertion;
 
@@ -52,7 +51,7 @@ impl DiagramCatalog {
             .set_language(&LANGUAGE.into())
             .map_err(|_| DiagramError::SourceShape)?;
         let tree = parser
-            .parse(parser_text(source.text).as_ref(), None)
+            .parse(source.text, None)
             .ok_or(DiagramError::SourceShape)?;
         Ok(Self {
             source: source.text.to_owned(),

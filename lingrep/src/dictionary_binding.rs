@@ -13,12 +13,8 @@ pub fn dictionary_name_from_path(path: &str) -> Option<&str> {
     (!stem.is_empty()).then_some(stem)
 }
 
-/// Drops a trailing release version, so `unidic-cwj-202512` compares as
-/// `unidic-cwj`.
-///
-/// A version is a run of digits in the final `-`-separated component. Only a
-/// final component is considered, so `unidic-kindai-bungo` keeps every part of
-/// its name and a hypothetical `unidic-2020-cwj` is left alone.
+/// Strips a trailing all-digit `-`-separated release suffix (for example,
+/// `unidic-cwj-202512` -> `unidic-cwj`); non-final digit segments are preserved.
 #[must_use]
 pub fn strip_release_version(name: &str) -> &str {
     match name.rsplit_once('-') {
@@ -104,21 +100,19 @@ mod tests {
     }
 
     #[test]
-    fn an_undeclared_catalog_is_silent() {
+    fn undeclared_catalog_returns_no_mismatch_notice() {
         assert_eq!(binding_mismatch(&matcher("p := [text=猫].\n"), CWJ), None);
     }
 
     #[test]
-    fn a_matching_declaration_is_silent() {
+    fn matching_declaration_returns_no_mismatch_notice() {
         let pattern =
             "analyzer: { family: \"vibrato\", resource: \"unidic-cwj\" }\np := [text=猫].\n";
         assert_eq!(binding_mismatch(&matcher(pattern), CWJ), None);
     }
 
-    /// The version is the least significant part of the name, so a catalog
-    /// written for one release is not reported against the next one.
     #[test]
-    fn a_later_release_of_the_declared_dictionary_is_silent() {
+    fn later_release_of_declared_dictionary_returns_no_mismatch_notice() {
         let pattern =
             "analyzer: { family: \"vibrato\", resource: \"unidic-cwj\" }\np := [text=猫].\n";
         assert_eq!(
@@ -127,8 +121,6 @@ mod tests {
         );
     }
 
-    /// cwj and csj differ in weights only, so a catalog valid for both says so
-    /// and is not nagged about either.
     #[test]
     fn a_declared_set_covers_every_dictionary_in_it() {
         let pattern = "analyzer: { family: \"vibrato\", resource: \"unidic-cwj\" }\n\

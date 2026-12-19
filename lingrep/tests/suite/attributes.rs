@@ -28,9 +28,8 @@ fn corpus_of(text: &str) -> Corpus {
     }
 }
 
-/// Invoke the binary over a one-sentence direct corpus. `--patterns` values
-/// are resolved through `fixture()` so the test does not depend on the
-/// process working directory.
+/// Runs `ling coverage` over a one-sentence direct corpus, resolving
+/// `--patterns` paths relative to the crate fixtures or repository root.
 fn run_on_text(args: &[&str], dictionary: &Path) -> String {
     let corpus = corpus_of(OUT_OF_VOCABULARY);
     let mut command = lingrep();
@@ -82,9 +81,6 @@ fn coverage_reports_every_schema_attribute_once() {
     assert_eq!(actual, expected);
 }
 
-/// Pretokenized input already carries the values coverage is meant to count.
-/// It must therefore receive the same full-schema projection as a prepared
-/// artifact instead of being sent through the analyzer with no projection.
 #[test]
 fn catalog_free_conllu_coverage_counts_pretokenized_attributes() {
     let directory = TempDir::new().unwrap();
@@ -113,8 +109,6 @@ fn catalog_free_conllu_coverage_counts_pretokenized_attributes() {
     assert!(feature.contains(r#""present":1"#), "{feature}");
 }
 
-/// The only subject that exercises a non-zero absent join. Without it the
-/// cross-reference is untested on the path it exists for.
 #[test]
 fn an_exclusion_over_a_partial_attribute_is_reported_exposed() {
     let output = run_on_text(
@@ -137,8 +131,6 @@ fn an_exclusion_over_a_partial_attribute_is_reported_exposed() {
     );
 }
 
-/// The complement's own subject at the CLI boundary. An implementation keying
-/// on "negative-looking operator" would pass every other test here.
 #[test]
 fn a_complemented_exclusion_is_not_reported_at_all() {
     let output = run_on_text(
@@ -175,9 +167,6 @@ fn the_double_wo_catalog_is_clean_under_the_stock_dictionary() {
     }
 }
 
-/// `--where` must actually scope. Copying `tokenize`, which never reads
-/// `args.input.scope`, would leave this admitting everything and reporting a
-/// scope that is simply false.
 #[test]
 fn a_clause_admitting_nothing_reports_unknown() {
     let output = run_on_text(
@@ -199,8 +188,6 @@ fn a_clause_admitting_nothing_reports_unknown() {
     assert!(exclusion.contains(r#""status":"unknown""#), "{exclusion}");
 }
 
-/// The `unused_section_labels` warning `matches` and `summarize` emit, over
-/// files read directly and over a prepared artifact.
 #[test]
 fn coverage_warns_about_a_section_label_the_corpus_does_not_record() {
     let dictionary = MiniDictionary::new();
@@ -253,8 +240,6 @@ fn coverage_warns_about_a_section_label_the_corpus_does_not_record() {
     }
 }
 
-/// `--plan` must report the catalog a real run would compile, or it
-/// describes a different invocation than the one it is explaining.
 #[test]
 fn explain_reports_the_catalog_when_one_is_given() {
     let output = run_on_text(
@@ -270,8 +255,6 @@ fn explain_reports_the_catalog_when_one_is_given() {
     assert!(output.contains("pron-exclusion.lx"), "{output}");
 }
 
-/// The two projections the closed-pipe test below cannot observe: its reader
-/// is gone before the run starts.
 #[test]
 fn the_tsv_and_human_projections_report_every_attribute_too() {
     let dictionary = MiniDictionary::new();
@@ -287,18 +270,6 @@ fn the_tsv_and_human_projections_report_every_attribute_too() {
     );
 }
 
-/// A closed JSONL pipe is a diagnosed failure, a closed TSV pipe is a quiet
-/// failure, and closing human stdout is successful display termination.
-/// Asserting only the JSONL case would leave two thirds of the documented rule
-/// unproved, including the two that must not emit a diagnostic.
-///
-/// The reader is closed before the child is spawned rather than after reading
-/// a line from it. `attributes` publishes one coverage table at the end of the
-/// run, and a few kilobytes fit the pipe buffer whole, so the writer never
-/// blocks: a test that read a line first was racing the child's own exit for a
-/// window under a millisecond wide, and lost it whenever the reader thread was
-/// descheduled. A reader that is already gone is the same condition for the
-/// writer, decided before the run begins.
 #[cfg(unix)]
 #[test]
 fn closing_stdout_distinguishes_protocol_failure_tsv_and_human_output() {
@@ -320,6 +291,8 @@ fn closing_stdout_distinguishes_protocol_failure_tsv_and_human_output() {
             .arg(&corpus.path)
             .stdout(Stdio::from(writer))
             .stderr(Stdio::piped());
+        // Close the read end before spawning: the coverage table fits in the OS
+        // pipe buffer, so reading a line first races child exit.
         drop(reader);
         let mut child = command.spawn().unwrap();
 
@@ -344,9 +317,6 @@ fn closing_stdout_distinguishes_protocol_failure_tsv_and_human_output() {
     }
 }
 
-/// Both contracts must be discoverable, or the command's output is
-/// undocumented. `schema` and `describe` are separate surfaces from
-/// `--plan`, and only these exercise them.
 #[test]
 fn both_contracts_are_discoverable_from_the_cli() {
     let schema = lingrep()

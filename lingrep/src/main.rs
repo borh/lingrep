@@ -51,9 +51,6 @@ fn run_process() -> i32 {
         }
     };
 
-    // Suite and resource validation runs first: an unsupported
-    // suite cannot select any output namespace and therefore publishes no
-    // command output.
     let config = match cli.execution_config() {
         Ok(config) => config,
         Err(error) => {
@@ -125,10 +122,8 @@ fn run_process() -> i32 {
             if output_mode == lingrep::presentation::OutputMode::Tsv
                 && error.is_stdout_broken_pipe() =>
         {
-            // TSV is intended to compose with bounded Unix consumers such as
-            // `head`. It has no completion row, so keep a failure status for
-            // callers using `pipefail`, but do not distract the ordinary
-            // pipeline with a diagnostic for the reader's expected closure.
+            // Suppress diagnostics on stdout broken pipe for TSV (for pipelines like `| head`)
+            // while keeping the nonzero exit status for `pipefail` callers.
             error.termination()
         }
         Err(error) => {
@@ -293,7 +288,7 @@ mod tests {
     use lingrep::protocol::diagnostic::DiagnosticLocation;
 
     #[test]
-    fn oversized_sentence_omission_is_an_input_diagnostic_at_the_first_gap() {
+    fn oversized_sentence_omission_produces_input_diagnostic_at_first_gap() {
         let error = CliError::OversizedSentencesSkipped {
             count: 2,
             first_source_name: "00027.md".into(),

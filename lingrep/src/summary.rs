@@ -40,10 +40,6 @@ pub(crate) fn resident_keys() -> usize {
 }
 
 /// Keys carried per message from the scan to a counting shard.
-///
-/// Big enough that channel synchronization is amortized to noise, small
-/// enough that a batch is a bounded allocation and backpressure engages
-/// within a fraction of a second of a shard falling behind.
 const AGGREGATION_BATCH_KEYS: usize = 4096;
 
 /// Batches a shard's queue holds before the scan blocks on it.
@@ -59,18 +55,12 @@ struct ValueInterner {
 }
 
 impl ValueInterner {
-    // Budget two values per group for pairs such as lemma and spelling.
-    // A separate UTF-8 budget limits long surfaces to 4 MiB at the default
-    // size. Finish the current group before freezing either way.
+    // Callers finish the current group before freezing when either cap is reached.
     fn full(&self, resident_keys: usize) -> bool {
         self.values.len() >= resident_keys.saturating_mul(2)
             || self.payload_bytes >= resident_keys.saturating_mul(64)
     }
 
-    /// Borrows, so a repeat sighting — overwhelmingly the common case — costs
-    /// a hash and a probe and nothing else, and only a first sighting
-    /// allocates. This is why [`AggregationInput`] hands over the record's own
-    /// fields rather than a clone of them.
     fn intern(&mut self, value: &str) -> io::Result<ValueId> {
         let index = if let Some(index) = self.values.get_index_of(value) {
             #[cfg(feature = "bench-instrumentation")]
@@ -303,14 +293,8 @@ enum StoredLexicalValue {
 }
 
 impl StoredGroup {
-    /// Rewrites both identities into their canonical form for the ordering
-    /// phase: the schema into its deduplicated index, and every value into its
-    /// lexicographic rank.
-    ///
-    /// The rank rewrite is what makes the ordering phase's integer comparison
-    /// mean string comparison, so it must happen to every value on the way in —
-    /// a group left in scan ids would sort against ranked ones as if its
-    /// strings were different.
+    /// Rewrites local schema and value IDs into canonical deduplicated schema indices and
+    /// lexicographic value ranks so integer ordering matches string ordering.
     fn canonicalize(self, schemas: &[u32], ranks: &[ValueId]) -> io::Result<Self> {
         let schema_of = |schema: &u32| -> io::Result<u32> {
             schemas.get(*schema as usize).copied().ok_or_else(|| {
@@ -353,17 +337,10 @@ impl StoredGroup {
     }
 }
 
-/// A group on its way *in* to the aggregator.
+/// Borrowed aggregation group passed into [`SummaryAggregator`].
 ///
-/// This is not [`AggregationGroup`], which is a published row's group on the
-/// way out. The distinction is ownership: a match record already owns its
-/// projected key, and the aggregator only ever reads a value before interning
-/// it, so handing over the record's own slice costs nothing while cloning it
-/// into an owned group allocated a `String` per projected value per record and
-/// freed it again immediately.
-///
-/// `Surface` is owned because it is the one group with no counterpart in the
-/// record — it is rendered from the sentence span, so somebody has to hold it.
+/// [`AggregationInput::Surface`] is owned because it is rendered from a sentence span rather than
+/// borrowed from the match record.
 #[derive(Clone, Debug)]
 pub enum AggregationInput<'a> {
     Surface(String),
@@ -373,15 +350,10 @@ pub enum AggregationInput<'a> {
     LexicalKey(&'a [LexicalProjectedKeyField]),
 }
 
-/// An inbound group whose record crossed a partition-work boundary.
+/// String-form aggregation key stored by the inline map and sent across shard channels.
 ///
-/// This is the aggregation key in its string form: the inline tally is a map
-/// over it and the shard channel carries it to the spill writer.
-/// Its equality must therefore mean exactly what
-/// [`StoredGroup`]'s does after interning, including the cross-variant rule
-/// that an ordinary key equals an all-scalar lexical key with the same field
-/// names and values; a divergence would split one group's count across two
-/// map entries or two shards.
+/// Equality and hashing must match [`StoredGroup`], including treating an ordinary key as equal
+/// to an all-scalar lexical key with identical field names and values.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) enum OwnedAggregationInput {
     Surface(String),
@@ -467,8 +439,6 @@ impl OwnedAggregationInput {
         })
     }
 
-    /// Borrows this group back as the reference-shaped input a shard's
-    /// [`GroupStore`] interns from.
     fn as_input(&self) -> AggregationInput<'_> {
         match self {
             Self::Surface(value) => AggregationInput::Surface(value.clone()),
@@ -527,12 +497,9 @@ struct GroupOrder {
 type CountBatch = Vec<(SummaryPartition, OwnedAggregationInput, usize)>;
 type ShardCounts = SortedRunCounts<SummaryKey>;
 
-/// One shard's identity domain, returned with its exact counts.
+/// One shard's local interned values and key schemas returned with its counts.
 ///
-/// `values[id]` is the string local `ValueId` `id` interned; `key_schemas[id]`
-/// likewise for local schema ids. Local ids are schedule-dependent and never
-/// observable: finalize rewrites both into canonical global identities before
-/// anything is ordered or published.
+/// Local IDs are schedule-dependent and rewritten to canonical global IDs during finalization.
 struct ShardSnapshot {
     overflow: Option<Box<SortedRunCounts<Box<str>>>>,
     has_text: bool,
@@ -606,10 +573,8 @@ fn dispatch_shard(shard: &mut Shard) -> io::Result<()> {
     Ok(())
 }
 
-/// Owns the shard threads so that dropping an aggregator mid-scan — an
-/// execution error, a cancelled run — closes every channel and joins every
-/// thread instead of leaking them. Kept separate from [`SummaryAggregator`]
-/// so `finalize` can still move the aggregator's other fields out.
+/// Owns shard threads so dropping an aggregator closes channels and joins workers; stored
+/// separately from [`SummaryAggregator`] so `finalize` can move other fields out.
 struct ShardPool {
     shards: Vec<Shard>,
 }
@@ -659,13 +624,7 @@ impl ShardPool {
     }
 }
 
-/// The identity state one shard interns its groups against.
-///
-/// The aggregation front end, off the scan thread: value interning,
-/// key-schema registration, and the per-pattern schema candidates. Each
-/// shard owns one, so its ids are local to the shard and schedule-dependent —
-/// which is fine, because the ordering phase maps
-/// them all into one canonical global domain before anything is ordered.
+/// Per-shard value interner, key-schema registry, and per-pattern schema candidates.
 #[derive(Default)]
 struct GroupStore {
     overflow: Option<Box<SortedRunCounts<Box<str>>>>,
@@ -1123,8 +1082,7 @@ fn order_shards<'a, T: Send>(
     })
 }
 
-/// The counting shards a summary spills from and the runs each spill merge
-/// combines. Neither changes the published rows.
+/// Shard count and spill-merge fan-in for summary aggregation; neither affects published rows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SpillLayout {
     pub shards: usize,
@@ -1168,17 +1126,11 @@ impl SpillLayout {
     }
 }
 
-/// How the scan is currently counting.
+/// Active scan-phase aggregation strategy.
 ///
-/// Every run starts [`ScanMode::Inline`]: a bounded in-memory tally with no
-/// threads, no channels, and no per-record cost beyond the map entry. The
-/// moment the map reaches the resident-key limit — the same moment the
-/// unsharded design would have spilled its first run — the workload has
-/// demonstrated real aggregation cost, the shards are spawned, the tallies
-/// migrate to them by key hash, and the scan continues sharded. A run whose
-/// keys fit in memory therefore never pays for the machinery; on the
-/// catalogs that motivated sharding the inline phase is a fraction of a
-/// percent of the scan.
+/// Scans start in [`ScanMode::Inline`] and migrate counts to [`ScanMode::Sharded`] by key hash
+/// when the inline map reaches `resident_key_limit` or count-table mode requires local
+/// dictionaries.
 enum ScanMode {
     Inline(IndexMap<AggregationKey, usize, FxBuildHasher>),
     Sharded(ShardPool),
@@ -1218,13 +1170,11 @@ impl Hash for AggregationKey {
     }
 }
 
-/// Scan-phase exact counts, sharded by group hash across a small pool of
-/// counting threads once the workload spills. No caller-visible row is
-/// available until [`SummaryAggregator::finalize`] completes both external
-/// phases.
+/// Bounded exact aggregator for summary counts, spilling to sharded runs once resident keys
+/// reach the limit.
 ///
-/// Each group lives on exactly one shard. All shards must agree on the
-/// ordering representation before the final merge.
+/// Rows become readable after [`SummaryAggregator::finalize`] merges and canonically orders all
+/// shards.
 pub struct SummaryAggregator {
     spill_table_values: bool,
     mode: ScanMode,
@@ -1283,16 +1233,13 @@ impl SummaryAggregator {
         }
     }
 
-    /// Spawns the shard pool and migrates the inline tallies to it by key
-    /// hash when the inline buffer fills or a table needs local dictionaries.
+    /// Spawns the shard pool and migrates inline counts by key hash.
     fn engage_shards(&mut self) -> io::Result<()> {
         let ScanMode::Inline(tallies) = &mut self.mode else {
             return Ok(());
         };
         let tallies = std::mem::take(tallies);
-        // The limit is a total, not a per-shard grant: dividing it keeps the
-        // scan's buffered-key footprint what it was unsharded, at the price
-        // of each shard spilling proportionally earlier.
+        // Divide the total resident-key budget across shards so total buffered keys stay bounded.
         let per_shard_limit = self.resident_key_limit.div_ceil(self.shard_count);
         let merge_fan_in = self.merge_fan_in;
         let mut pool = ShardPool { shards: Vec::new() };
@@ -1356,8 +1303,6 @@ impl SummaryAggregator {
 
     fn finish_counts(self, top: Option<u64>) -> io::Result<FinalizedSummary> {
         if let ScanMode::Inline(tallies) = self.mode {
-            // No shard has seen a key. These exact counts already own their
-            // values, so order them in place without interning or remapping.
             let rows = tallies.sorted_unstable_by(|a, &na, b, &nb| a.order(na).cmp(&b.order(nb)));
             return Ok(FinalizedSummary {
                 shards: vec![CountStream::Resident(rows)],
@@ -1565,14 +1510,11 @@ impl CountStream {
 
 /// Fully scanned, merged, and ordered exact summary ready for publication.
 pub struct FinalizedSummary {
-    /// Each shard's ordered half. The partition is disjoint by key and every
-    /// stream is sorted by [`SummaryOrder`]'s own order, so the published
-    /// order is their plain merge.
+    /// Per-shard streams sorted by [`SummaryOrder`], disjoint by key.
     shards: Vec<CountStream>,
     budget: Arc<TempBudget>,
     key_schemas: Vec<Vec<CompactString>>,
-    /// Every distinct projected value, indexed by lexicographic rank — which is
-    /// the identity the ordering phase's records carry.
+    /// Distinct projected values indexed by lexicographic rank.
     values: Vec<Box<str>>,
 }
 
@@ -1688,7 +1630,7 @@ impl FinalizedSummary {
     }
 
     /// Merges the shards' ordered streams and walks the global order once.
-    /// Consumes the streams: a second call sees nothing.
+    /// Consumes the streams: a second call visits no rows.
     pub fn visit<E>(
         &mut self,
         top: Option<u64>,
@@ -2293,7 +2235,7 @@ impl SectionLabels {
     }
 }
 
-/// Counts matches per section label, followed by an unlabelled slot.
+/// Counts matches per section label, followed by an unlabeled slot.
 pub struct SectionTally {
     labels: SectionLabels,
     tally: SlotTally,
@@ -2340,7 +2282,7 @@ impl SectionTally {
     }
 
     /// Counts one admitted sentence under every label covering
-    /// it, or under the unlabelled slot, with one pattern ordinal per
+    /// it, or under the unlabeled slot, with one pattern ordinal per
     /// published match. Sentences must arrive in corpus order.
     pub fn observe(
         &mut self,
@@ -2766,7 +2708,7 @@ mod grouping_coverage_tests {
 }
 #[cfg(test)]
 #[test]
-fn group_identity_agrees_across_routing_interning_and_spill_order() {
+fn group_identity_matches_across_routing_interning_and_spill_order() {
     use LexicalProjectedKeyValue as Value;
     use OwnedAggregationInput as Group;
 
@@ -2853,7 +2795,7 @@ fn group_identity_agrees_across_routing_interning_and_spill_order() {
 }
 #[cfg(test)]
 #[test]
-fn pruned_and_complete_summaries_agree_on_partition_ranks() {
+fn pruned_and_complete_summaries_produce_matching_partition_ranks() {
     for limit in [1, 4, 128] {
         for top in [None, Some(0), Some(1), Some(3), Some(9)] {
             let collect = |prune: bool| {

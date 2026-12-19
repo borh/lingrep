@@ -201,10 +201,10 @@ pub(crate) struct ParsedSet {
     pub(crate) name: CompactString,
     /// The members in NFC, as every attribute except `surface` compares them.
     pub(crate) members: Vec<CompactString>,
-    /// The members as written, as `surface` compares them.
+    /// The members as decoded for `surface` and span properties.
     pub(crate) exact_members: Vec<CompactString>,
     /// One `NormalizedLiteral` warning for each member that is not NFC,
-    /// reported unless every reference compares the set with `surface`.
+    /// reported unless every reference preserves exact spelling.
     pub(crate) normalized_literals: Vec<Diagnostic>,
     pub(crate) span: SourceSpan,
 }
@@ -1560,6 +1560,7 @@ pub(crate) enum RelationAnchor {
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct DocumentRelationFilter {
+    pub(crate) polarity: RelationPolarity,
     pub(crate) layer: RelationLayer,
     pub(crate) label: Option<String>,
     pub(crate) anchor_end: RelationAnchor,
@@ -1574,6 +1575,7 @@ pub(crate) const ENTITY_MENTION_SPAN_KIND: &str = "knp.base_phrase";
 pub(crate) enum AnnotationConstraint<Operand, Capture, Test> {
     SpanPath {
         kind: String,
+        parent_label: Option<String>,
         /// Governor first when parsed, dependent first when bound.
         nodes: Box<[Operand]>,
     },
@@ -1644,15 +1646,21 @@ impl<Operand, Capture, Test> AnnotationConstraint<Operand, Capture, Test> {
     }
 }
 
-impl<Operand: Clone, Capture: Clone, Test> AnnotationConstraint<Operand, Capture, Test> {
-    pub(crate) fn map_peer_test<Mapped>(
+impl<Operand, Capture: Clone, Test> AnnotationConstraint<Operand, Capture, Test> {
+    pub(crate) fn map_tests<Span, Mapped>(
         &self,
-        mut map: impl FnMut(&Test) -> Mapped,
-    ) -> AnnotationConstraint<Operand, Capture, Mapped> {
+        mut map: impl FnMut(&Operand) -> Span,
+        peer_test: Option<Mapped>,
+    ) -> AnnotationConstraint<Span, Capture, Mapped> {
         match self {
-            Self::SpanPath { kind, nodes } => AnnotationConstraint::SpanPath {
+            Self::SpanPath {
+                kind,
+                nodes,
+                parent_label,
+            } => AnnotationConstraint::SpanPath {
                 kind: kind.clone(),
-                nodes: nodes.clone(),
+                parent_label: parent_label.clone(),
+                nodes: nodes.iter().map(map).collect(),
             },
             Self::Alternate {
                 capture,
@@ -1661,32 +1669,31 @@ impl<Operand: Clone, Capture: Clone, Test> AnnotationConstraint<Operand, Capture
                 capture: capture.clone(),
                 properties: properties.clone(),
             },
-            Self::Relation {
-                anchor,
-                filter,
-                peer_test,
-            } => AnnotationConstraint::Relation {
-                anchor: anchor.clone(),
+            Self::Relation { anchor, filter, .. } => AnnotationConstraint::Relation {
+                anchor: map(anchor),
                 filter: filter.clone(),
-                peer_test: peer_test.as_ref().map(&mut map),
+                peer_test,
             },
             Self::SharedEntity {
                 anchor,
                 membership,
                 endpoint_name,
-                peer_test,
+                ..
             } => AnnotationConstraint::SharedEntity {
-                anchor: anchor.clone(),
+                anchor: map(anchor),
                 membership: *membership,
                 endpoint_name: endpoint_name.clone(),
-                peer_test: peer_test.as_ref().map(&mut map),
+                peer_test,
             },
         }
     }
 }
 
-pub(crate) type ParsedAnnotationConstraint =
-    AnnotationConstraint<ParsedSpanOperand, (CompactString, SourceSpan), ParsedTest>;
+pub(crate) type ParsedAnnotationConstraint = AnnotationConstraint<
+    ParsedSpanOperand<ParsedSpanValue>,
+    (CompactString, SourceSpan),
+    ParsedTest,
+>;
 /// Captures still named; peer tests bound to predicates.
 pub(crate) type NamedAnnotationConstraint =
     AnnotationConstraint<ParsedSpanOperand, (CompactString, SourceSpan), Box<[TokenPredicate]>>;
@@ -1694,13 +1701,13 @@ pub(crate) type BoundAnnotationConstraint =
     AnnotationConstraint<SpanOperand, (CaptureId, SourceSpan), Box<[TokenPredicate]>>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ParsedSpanOperand {
+pub(crate) struct ParsedSpanOperand<V = AttrValueType> {
     pub(crate) capture: CompactString,
     pub(crate) source: SourceSpan,
     pub(crate) position: SpanPosition,
     pub(crate) label: Option<String>,
     pub(crate) incoming_label: Option<String>,
-    pub(crate) properties: Vec<SpanPropertyTest>,
+    pub(crate) properties: Vec<SpanPropertyTest<V>>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, serde::Deserialize)]
@@ -1733,43 +1740,52 @@ impl SpanOperand {
                     .and_then(|a| a.dependency_type.as_ref())
                     == Some(label)
             })
-            && (self.properties.is_empty()
-                || span.annotations.as_ref().is_some_and(|annotations| {
-                    self.properties.iter().all(|test| test.matches(annotations))
-                }))
+            && self.properties.iter().all(|test| {
+                span.annotations.as_ref().is_some_and(|annotations| {
+                    test.property
+                        .values(annotations)
+                        .iter()
+                        .any(|value| test.value.matches_scalar(value))
+                }) != test.excluded
+            })
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum SpanPropertyTest {
-    Feature(String),
-    Memo(String),
-    HeadSource(String),
-    CaseFrame(String),
-    UnfilledCase(String),
-    DependencyType(String),
+pub(crate) struct SpanPropertyTest<V = AttrValueType> {
+    pub(crate) property: SpanProperty,
+    pub(crate) value: V,
+    pub(crate) excluded: bool,
 }
 
-impl SpanPropertyTest {
-    fn matches(&self, annotations: &crate::token_match::SpanAnnotations) -> bool {
-        match self {
-            Self::Feature(value) => annotations.features.contains(value),
-            Self::Memo(value) => annotations.memo.as_ref() == Some(value),
-            Self::HeadSource(value) => annotations.head_source.as_ref() == Some(value),
-            Self::CaseFrame(value) => annotations.case_frame.as_ref() == Some(value),
-            Self::UnfilledCase(value) => annotations.unfilled_cases.contains(value),
-            Self::DependencyType(value) => annotations.dependency_type.as_ref() == Some(value),
-        }
-    }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ParsedSpanValue {
+    Resolved(AttrValueType),
+    Set {
+        name: CompactString,
+        span: SourceSpan,
+    },
+}
 
-    pub(crate) fn string_bytes(&self) -> usize {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum SpanProperty {
+    Feature,
+    Memo,
+    HeadSource,
+    CaseFrame,
+    UnfilledCase,
+    DependencyType,
+}
+
+impl SpanProperty {
+    pub(crate) fn values(self, annotations: &crate::token_match::SpanAnnotations) -> &[String] {
         match self {
-            Self::Feature(value)
-            | Self::Memo(value)
-            | Self::HeadSource(value)
-            | Self::CaseFrame(value)
-            | Self::UnfilledCase(value)
-            | Self::DependencyType(value) => value.len(),
+            Self::Feature => &annotations.features,
+            Self::Memo => annotations.memo.as_slice(),
+            Self::HeadSource => annotations.head_source.as_slice(),
+            Self::CaseFrame => annotations.case_frame.as_slice(),
+            Self::UnfilledCase => &annotations.unfilled_cases,
+            Self::DependencyType => annotations.dependency_type.as_slice(),
         }
     }
 }

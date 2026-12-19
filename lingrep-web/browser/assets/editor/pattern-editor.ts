@@ -1148,29 +1148,86 @@ function runNavigation(state: Editor, action: NavigationAction) {
   return true;
 }
 
-// Tree-sitter powered syntax highlighting, kept outside @codemirror/language
-// so the pinned lingrep patterns WASM grammar and highlights.scm stay the single source of
-// truth. Reparses fully on each change; documents over the highlight cap fall
-// back to plain text.
+function point(doc: EditorState["doc"], offset: number) {
+  const line = doc.lineAt(offset);
+  return {row: line.number - 1, column: offset - line.from};
+}
+
+type Highlights = ReturnType<typeof highlightRangesFromCaptures>;
+
+export function updatePatternTree(
+  parser: Editor["parser"], query: Editor["query"], previous: Tree,
+  spans: Highlights, update: Update, source: string,
+) {
+  // One encompassing edit keeps multi-selection replacements in the original coordinates.
+  const before = update.startState.doc;
+  let startIndex = before.length, oldEndIndex = 0, newEndIndex = 0;
+  update.changes.iterChangedRanges((from, to, _, end) => {
+    startIndex = Math.min(startIndex, from);
+    oldEndIndex = to;
+    newEndIndex = end;
+  });
+  previous.edit({
+    startIndex, oldEndIndex, newEndIndex,
+    startPosition: point(before, startIndex),
+    oldEndPosition: point(before, oldEndIndex),
+    newEndPosition: point(update.state.doc, newEndIndex),
+  });
+  const tree = parser.parse(source, previous);
+  if (!tree) return {tree, spans: []};
+  const root = tree.rootNode;
+  if (previous.rootNode.hasError || root.hasError) {
+    return {tree, spans: highlightRangesFromCaptures(query.captures(root))};
+  }
+
+  // A spelling change can change a query predicate without changing the tree shape.
+  // Include the edited text and widen to whole declarations for contextual captures.
+  let from = startIndex, to = newEndIndex;
+  for (const change of previous.getChangedRanges(tree)) {
+    from = Math.min(from, change.startIndex);
+    to = Math.max(to, change.endIndex);
+  }
+  const changed: Capture[] = [];
+  for (const child of root.namedChildren) {
+    if (child.startIndex > to) break;
+    if (child.endIndex < from) continue;
+    from = Math.min(from, child.startIndex);
+    to = Math.max(to, child.endIndex);
+    for (const capture of query.captures(child)) changed.push(capture);
+  }
+  const delta = newEndIndex - oldEndIndex;
+  return {tree, spans: [
+    ...spans.filter(span => span.end <= from),
+    ...highlightRangesFromCaptures(changed),
+    ...spans.filter(span => span.start >= to - delta)
+      .map(span => ({cls: span.cls, start: span.start + delta, end: span.end + delta})),
+  ]};
+}
+
 function patternTreeSitter(state: Editor, cm: CodeMirror) {
   const { ViewPlugin, Decoration } = cm;
-  const compute = (view: View) => {
+  let spans: Highlights = [];
+  const compute = (view: View, update?: Update) => {
     const source = view.state.doc.toString();
     const positions = createPositionIndex(source);
     state.positions = positions;
     if (!highlightingEnabled(positions)) {
       state.tree?.delete();
       state.tree = null;
+      spans = [];
       state.wrapper.classList.add("pattern-editor-plain");
       status(state, () => t("editor.highlight_paused"));
       return Decoration.none;
     }
     state.wrapper.classList.remove("pattern-editor-plain");
-    const tree = state.parser.parse(source);
-    state.tree?.delete();
-    state.tree = tree;
-    if (!tree) return Decoration.none;
-    const spans = highlightRangesFromCaptures(state.query.captures(tree.rootNode));
+    const previous = state.tree;
+    if (previous && update) {
+      ({tree: state.tree, spans} = updatePatternTree(state.parser, state.query, previous, spans, update, source));
+    } else {
+      state.tree = state.parser.parse(source);
+      spans = state.tree ? highlightRangesFromCaptures(state.query.captures(state.tree.rootNode)) : [];
+    }
+    previous?.delete();
     const ranges = spans.map((span) =>
       Decoration.mark({ class: span.cls }).range(span.start, span.end),
     );
@@ -1183,7 +1240,7 @@ function patternTreeSitter(state: Editor, cm: CodeMirror) {
         this.decorations = compute(view);
       }
       update(update: Update) {
-        if (update.docChanged) this.decorations = compute(update.view);
+        if (update.docChanged) this.decorations = compute(update.view, update);
       }
     },
     { decorations: (plugin) => plugin.decorations },
@@ -1276,7 +1333,7 @@ export function unknownUposValues(root: SyntaxNode) {
       const set = node.childForFieldName("values");
       for (const value of (set ?? node).namedChildren.filter((child) => child.type === "value")) {
         const text = value.text.replace(/^"(.*)"$/, "$1");
-        if (!text.startsWith("/") && !UPOS_TAGS.includes(text)) unknown.push(value);
+        if (!value.childForFieldName("regex") && !UPOS_TAGS.includes(text)) unknown.push(value);
       }
       return;
     }

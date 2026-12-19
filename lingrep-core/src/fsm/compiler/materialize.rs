@@ -9,7 +9,7 @@ use super::model::{
     BoundAnnotationConstraint, BoundExpr, BoundProgram, CaptureDeclId, CaptureId,
     ExecutionDefinition, ExecutionExpr, ExecutionRoute, NamedAnnotationConstraint,
     ParsedSpanOperand, RelationLabels, RelationPropertyTest, RelationTarget, SourceSpan,
-    SpanOperand, SpanPosition, SpanPropertyTest,
+    SpanOperand, SpanPosition,
 };
 
 pub(crate) fn materialize_program(
@@ -392,11 +392,18 @@ fn annotation_source(constraint: &NamedAnnotationConstraint) -> Option<SourceSpa
 
 fn annotation_owned_bytes(constraint: &NamedAnnotationConstraint) -> usize {
     let bytes = match constraint {
-        NamedAnnotationConstraint::SpanPath { kind, nodes } => kind.len().saturating_add(
-            nodes
-                .len()
-                .saturating_mul(std::mem::size_of::<SpanOperand>()),
-        ),
+        NamedAnnotationConstraint::SpanPath {
+            kind,
+            nodes,
+            parent_label,
+        } => kind
+            .len()
+            .saturating_add(parent_label.as_ref().map_or(0, String::len))
+            .saturating_add(
+                nodes
+                    .len()
+                    .saturating_mul(std::mem::size_of::<SpanOperand>()),
+            ),
         NamedAnnotationConstraint::Alternate { properties, .. } => {
             property_bytes(properties, |test| test.value.len())
         }
@@ -421,10 +428,9 @@ fn annotation_owned_bytes(constraint: &NamedAnnotationConstraint) -> usize {
             bytes
                 .saturating_add(operand.label.as_ref().map_or(0, String::len))
                 .saturating_add(operand.incoming_label.as_ref().map_or(0, String::len))
-                .saturating_add(property_bytes(
-                    &operand.properties,
-                    SpanPropertyTest::string_bytes,
-                ))
+                .saturating_add(property_bytes(&operand.properties, |test| {
+                    test.value.owned_bytes().unwrap_or(usize::MAX)
+                }))
         })
 }
 
@@ -885,6 +891,7 @@ impl Materializer<'_> {
                 .collect::<Result<Box<[_]>, CompileError>>()?;
             constraints.push(BoundAnnotationConstraint::SpanPath {
                 kind: path.kind,
+                parent_label: None,
                 nodes,
             });
         }
@@ -929,16 +936,19 @@ impl Materializer<'_> {
                 })
             };
             constraints.push(match path {
-                NamedAnnotationConstraint::SpanPath { kind, nodes } => {
-                    BoundAnnotationConstraint::SpanPath {
-                        kind: kind.clone(),
-                        nodes: nodes
-                            .iter()
-                            .rev()
-                            .map(bind_span)
-                            .collect::<Result<Box<[_]>, _>>()?,
-                    }
-                }
+                NamedAnnotationConstraint::SpanPath {
+                    kind,
+                    nodes,
+                    parent_label,
+                } => BoundAnnotationConstraint::SpanPath {
+                    kind: kind.clone(),
+                    parent_label: parent_label.clone(),
+                    nodes: nodes
+                        .iter()
+                        .rev()
+                        .map(bind_span)
+                        .collect::<Result<Box<[_]>, _>>()?,
+                },
                 NamedAnnotationConstraint::Alternate {
                     capture: (name, source),
                     properties,

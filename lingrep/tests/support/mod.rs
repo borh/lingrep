@@ -58,7 +58,7 @@ pub fn build_test_corpus(dictionary: &Path, input: &Path, artifact: &Path) -> Ou
 
 /// Construct the package binary for a command proven not to load a dictionary.
 ///
-/// Prepared-corpus queries and commands such as `check` do not need the
+/// Prepared-corpus queries and commands such as `check` do not require the
 /// process-wide residency lock used by [`lingrep`]. Direct-text commands
 /// belong on the locked constructor.
 #[allow(dead_code)]
@@ -87,7 +87,7 @@ pub fn shell_without_lingrep_binary_env(program: impl AsRef<std::ffi::OsStr>) ->
     command
 }
 
-/// Construct the package binary for tests that need a live child process.
+/// Construct the package binary for tests that require a live child process.
 #[allow(dead_code)]
 pub fn lingrep_std() -> Command {
     lock_dictionary(under_open_file_limit("flock"))
@@ -185,10 +185,10 @@ pub fn lingrep_with_open_file_limits(soft: libc::rlim_t, hard: libc::rlim_t) -> 
     lock_dictionary(command_with_open_file_limits("flock", soft, hard))
 }
 
-/// Constructors that keep the test process's own open-file limits, for a test
-/// whose `ling` needs more than [`OPEN_FILE_LIMIT`] files or sets its own
-/// limits. A lowered hard limit cannot be raised again, so these replace the
-/// limited constructors rather than modify their commands.
+/// Constructors that keep the test process's own open-file limits, for tests
+/// that require more than [`OPEN_FILE_LIMIT`] files or set custom limits. A
+/// lowered hard limit cannot be raised again, so these replace the limited
+/// constructors rather than modifying their commands.
 #[allow(dead_code)]
 pub mod without_open_file_limit {
     use std::process::Command;
@@ -198,12 +198,8 @@ pub mod without_open_file_limit {
     }
 }
 
-/// Whether the `script(1)` on PATH is util-linux's rather than BSD's.
-///
-/// Asked of the binary, not the platform. nixpkgs' darwin `util-linux` ships
-/// `flock` but not `script`, so a dev shell there finds `/usr/bin/script` — but
-/// that is a packaging fact which could change, and a `cfg(target_os)` here
-/// would silently pick the wrong syntax if it did.
+/// Probes `script --version` rather than `cfg(target_os)` because nixpkgs on
+/// darwin ships `flock` without `script`, leaving BSD `/usr/bin/script` on `PATH`.
 #[cfg(unix)]
 fn script_is_util_linux() -> bool {
     static KIND: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -217,13 +213,9 @@ fn script_is_util_linux() -> bool {
     })
 }
 
-/// A `script(1)` invocation running `invocation` under a pseudo-terminal.
+/// Runs `invocation` under a pseudo-terminal via `script(1)`.
 ///
-/// The two implementations disagree on flags *and* operand order. util-linux
-/// passes the command to `-c` and takes the typescript file last; BSD takes the
-/// typescript file first and the command as trailing argv, so it needs an
-/// explicit `sh -c` to accept one rendered string. Both attach a real pty —
-/// checked on each platform rather than assumed.
+/// util-linux accepts `-qec <cmd> /dev/null`; BSD accepts `-q /dev/null sh -c <cmd>`.
 #[cfg(unix)]
 #[allow(dead_code)]
 pub fn pty_script_command(invocation: &str) -> Command {
@@ -236,26 +228,14 @@ pub fn pty_script_command(invocation: &str) -> Command {
     command
 }
 
-/// A stdout handle whose every write fails, or `None` where none exists.
+/// Opens `/dev/full` for stdout-write failure (`ENOSPC`) tests, returning
+/// `None` on hosts without `/dev/full` (such as macOS).
 ///
-/// `/dev/full` answers each write with `ENOSPC`, which is how these tests
-/// provoke a stdout failure without involving a pipe reader — a closed pipe is
-/// a *different* contract here, with its own tests. It is a Linux device:
-/// darwin has none, so `cfg(unix)` selected a platform that cannot supply it
-/// and the tests died on `ENOENT` at the fixture rather than skipping.
-///
-/// `/dev/full` has no substitute, so a host without it must skip rather than
-/// swap in another descriptor. Every route to a bad fd 1 — a read-only
-/// reopen, `1>&-` — fails with `EBADF`, and `Stdout` passes writes through
-/// std's `handle_ebadf`, which reports `EBADF` as a *successful full write*
-/// (`library/std/src/io/stdio.rs`). The write syscall does fail either way;
-/// std chooses not to surface this one, so no caller can observe it and the
-/// CLI exits 0. `ENOSPC` is the failure it does surface, and the exit-1 path
-/// under test is reachable only through it.
-///
-/// The notice goes to the `stderr()` handle rather than `eprintln!`, which
-/// libtest captures and replays only for a failing test; from a passing one it
-/// would be discarded, making an absent assertion look like a satisfied one.
+/// `EBADF` descriptors (such as closed or read-only fd 1) cannot substitute:
+/// Rust's `handle_ebadf` (`library/std/src/io/stdio.rs`) reports `EBADF` as a
+/// successful write, causing the CLI to exit 0 instead of taking the exit-1
+/// path. Skip notices write directly to `std::io::stderr()` because libtest
+/// discards `eprintln!` output on passing tests.
 #[cfg(unix)]
 #[allow(dead_code)]
 pub fn always_failing_stdout() -> Option<std::fs::File> {
@@ -447,9 +427,8 @@ fn inventory_digest(names: &[&str]) -> [u8; 32] {
     *digest.finalize().as_bytes()
 }
 
-/// The synthetic `Joined_info` table for [`bccwj_distribution`] (20 columns
-/// per the reference; spec §3.2). All values are self-authored (§2): no
-/// BCCWJ content is recorded in any tracked artifact.
+/// Synthetic 20-column `Joined_info` table for [`bccwj_distribution`], using
+/// self-authored values with no BCCWJ content.
 pub const BCCWJ_JOINED: &str = "a	b	c	d	e	f	g	h	i	j	k	l	m	n	o	p	q	r	s
 one	book	題一		vol	resp	社一	2000	isbn	page							著一			LB
 solo	book	題二		vol2	resp2	社二	2001	isbn2	page2							著二			PN

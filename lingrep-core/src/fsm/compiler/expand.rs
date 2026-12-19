@@ -8,7 +8,6 @@ use tree_sitter_lingrep::LANGUAGE;
 use super::format::{RewriteMode, format_pattern_source, rewrite_pattern_source};
 use super::limits::CompileLimits;
 use super::lower::lower_document;
-use super::source_text::parser_text;
 use super::{CompileError, PatternSource};
 
 /// A definition and its reference-free equivalent.
@@ -110,8 +109,7 @@ pub fn normalize_expanded_pattern(
         None,
     )?;
 
-    let tree =
-        parse(&parser_text(source.text)).map_err(|error| CompileError::new(source.name, error))?;
+    let tree = parse(source.text).map_err(|error| CompileError::new(source.name, error))?;
     let index = index_definitions(tree.root_node(), source.text);
     let entry = index
         .iter()
@@ -182,8 +180,7 @@ pub fn expand_pattern_definition(
         });
     }
 
-    let parser_source = parser_text(source.text);
-    let text = parser_source.as_ref();
+    let text = source.text;
     let tree = parse(text)?;
     if let Some(node) = first_error(tree.root_node()) {
         let point = node.start_position();
@@ -509,6 +506,31 @@ fn render_node<'source>(
             state.references.push(name.to_owned());
         }
         state.path.push(entry.name);
+        if kind == ReferenceKind::Set
+            && node
+                .parent()
+                .is_some_and(|parent| parent.kind() == "span_property_test")
+            && let Some(set) = child_of_kind(entry.node, "value_set")
+        {
+            state.out.push('{');
+            for (index, value) in set
+                .children_by_field_name("member", &mut set.walk())
+                .enumerate()
+            {
+                if index > 0 {
+                    state.out.push(',');
+                }
+                // Both literal forms decode \\ and \uXXXX. Preserve those escapes.
+                state.out.push('"');
+                state
+                    .out
+                    .push_str(&slice(text, span(value)).replace('"', "\\\""));
+                state.out.push('"');
+            }
+            state.out.push('}');
+            state.path.pop();
+            return Ok(());
+        }
         if kind == ReferenceKind::Set && (in_label_set(node) || path_step) {
             if path_step {
                 state.out.push('(');
@@ -586,7 +608,7 @@ fn render_label_terms(
     };
     let mut cursor = members.walk();
     let mut first = true;
-    for member in members.named_children(&mut cursor) {
+    for member in members.children_by_field_name("member", &mut cursor) {
         if !first {
             state.out.push('|');
         }
@@ -820,6 +842,19 @@ mod tests {
             expansion(source, "p").expanded.as_deref(),
             Some("pattern p := [unidic.pos1 in {動詞, 助動詞}].")
         );
+    }
+
+    #[test]
+    fn span_set_expansion_preserves_exact_members() {
+        let source = r"set ROLE := {function=SBJ, # role
+              a\u0020b}. p := x:[] where span(c, $x[feature in @ROLE]).";
+        let out = expansion(source, "p").expanded.unwrap();
+        assert!(out.contains(r#"{"function=SBJ", "a\u0020b"}"#), "{out}");
+        compile_catalog(
+            PatternSource::named("expanded", &out),
+            CompileLimits::default(),
+        )
+        .unwrap();
     }
 
     #[test]

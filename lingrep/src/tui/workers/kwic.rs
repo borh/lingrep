@@ -21,8 +21,6 @@ impl MatchSink for KwicSink {
         sentence: &dyn lingrep_core::token_match::TokenSequence,
         matches: &[Match],
     ) -> Result<SinkControl, RenderSinkError> {
-        // Scoped to one pattern, so matches of every other pattern in the
-        // catalog are discarded rather than published.
         let mut records_emitted = 0usize;
         for matched in matches
             .iter()

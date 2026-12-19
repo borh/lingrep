@@ -4,7 +4,7 @@ use unicode_width::UnicodeWidthStr;
 
 use super::sanitize_terminal;
 
-/// Render one sanitized, display-width-aligned KWIC row.
+/// Formats `line` into `total_width` display columns after sanitizing terminal control characters.
 pub fn format_kwic_aligned_line(line: &KwicLine, total_width: usize) -> String {
     const SEP: &str = " | ";
     const SEP_W: usize = 6;

@@ -52,23 +52,22 @@ pub enum ContrastEvent {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ContrastRun {
-    /// The count table, as `--table` named it; empty when `--recompute` or a
-    /// contrast question counted into a table deleted when the run ended.
+    /// Count table path from `--table`; empty when `--recompute` or a contrast question used a
+    /// temporary table.
     pub table: String,
-    /// The key the table was checked against: the artifact's analysis
-    /// identity, the catalog fingerprint and the matcher revision.
+    /// Analysis identity of the corpus artifact checked against the table header.
     pub analysis_identity: String,
     pub catalog_fingerprint: String,
     pub matcher_revision: String,
-    /// The --where clause; `null` admits every document.
+    /// The `--where` clause; `null` admits every document.
     #[serde(rename = "where")]
     pub where_clause: Option<String>,
-    /// The --versus clause; `null` admits every document.
+    /// The `--versus` clause; `null` admits every document.
     pub versus: Option<String>,
     pub requested_top: Option<u64>,
 }
 
-/// Documents, sentences and tokens a scope admits.
+/// Documents, sentences, and tokens that a scope admits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ScopeAdmission {
     pub documents: u64,
@@ -108,7 +107,7 @@ pub struct ScopeCount {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ContrastPattern {
     pub pattern: String,
-    /// Occurrences of every entry of the pattern in each scope.
+    /// Total occurrences of all entries of this pattern in the `--where` scope.
     #[serde(rename = "where")]
     pub where_scope: ScopeCount,
     pub versus: ScopeCount,
@@ -144,7 +143,7 @@ pub struct ContrastRow {
     #[serde(rename = "where")]
     pub where_scope: ContrastSide,
     pub versus: ContrastSide,
-    /// Occurrences in documents both scopes admit, counted in both sides.
+    /// Occurrences in documents that both scopes admit, counted in both sides.
     pub shared: ScopeCount,
     /// G² = 2 Σ O·ln(O/E) over the two scopes, E_i = N_i·(a+b)/(N1+N2) with
     /// N_i the tokens scope i admits; a cell with O = 0 contributes 0. An

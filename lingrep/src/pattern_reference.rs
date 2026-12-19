@@ -56,7 +56,7 @@ Quantifiers bind before sequence, sequence before intersection, and
 intersection before alternation. Lookarounds are zero-width and read only the
 current sentence unless written with `within=document` or `within=KIND`; a
 scoped body must have a maximum width and contain no lookaround. It may match
-neighbouring sentences of the same document or innermost division of that
+neighboring sentences of the same document or innermost division of that
 kind; excluded sentences end the window.
 `any_order` admits implicit `[]*` gaps, publishes one longest result per
 surface permutation, and requires two or more exact-width-one captures.
@@ -89,12 +89,20 @@ heads and labels. A dotted layer or quoted label is accepted. Combine span
 paths and token relations with commas. Span-only queries read the span layer.
 Use -["P"]-> for a typed KNP link and $n.head[feature="並列"] to test span
 properties. Available properties include memo, dependency_type, head_source,
-case_frame and unfilled_case.
+case_frame and unfilled_case. Test one value with feature="hidden",
+memo ~ "draft", memo ~ /^draft/, head_source in {declared, derived} or
+feature in @ROLE. Join tests with & on the same span. Use !=, !~ or
+not in when no value may match. The span must exist, but the property
+may be absent for a negative test.
+Use span(phrase, $a.head <- @S -> $b.head) for two distinct children of
+the same S span. The pattern body determines their word order.
 
 Use where alternate($w, [lemma="北" & juman.posid=6]) to test one alternate
 reading of a single-token capture. The original token matches once.
 
 Use where relation(pas, $p.head -["ヲ"]-> _) to require an imported PAS edge.
+Use where not relation(pas, $p.head -["ガ"]-> _) to require an annotated
+anchor with no matching link in scope. Negated links cannot bind names.
 Use the capture on either side of the arrow. The other endpoint can bind a
 document span or referent with peer:[]. A token test such as
 peer:[lemma=本] checks the head word of a span endpoint in any admitted
@@ -175,7 +183,7 @@ Use {N,} for an open upper bound. Missing edge or tested attribute data
 makes a count unknown. A range filters the head once.
 Use `where count($v -[*]-> [upos=NOUN]) as $n` to keep every head with its
 count, including zero. A range goes inside the call, after the token test.
-The older spelling `where $v -[*]-> [upos=NOUN] as $n` also binds a count.
+The alternate spelling `where $v -[*]-> [upos=NOUN] as $n` also binds a count.
 Use `where $v -[*]-> n:[upos=NOUN]` to bind each noun instead.
 Use `key: [$n]` for a frequency table. Unknown counts leave the key unfilled.
 
@@ -255,7 +263,7 @@ Names begin with an ASCII lowercase letter and may continue with lowercase
 letters, digits and underscores. A term with a deep-feature test can appear
 as an unquoted `set` member (for example `set S := {comp:aux@pass}.`). Plain
 exact labels still compare the full relation. The key projections
-`deep($dependent.dep.rel)` and `deep($edge.rel)` read just the feature of a
+`deep($dependent.dep.rel)` and `deep($edge.rel)` read only the feature of a
 basic relation and a named enhanced edge, respectively. A missing feature
 makes the occurrence unkeyable.
 
@@ -381,12 +389,17 @@ TOKEN TESTS
   TEST & TEST                    conjunction
   TEST | TEST                    disjunction
 
+Separate word operators with whitespace. In `[miscset.tag has any]`,
+`any` is a literal. In `[miscset.tag has any {a, b}]` it introduces a set.
+A leading slash after `~` or `!~` opens a regex. Close it on the same
+line. Write `\u002F` for a literal leading slash in an unquoted search.
+
 `has`, `has any`, `not has`, and `not has any` require a set-valued attribute;
 `=`, `!=`, `in`, and `not in` require a scalar one. `~` and `!~` read either:
 over a set they are existential over its entries, so `[conllu.misc ~ Inf=]`
 holds when some entry starts that way.
 
-`near` needs a word-vector file or bundle (`--vectors PATH` or LINGREP_VECTORS_PATH) and
+`near` requires a word-vector file or bundle (`--vectors PATH` or LINGREP_VECTORS_PATH) and
 compiles to the set of the file's values whose cosine similarity to `value` is
 at least the number, which lies between 0 and 1. White space must separate the
 value from `>=`. A value with no vector in the file is an error.
@@ -470,8 +483,8 @@ definition. Schema types are `string`, `number`, `boolean`, `list`, and `map`.
 
 Start a definition's annotations with `use @light_verb` to apply its
 descriptive metadata. Declare bundles earlier in the same file. Put each
-`use @name` on its own line before local annotations. Bundles must agree
-on shared keys. Use
+`use @name` on its own line before local annotations. Bundles must assign
+the same value to any shared key. Use
 `override slot: "other"` or `override slot: none` for a local exception.
 
 ANALYTICAL INTERPRETATIONS
@@ -497,7 +510,7 @@ Repeat `analyzer:` to declare alternatives.
 
   vectors: {resource: "name", blake3: "64 hex digits"}
 
-names the word-vector file a catalog's `near` thresholds were chosen for by
+declares the word-vector file for which a catalog's `near` thresholds were chosen, by
 the BLAKE3 digest of the file; `resource` is a label. Reading a file with
 another digest is reported as a warning. A result key is an ordered list:
 
@@ -510,7 +523,7 @@ default key.
 `skip: @T` makes a pattern match as if the tokens satisfying test `T` were
 absent: they may lie between its elements, no element matches one, and a match
 or capture neither starts nor ends on one. Lookarounds, `^` and `$` step over
-them; a `within=` lookaround reads neighbouring tokens up to its maximum body
+them; a `within=` lookaround reads neighboring tokens up to its maximum body
 width before skip rewriting, including skipped tokens in that limit. A
 `defaults` block may supply it for every pattern, and `skip: none` removes it
 from one. A pattern with `skip:` may not reference another definition or use
@@ -521,8 +534,8 @@ LABEL SETS
   labels: {upos: "ud-v2", dep.rel: ["clearnlp", "ud-v2"], xpos: "penn",
            feat.VerbForm: {Fin, Ger, Inf, Part}}
 
-One `labels:` entry may appear before any annotation or definition. It names,
-per attribute, the label set the file's literals belong to: a named set, a
+One `labels:` entry may appear before any annotation or definition. It maps
+each attribute to the label set that the file's literals belong to: a named set, a
 union of named sets, or an explicit `{…}` list. A literal outside its set is a
 compile error. A `matches` or `summarize` run warns with token counts when the
 corpus has values outside a declared set. Named sets: `ud-v2` (upos; dep.rel, where `nsubj:pass` is

@@ -27,12 +27,6 @@ pub(super) struct SourceInputError {
     pub(super) source: io::Error,
 }
 
-/// Validates that a discovered root (file vs. directory) is compatible with
-/// the selected corpus reader configuration.
-///
-/// Shared by both direct execution (`FilesystemCorpusEvents`) and prepared
-/// artifact builds (`PreparedBuildEvents`) so both surfaces enforce the exact
-/// same directory rules and error messages.
 pub(crate) fn validate_root_reader_compatibility(
     validated: &ValidatedCorpusRoot,
     config: &CorpusReadConfig,
@@ -72,11 +66,8 @@ pub(crate) fn validate_root_reader_compatibility(
     Ok(())
 }
 
-/// Discovers a BCCWJ distribution root, observes its `DOC/` context files into
-/// `observation` in canonical order, and returns the paired cursor and stream.
-///
-/// Shared by both direct execution and prepared builds so both hash the same
-/// context bytes in the same phase before the first zip's `begin_source`.
+/// Discovers a BCCWJ distribution root and hashes its `DOC/` context files into
+/// `observation` in canonical order before any archive's `begin_source`.
 pub(crate) fn open_bccwj_discovery(
     root: &Path,
     limits: &TraversalLimits,
@@ -96,10 +87,6 @@ pub(crate) fn open_bccwj_discovery(
                 source,
             }
         })?;
-    // The context tables are part of the source identity: observe them before
-    // the first zip's begin_source (the API enforces the phase), so the live
-    // run, the naming pass and the build pass all hash the same bytes in the
-    // same order.
     crate::bccwj_seam::observe_bccwj_context_files(&inventory, root, observation).map_err(
         |source| DiscoveryError::IoAt {
             logical_path: root.to_path_buf(),
@@ -112,7 +99,7 @@ pub(crate) fn open_bccwj_discovery(
     ))
 }
 
-/// Returns the file kind walked by directory discovery for `config`.
+/// Returns the directory file kind for `config`, defaulting to [`CorpusFileKind::Markdown`].
 pub(crate) fn directory_file_kind(config: &CorpusReadConfig) -> CorpusFileKind {
     config
         .directory_file_kind()
@@ -185,20 +172,12 @@ pub struct FilesystemCorpusEvents {
     config: CorpusReadConfig,
     record_limit: usize,
     observation: FilesystemObservation,
-    /// One sink for the whole root, so the labels reported at the end are the
-    /// labels the *run* observed rather than the last document's.
     diagnostics: MarkdownDiagnostics,
 }
 
 enum DiscoveryState {
     Validated(Box<ValidatedCorpusRoot>),
     Open(Box<CorpusDiscovery>),
-    /// The BCCWJ distribution: one document stream per inventory zip.
-    ///
-    /// The cursor and the per-run stream facts live in the variant that
-    /// needs them. Holding them as `Option` fields beside it let the type
-    /// say "a BCCWJ walk with no metadata table", which nothing could
-    /// construct and a runtime guard had to reject anyway.
     Bccwj {
         cursor: crate::bccwj_seam::BccwjCursor,
         stream: crate::bccwj_seam::BccwjStream,
@@ -207,8 +186,8 @@ enum DiscoveryState {
 }
 
 impl FilesystemCorpusEvents {
-    /// Validates only the selected root. Directory enumeration and recursive
-    /// failures remain deferred until the event stream is pulled after `run`.
+    /// Validates only the root path; directory enumeration and recursive traversal errors surface
+    /// when the iterator is polled.
     pub fn new(
         root: &Path,
         config: CorpusReadConfig,
@@ -309,17 +288,8 @@ impl Iterator for FilesystemCorpusEvents {
             }
             if let DiscoveryState::Bccwj { cursor, stream } = &mut self.discovery {
                 let Some(document) = cursor.next_document() else {
-                    // The inventory is exhausted: publish the report the
-                    // build derives over the same inventory — the zip
-                    // (source) names, not the entry (document) names.
-                    //
-                    // Both halves come from the *inventory*, never from the
-                    // observation. `validate_ordered_inventory` compares the
-                    // observation's digest against this one, so deriving this
-                    // one from the observation made that check compare a
-                    // value with itself and it could not fail — while for
-                    // every other format it proves the sources read are the
-                    // sources discovered, in order.
+                    // Derive the report from `cursor`, not `self.observation`, so
+                    // `validate_ordered_inventory` compares independent digests.
                     self.observation.report = Some(cursor.report());
                     return None;
                 };
@@ -410,7 +380,6 @@ pub fn admitted_filesystem_events(events: FilesystemCorpusEvents) -> AdmittedFil
     AdmittedCorpus::new(events)
 }
 
-/// Applies a scope clause at sentence admission, if one was given.
 pub fn scoped<I>(corpus: AdmittedCorpus<I>, clause: Option<&ScopeClause>) -> AdmittedCorpus<I> {
     match clause {
         Some(clause) => corpus.with_scope(clause.clone()),
@@ -426,10 +395,6 @@ pub(crate) fn input_format(config: &CorpusReadConfig) -> InputFormat {
         CorpusReadConfig::Conllu => InputFormat::Conllu,
         CorpusReadConfig::Tei => InputFormat::Tei,
         CorpusReadConfig::Markdown(config) => InputFormat::Markdown(config.clone()),
-        // BCCWJ is a directory of zips and a Soranoha archive is a seekable
-        // container: neither reader consumes one `BufRead` stream, so both
-        // stream through their own arms instead of this mapping. This function
-        // is reached only for the file formats above.
         CorpusReadConfig::Bccwj | CorpusReadConfig::Soranoha | CorpusReadConfig::SoranohaTei => {
             #[expect(
                 clippy::unreachable,
@@ -442,16 +407,8 @@ pub(crate) fn input_format(config: &CorpusReadConfig) -> InputFormat {
     }
 }
 
-/// The shared stdin seam: an observation, a record-bounded reader named
-/// `"<stdin>"`, and the format-typed event stream.
-///
-/// Every command that accepts `-` builds exactly these three things, and they
-/// have to stay identical or the same bytes would report different identities
-/// under different subcommands. Only the *admission* wrapper around the
-/// returned events differs — scope clause, projection, source metadata — so
-/// that part stays with the caller. The observation is returned rather than
-/// held because a command that reports a stream digest keeps it past the run;
-/// the reader owns its own clone either way.
+/// Opens stdin with the canonical `"<stdin>"` source name, returning its byte observation and
+/// bounded event stream.
 pub(crate) fn stdin_events(
     config: &CorpusReadConfig,
     max_input_record_bytes: usize,
@@ -479,15 +436,6 @@ pub(crate) fn stdin_events(
     (observation, events)
 }
 
-/// The shared per-document open used by both corpus seams: open the file,
-/// record the ordered-inventory observation (direct seam only), wrap the
-/// handle in the identity-hash reader and the record bound, and stream the
-/// format-typed events with the diagnostics sink (direct seam only).
-///
-/// The seam **loops** that feed this stay separate: their side channels
-/// differ (the discovered documents in prepare, lazy versus
-/// eager discovery open, error styles), and extracting the loop would force
-/// a callback interface larger than either existing one.
 pub(crate) fn open_corpus_document(
     source: &SourceObservation,
     inventory: Option<&mut OrderedInventoryObservation>,

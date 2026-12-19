@@ -1,4 +1,4 @@
-//! One proof boundary for query corpus completion and identity publication.
+//! Corpus completion and identity publication for query runs.
 
 use lingrep_core::execution::ExecutionError;
 use lingrep_corpus::{AnalysisInputs, derive_analysis_identity};
@@ -28,7 +28,6 @@ pub(crate) enum CompletionObservation {
 }
 
 impl CompletionObservation {
-    /// The corpus facts available before execution starts.
     pub(crate) fn run_corpus(&self) -> RunCorpus {
         match self {
             Self::Filesystem { .. } => RunCorpus::Direct {
@@ -48,7 +47,6 @@ impl CompletionObservation {
         }
     }
 
-    /// Inventory is known before execution only for an admitted artifact.
     pub(crate) fn run_inventory(&self) -> Option<InventoryStats> {
         match self {
             Self::Prepared { inventory, .. } => Some(inventory.clone()),

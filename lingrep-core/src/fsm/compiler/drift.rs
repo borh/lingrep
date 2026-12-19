@@ -442,12 +442,15 @@ impl Canonicalizer<'_> {
                 let mut canonical_paths = annotation_constraints
                     .iter()
                     .map(|constraint| match constraint {
-                        NamedAnnotationConstraint::SpanPath { kind, nodes } => {
-                            CanonicalAnnotationConstraint::SpanPath {
-                                kind: kind.clone(),
-                                nodes: nodes.iter().map(operand).collect(),
-                            }
-                        }
+                        NamedAnnotationConstraint::SpanPath {
+                            kind,
+                            nodes,
+                            parent_label,
+                        } => CanonicalAnnotationConstraint::SpanPath {
+                            kind: kind.clone(),
+                            parent_label: parent_label.clone(),
+                            nodes: nodes.iter().map(operand).collect(),
+                        },
                         NamedAnnotationConstraint::Alternate {
                             capture: (name, _),
                             properties,
@@ -491,6 +494,7 @@ impl Canonicalizer<'_> {
                     canonical_paths.extend(annotated.into_iter().map(|path| {
                         CanonicalAnnotationConstraint::SpanPath {
                             kind: path.kind,
+                            parent_label: None,
                             nodes: path
                                 .operands
                                 .into_iter()
@@ -1035,6 +1039,19 @@ mod tests {
 
     #[test]
     fn span_annotations_drift_exactly_when_their_constraints_differ() {
+        let with_set = |members: &str| {
+            format!("set S := {{{members}}}. p := a:[] where span(c, $a[feature in @S]).")
+        };
+        let original = with_set("A, B");
+        assert!(
+            drift(&[("a", &original), ("b", &with_set("B, A"))])
+                .entries
+                .is_empty()
+        );
+        assert_eq!(
+            names(&drift(&[("a", &original), ("b", &with_set("B, C"))])),
+            ["p"]
+        );
         let body = "p := (?<a> []) (?<b> []).";
         let annotated = |annotation: &str| format!("{annotation}\n{body}");
         let native = |clause: &str| format!("p := (?<a> []) (?<b> []) where {clause}.");

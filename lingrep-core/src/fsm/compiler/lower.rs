@@ -23,13 +23,12 @@ use super::model::{
     LookPolarity, LookaroundExpr, Metadata, MetadataEntry, NearQuery, NearResolution,
     ParsedAnalyzerConstraint, ParsedAttr, ParsedAttrValue, ParsedDefinition, ParsedDefinitionBody,
     ParsedExpr, ParsedGroupDecl, ParsedKey, ParsedLabelDeclaration, ParsedLabelTerm, ParsedProgram,
-    ParsedRelation, ParsedRelationTarget, ParsedSet, ParsedSkip, ParsedTest, ParsedTestDecl,
-    RelationLabel, RelationLabels, RelationPolarity, SimilarityThreshold, SourceId, SourceRegistry,
-    SourceSpan,
+    ParsedRelation, ParsedRelationTarget, ParsedSet, ParsedSkip, ParsedSpanValue, ParsedTest,
+    ParsedTestDecl, RelationLabel, RelationLabels, RelationPolarity, SimilarityThreshold, SourceId,
+    SourceRegistry, SourceSpan, SpanPropertyTest,
 };
 use super::policy_program;
 use super::schema::{self, CatalogSchema, MetadataType, SchemaEntry};
-use super::source_text::parser_text;
 
 /// Lowers one complete lingrep patterns document without resolving its references.
 pub(super) fn lower_document(
@@ -112,8 +111,7 @@ fn lower_document_in(
     parser
         .set_language(&LANGUAGE.into())
         .map_err(|error| CompileError::new_with_source_label(Arc::clone(&source_label), error))?;
-    let parser_text = parser_text(source.text);
-    let tree = parser.parse(parser_text.as_ref(), None).ok_or_else(|| {
+    let tree = parser.parse(source.text, None).ok_or_else(|| {
         CompileError::new_with_source_label(
             Arc::clone(&source_label),
             "failed to parse lingrep patterns source",
@@ -242,7 +240,7 @@ enum LiteralKey {
     /// A lexicon member read `by [text]`: NFC, since the same member serves
     /// `norm`; the lexicon compiler folds its `text` copy.
     LexiconText,
-    /// `surface`: exactly as written.
+    /// `surface` and span properties preserve the decoded spelling.
     Surface,
     /// Every other attribute, and a `set` member: NFC.
     Other,
@@ -935,7 +933,7 @@ impl<'a, 'src> Lowerer<'a, 'src> {
         let map = required_field(self.source, &self.source_label, node, "value", "labels_map")?;
         let mut declarations: Vec<ParsedLabelDeclaration> = Vec::new();
         let mut cursor = map.walk();
-        for field in map.named_children(&mut cursor) {
+        for field in map.named_children(&mut cursor).filter(|n| !n.is_extra()) {
             let attribute_node = required_field(
                 self.source,
                 &self.source_label,
@@ -970,7 +968,9 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                         vec![value]
                     } else {
                         let mut names_cursor = value.walk();
-                        value.named_children(&mut names_cursor).collect()
+                        value
+                            .children_by_field_name("member", &mut names_cursor)
+                            .collect()
                     };
                     let mut sets: Vec<&'static crate::fsm::labels::NamedLabelSet> = Vec::new();
                     for name_node in names {
@@ -1022,7 +1022,7 @@ impl<'a, 'src> Lowerer<'a, 'src> {
         )?;
         let (mut resource, mut blake3) = (None, None);
         let mut cursor = map.walk();
-        for field in map.named_children(&mut cursor) {
+        for field in map.named_children(&mut cursor).filter(|n| !n.is_extra()) {
             let value = field.child_by_field_name("value").ok_or_else(|| {
                 self.error(
                     field,
@@ -1074,7 +1074,7 @@ impl<'a, 'src> Lowerer<'a, 'src> {
         let mut segmentation = Vec::new();
         let mut seen = HashSet::new();
         let mut cursor = map.walk();
-        for field in map.named_children(&mut cursor) {
+        for field in map.named_children(&mut cursor).filter(|n| !n.is_extra()) {
             let key_node =
                 required_field(self.source, &self.source_label, field, "key", "identifier")?;
             let key = self.text(key_node)?;
@@ -1228,22 +1228,14 @@ impl<'a, 'src> Lowerer<'a, 'src> {
         })?;
         let required = node.child_by_field_name("required").is_some();
 
-        let mut members = None;
-        let mut cursor = node.walk();
-        for child in node.named_children(&mut cursor) {
-            if child.kind() != "metadata_value_set" {
-                continue;
-            }
-            let mut values = Vec::new();
-            let mut set_cursor = child.walk();
-            for member in child.named_children(&mut set_cursor) {
-                if member.kind() != "metadata_string" {
-                    continue;
-                }
-                values.push(self.metadata_string_text(member)?);
-            }
-            members = Some(values);
-        }
+        let members = node
+            .child_by_field_name("members")
+            .map(|set| {
+                set.children_by_field_name("member", &mut set.walk())
+                    .map(|member| self.metadata_string_text(member))
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .transpose()?;
 
         Ok((
             CompactString::from(self.text(key_node)?),
@@ -1442,7 +1434,10 @@ impl<'a, 'src> Lowerer<'a, 'src> {
         let mut attribute_spans = Vec::new();
         let mut seen = HashSet::new();
         let mut cursor = value_node.walk();
-        for projection_node in value_node.named_children(&mut cursor) {
+        for projection_node in value_node
+            .named_children(&mut cursor)
+            .filter(|n| !n.is_extra())
+        {
             let deep = projection_node.kind() == "deep_key_projection";
             let projection_node = if deep {
                 required_field(
@@ -1791,7 +1786,7 @@ impl<'a, 'src> Lowerer<'a, 'src> {
         let mut normalized_literals = Vec::new();
         let mut seen = HashSet::new();
         let mut cursor = members_node.walk();
-        for value_node in members_node.named_children(&mut cursor) {
+        for value_node in members_node.children_by_field_name("member", &mut cursor) {
             if value_node.kind() != "value" {
                 return Err(self.error(
                     value_node,
@@ -2328,8 +2323,26 @@ impl<'a, 'src> Lowerer<'a, 'src> {
         Ok(kind)
     }
 
+    fn annotation_literal(&self, value: Node<'_>) -> Result<String, CompileError> {
+        match value.kind() {
+            "metadata_string" => self.metadata_string_text(value),
+            "identifier" | "metadata_number" => Ok(self.text(value)?.to_owned()),
+            _ => Err(self.error(
+                value,
+                DiagnosticCode::Syntax,
+                "expected an annotation literal",
+            )),
+        }
+    }
+
+    fn span_label(&self, node: Node<'_>, field: &str) -> Result<Option<String>, CompileError> {
+        node.child_by_field_name(field)
+            .map(|value| self.annotation_literal(value))
+            .transpose()
+    }
+
     fn lower_span_path(
-        &self,
+        &mut self,
         node: Node<'_>,
     ) -> Result<super::model::ParsedAnnotationConstraint, CompileError> {
         use super::model::ParsedAnnotationConstraint;
@@ -2340,12 +2353,13 @@ impl<'a, 'src> Lowerer<'a, 'src> {
             .child_by_field_name("layer")
             .ok_or_else(|| self.error(node, DiagnosticCode::Syntax, "expected a span layer"))?;
         let kind = self.lower_span_kind(layer)?;
+        let parent_label = self.span_label(node, "parent_label")?;
         let mut cursor = node.walk();
         let mut operands = Vec::new();
         let mut incoming_label = None;
         for child in node.children(&mut cursor) {
             match child.kind() {
-                "metadata_string" if child.id() != layer.id() => {
+                "metadata_string" if parent_label.is_none() && child.id() != layer.id() => {
                     incoming_label = Some(self.metadata_string_text(child)?);
                 }
                 "span_operand" => {
@@ -2358,6 +2372,7 @@ impl<'a, 'src> Lowerer<'a, 'src> {
         }
         Ok(ParsedAnnotationConstraint::SpanPath {
             kind,
+            parent_label,
             nodes: operands.into_boxed_slice(),
         })
     }
@@ -2385,12 +2400,7 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                         "expected an annotation property value",
                     )
                 })?;
-                let value = if value.kind() == "metadata_string" {
-                    self.metadata_string_text(value)?
-                } else {
-                    self.text(value)?.to_owned()
-                };
-                property(&key, value).map_err(|error| match error {
+                property(&key, self.annotation_literal(value)?).map_err(|error| match error {
                     AnnotationPropertyError::Unknown => self.error(
                         key_node,
                         DiagnosticCode::Syntax,
@@ -2440,11 +2450,85 @@ impl<'a, 'src> Lowerer<'a, 'src> {
         })
     }
 
+    fn lower_span_property(
+        &mut self,
+        test: Node<'_>,
+    ) -> Result<SpanPropertyTest<ParsedSpanValue>, CompileError> {
+        use super::model::SpanProperty;
+        let key = required_field(
+            self.source,
+            &self.source_label,
+            test,
+            "key",
+            "span_layer_name",
+        )?;
+        let property = match self.lower_span_kind(key)?.as_str() {
+            "feature" => SpanProperty::Feature,
+            "memo" => SpanProperty::Memo,
+            "dependency_type" => SpanProperty::DependencyType,
+            "head_source" => SpanProperty::HeadSource,
+            "case_frame" => SpanProperty::CaseFrame,
+            "unfilled_case" => SpanProperty::UnfilledCase,
+            _ => {
+                return Err(self.error(
+                    key,
+                    DiagnosticCode::Syntax,
+                    "unknown annotation property in this constraint",
+                ));
+            }
+        };
+        let operator = self.attribute_operator(test)?;
+        let value = if let Some((name, span)) = self.set_reference(test)? {
+            ParsedSpanValue::Set { name, span }
+        } else if let Some(values) = test.child_by_field_name("values") {
+            let mut members =
+                self.lower_finite_values(values, operator.negated, LiteralKey::Surface)?;
+            members.sort_unstable();
+            ParsedSpanValue::Resolved(AttrValueType::OneOf(members.into()))
+        } else {
+            let node = test.child_by_field_name("value").ok_or_else(|| {
+                self.error(
+                    test,
+                    DiagnosticCode::Syntax,
+                    "expected a span property value",
+                )
+            })?;
+            ParsedSpanValue::Resolved(match (operator.mode, node.kind()) {
+                (AttributeMode::Search, "regex") => self.lower_regex(node, LiteralKey::Surface)?,
+                (AttributeMode::Exact, "regex") => {
+                    return Err(self.error(
+                        node,
+                        DiagnosticCode::Syntax,
+                        "use ~ or !~ with a regex",
+                    ));
+                }
+                (AttributeMode::Exact, _) => {
+                    AttrValueType::Single(self.annotation_literal(node)?.into())
+                }
+                (AttributeMode::Search, _) => {
+                    AttrValueType::Contains(self.annotation_literal(node)?.into())
+                }
+                _ => {
+                    return Err(self.error(
+                        node,
+                        DiagnosticCode::Syntax,
+                        "expected a span property set",
+                    ));
+                }
+            })
+        };
+        Ok(SpanPropertyTest {
+            property,
+            value,
+            excluded: operator.negated,
+        })
+    }
+
     fn lower_span_operand(
-        &self,
+        &mut self,
         operand: Node<'_>,
-    ) -> Result<super::model::ParsedSpanOperand, CompileError> {
-        use super::model::{ParsedSpanOperand, SpanPosition, SpanPropertyTest};
+    ) -> Result<super::model::ParsedSpanOperand<ParsedSpanValue>, CompileError> {
+        use super::model::{ParsedSpanOperand, SpanPosition};
         let capture = required_field(
             self.source,
             &self.source_label,
@@ -2467,35 +2551,17 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                 }
             },
         };
-        let label = operand
-            .child_by_field_name("label")
-            .map(|label| {
-                if label.kind() == "metadata_string" {
-                    self.metadata_string_text(label)
-                } else {
-                    Ok(self.text(label)?.to_owned())
-                }
-            })
-            .transpose()?;
+        let label = self.span_label(operand, "label")?;
         let mut cursor = operand.walk();
-        let properties = operand
+        let mut properties = Vec::new();
+        if let Some(selector) = operand
             .named_children(&mut cursor)
-            .find(|child| child.kind() == "annotation_selector")
-            .map(|selector| {
-                self.lower_annotation_tests(selector, |key, value| {
-                    Ok(match key {
-                        "feature" => SpanPropertyTest::Feature(value),
-                        "memo" => SpanPropertyTest::Memo(value),
-                        "dependency_type" => SpanPropertyTest::DependencyType(value),
-                        "head_source" => SpanPropertyTest::HeadSource(value),
-                        "case_frame" => SpanPropertyTest::CaseFrame(value),
-                        "unfilled_case" => SpanPropertyTest::UnfilledCase(value),
-                        _ => return Err(AnnotationPropertyError::Unknown),
-                    })
-                })
-            })
-            .transpose()?
-            .unwrap_or_default();
+            .find(|child| child.kind() == "span_selector")
+        {
+            for test in selector.children_by_field_name("property", &mut selector.walk()) {
+                properties.push(self.lower_span_property(test)?);
+            }
+        }
         Ok(ParsedSpanOperand {
             capture: self.capture_name(capture)?,
             source: self.span_of(capture)?,
@@ -2553,6 +2619,18 @@ impl<'a, 'src> Lowerer<'a, 'src> {
             .child_by_field_name("edge")
             .map(|name| self.capture_name(name))
             .transpose()?;
+        let polarity = if node.child_by_field_name("polarity").is_some() {
+            if endpoint_name.is_some() || edge_name.is_some() {
+                return Err(self.error(
+                    node,
+                    DiagnosticCode::InvalidRelationEndpoint,
+                    "an absent relation cannot bind an endpoint or edge; use _",
+                ));
+            }
+            RelationPolarity::Negative
+        } else {
+            RelationPolarity::Positive
+        };
         let label = (label.kind() != "any_relation")
             .then(|| self.metadata_string_text(label))
             .transpose()?;
@@ -2577,6 +2655,7 @@ impl<'a, 'src> Lowerer<'a, 'src> {
         Ok(ParsedAnnotationConstraint::Relation {
             anchor,
             filter: DocumentRelationFilter {
+                polarity,
                 layer,
                 label,
                 anchor_end,
@@ -3525,27 +3604,31 @@ impl<'a, 'src> Lowerer<'a, 'src> {
             }
             "pattern_sequence" => {
                 self.enter_expr(node, depth)?;
-                Ok(ParsedExpr::Sequence(
-                    self.lower_expression_children(node, depth + 1)?,
-                ))
+                Ok(ParsedExpr::Sequence(self.lower_expression_children(
+                    node,
+                    "item",
+                    depth + 1,
+                )?))
             }
             "alternation" => {
                 self.enter_expr(node, depth)?;
-                Ok(ParsedExpr::Alternation(
-                    self.lower_expression_children(node, depth + 1)?,
-                ))
+                Ok(ParsedExpr::Alternation(self.lower_expression_children(
+                    node,
+                    "alternative",
+                    depth + 1,
+                )?))
             }
             "intersection" => {
                 self.enter_expr(node, depth)?;
                 Ok(ParsedExpr::Intersection {
-                    operands: self.lower_expression_children(node, depth + 1)?,
+                    operands: self.lower_expression_children(node, "operand", depth + 1)?,
                     span: self.named_span(node, "intersection")?,
                 })
             }
             "any_order" => {
                 self.enter_expr(node, depth)?;
                 Ok(ParsedExpr::AnyOrder {
-                    operands: self.lower_expression_children(node, depth + 1)?,
+                    operands: self.lower_expression_children(node, "operand", depth + 1)?,
                     span: self.named_span(node, "any-order source")?,
                 })
             }
@@ -3635,37 +3718,20 @@ impl<'a, 'src> Lowerer<'a, 'src> {
         node: Node<'_>,
         depth: usize,
     ) -> Result<ParsedExpr, CompileError> {
-        let mut expression = None;
-        let mut quantifier = None;
-        let mut cursor = node.walk();
-        for child in node.named_children(&mut cursor) {
-            match child.kind() {
-                "comment" => {}
-                "quantifier" if quantifier.replace(child).is_none() => {}
-                kind if is_expression_kind(kind) && expression.replace(child).is_none() => {}
-                _ => {
-                    return Err(self.error(
-                        child,
-                        DiagnosticCode::UnknownNode,
-                        "unknown or duplicate quantified-pattern child",
-                    ));
-                }
-            }
-        }
-        let expression = expression.ok_or_else(|| {
+        let expression = node.child_by_field_name("body").ok_or_else(|| {
             self.error(
                 node,
                 DiagnosticCode::Syntax,
                 "quantified pattern is missing its expression",
             )
         })?;
-        let quantifier = quantifier.ok_or_else(|| {
-            self.error(
-                node,
-                DiagnosticCode::Syntax,
-                "quantified pattern is missing its quantifier",
-            )
-        })?;
+        let quantifier = required_field(
+            self.source,
+            &self.source_label,
+            node,
+            "operator",
+            "quantifier",
+        )?;
         self.enter_expr(node, depth)?;
         let (min, max) = self.lower_quantifier(quantifier)?;
         Ok(ParsedExpr::Repeat {
@@ -3724,22 +3790,12 @@ impl<'a, 'src> Lowerer<'a, 'src> {
     fn lower_expression_children(
         &mut self,
         node: Node<'_>,
+        field: &str,
         depth: usize,
     ) -> Result<Vec<ParsedExpr>, CompileError> {
-        let mut expressions = Vec::with_capacity(node.named_child_count());
-        let mut cursor = node.walk();
-        for child in node.named_children(&mut cursor) {
-            if is_expression_kind(child.kind()) {
-                expressions.push(self.lower_expr(child, depth)?);
-            } else if child.kind() != "comment" {
-                return Err(self.error(
-                    child,
-                    DiagnosticCode::UnknownNode,
-                    "unknown sequence or alternation child",
-                ));
-            }
-        }
-        Ok(expressions)
+        node.children_by_field_name(field, &mut node.walk())
+            .map(|child| self.lower_expr(child, depth))
+            .collect()
     }
 
     fn lower_token_test(&mut self, node: Node<'_>, depth: usize) -> Result<ParsedTest, Diagnostic> {
@@ -3825,15 +3881,14 @@ impl<'a, 'src> Lowerer<'a, 'src> {
         node: Node<'_>,
         depth: usize,
     ) -> Result<Vec<ParsedTest>, Diagnostic> {
-        let mut operands = Vec::with_capacity(node.named_child_count());
-        let mut cursor = node.walk();
-        for child in node.named_children(&mut cursor) {
-            if child.kind() == "comment" {
-                continue;
-            }
-            operands.push(self.lower_test(child, depth.saturating_add(1))?);
-        }
-        Ok(operands)
+        let field = if node.kind() == "test_disjunction" {
+            "alternative"
+        } else {
+            "operand"
+        };
+        node.children_by_field_name(field, &mut node.walk())
+            .map(|child| self.lower_test(child, depth.saturating_add(1)))
+            .collect()
     }
 
     fn first_diagnostic(&self, error: CompileError, fallback_node: Node<'_>) -> Diagnostic {
@@ -3867,6 +3922,10 @@ impl<'a, 'src> Lowerer<'a, 'src> {
             )
         })?;
 
+        self.lower_attribute_value(node, self.attribute_operator(node)?, attr)
+    }
+
+    fn attribute_operator(&self, node: Node<'_>) -> Result<AttributeOperator, CompileError> {
         let operator_node = node.child_by_field_name("operator").ok_or_else(|| {
             self.error(
                 node,
@@ -3875,15 +3934,43 @@ impl<'a, 'src> Lowerer<'a, 'src> {
             )
         })?;
         self.check_recovery_node(operator_node)?;
-        let operator = AttributeOperator::of(&operator_words(operator_node)).ok_or_else(|| {
+        if operator_node
+            .prev_sibling()
+            .is_some_and(|key| key.end_byte() == operator_node.start_byte())
+            && self.text(operator_node)?.starts_with(char::is_alphabetic)
+        {
+            return Err(self.error(
+                operator_node,
+                DiagnosticCode::Syntax,
+                "separate the attribute and word operator with whitespace",
+            ));
+        }
+        AttributeOperator::of(&operator_words(operator_node)).ok_or_else(|| {
             self.error(
                 operator_node,
                 DiagnosticCode::Syntax,
                 "unsupported attribute operator",
             )
-        })?;
+        })
+    }
 
-        self.lower_attribute_value(node, operator, attr)
+    fn set_reference(
+        &self,
+        node: Node<'_>,
+    ) -> Result<Option<(CompactString, SourceSpan)>, CompileError> {
+        node.child_by_field_name("set")
+            .map(|reference| {
+                self.check_recovery_node(reference)?;
+                let name = required_field(
+                    self.source,
+                    &self.source_label,
+                    reference,
+                    "name",
+                    "identifier",
+                )?;
+                Ok((self.text(name)?.into(), self.span_of(reference)?))
+            })
+            .transpose()
     }
 
     fn literal_parameter(&mut self, node: Node<'_>) -> Result<Option<CompactString>, CompileError> {
@@ -4060,61 +4147,37 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                     AttrValueType::SetHas(literal)
                 }
             }
-            AttributeMode::HasAny => {
-                if let Some(reference) = node.child_by_field_name("set") {
-                    self.check_recovery_node(reference)?;
-                    let name_node = reference.child_by_field_name("name").ok_or_else(|| {
-                        self.error(
-                            reference,
-                            DiagnosticCode::Syntax,
-                            "set reference is missing its name",
-                        )
-                    })?;
+            AttributeMode::HasAny | AttributeMode::Set => {
+                let any = mode == AttributeMode::HasAny;
+                if let Some((name, span)) = self.set_reference(node)? {
                     return Ok(ParsedAttr {
                         attr,
-                        value: ParsedAttrValue::SetAny {
-                            name: self.text(name_node)?.into(),
-                            negated,
-                            span: self.span_of(reference)?,
+                        value: if any {
+                            ParsedAttrValue::SetAny {
+                                name,
+                                negated,
+                                span,
+                            }
+                        } else {
+                            ParsedAttrValue::Set {
+                                name,
+                                negated,
+                                span,
+                            }
                         },
                     });
                 }
                 let values_node =
                     required_field(self.source, &self.source_label, node, "values", "value_set")?;
                 let mut values = self.lower_finite_values(values_node, negated, key)?;
-                values.sort_unstable();
-                if negated {
-                    AttrValueType::SetNotHasAny(Arc::from(values))
-                } else {
-                    AttrValueType::SetHasAny(Arc::from(values))
+                if any {
+                    values.sort_unstable();
                 }
-            }
-            AttributeMode::Set => {
-                if let Some(reference) = node.child_by_field_name("set") {
-                    self.check_recovery_node(reference)?;
-                    let name_node = reference.child_by_field_name("name").ok_or_else(|| {
-                        self.error(
-                            reference,
-                            DiagnosticCode::Syntax,
-                            "set reference is missing its name",
-                        )
-                    })?;
-                    return Ok(ParsedAttr {
-                        attr,
-                        value: ParsedAttrValue::Set {
-                            name: self.text(name_node)?.into(),
-                            negated,
-                            span: self.span_of(reference)?,
-                        },
-                    });
-                }
-                let values_node =
-                    required_field(self.source, &self.source_label, node, "values", "value_set")?;
-                let values = self.lower_finite_values(values_node, negated, key)?;
-                if negated {
-                    AttrValueType::NotIn(Arc::from(values))
-                } else {
-                    AttrValueType::OneOf(Arc::from(values))
+                match (any, negated) {
+                    (true, true) => AttrValueType::SetNotHasAny(values.into()),
+                    (true, false) => AttrValueType::SetHasAny(values.into()),
+                    (false, true) => AttrValueType::NotIn(values.into()),
+                    (false, false) => AttrValueType::OneOf(values.into()),
                 }
             }
         };
@@ -4135,15 +4198,18 @@ impl<'a, 'src> Lowerer<'a, 'src> {
         let mut seen = HashSet::new();
         let mut text_keys = HashSet::new();
         let mut cursor = values_node.walk();
-        for value_node in values_node.named_children(&mut cursor) {
-            if value_node.kind() != "value" {
+        for value_node in values_node.children_by_field_name("member", &mut cursor) {
+            let exact = if values_node.kind() == "span_value_set" {
+                self.annotation_literal(value_node)?.into()
+            } else if value_node.kind() == "value" {
+                self.decode_literal_value(value_node, negated)?
+            } else {
                 return Err(self.error(
                     value_node,
                     DiagnosticCode::UnknownNode,
                     "unknown finite-set member",
                 ));
-            }
-            let exact = self.decode_literal_value(value_node, negated)?;
+            };
             let literal = if key == LiteralKey::Surface {
                 exact
             } else {
@@ -4472,6 +4538,7 @@ impl<'a, 'src> Lowerer<'a, 'src> {
         node: Node<'_>,
         key: LiteralKey,
     ) -> Result<AttrValueType, CompileError> {
+        self.check_recovery_node(node)?;
         let text = self.text(node)?;
         let Some(inner) = text
             .strip_prefix('/')
@@ -4699,7 +4766,9 @@ impl<'a, 'src> Lowerer<'a, 'src> {
             "pattern_sequence" if text == ":=" => node.prev_named_sibling()?,
             "pattern_definition" if text.starts_with(":=") => {
                 let sequence = node.prev_named_sibling()?;
-                sequence.named_children(&mut sequence.walk()).last()?
+                sequence
+                    .children_by_field_name("item", &mut sequence.walk())
+                    .last()?
             }
             _ => return None,
         };

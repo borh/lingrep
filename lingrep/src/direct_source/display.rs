@@ -5,7 +5,8 @@ use std::ops::Range;
 use lingrep_core::execution::{ExecutionError, SentenceLocation};
 use lingrep_core::token_match::{TokenInfo, TokenSequence};
 
-/// Return bounded context without modifying the matched token slice.
+/// Returns up to `requested` tokens before and after `span`, clamping out-of-range bounds to
+/// `sentence.len()`.
 pub fn project_context(
     sentence: &dyn TokenSequence,
     span: Range<usize>,
@@ -48,12 +49,11 @@ impl From<MissingRequiredAttribute> for ExecutionError {
     }
 }
 
-/// The exported `surface` of `span`: its tokens joined with one space
-/// wherever their character offsets show a gap, and with nothing across a
-/// boundary without offsets.
+/// Joins the tokens in `span` with a single space wherever character offsets indicate a gap,
+/// concatenating directly across boundaries that lack offsets.
 ///
-/// [`lingrep_core::execution::surface_group`] is the count key, which fails
-/// at such a boundary, and [`displayed_text`] is the text a reader sees.
+/// Compare [`lingrep_core::execution::surface_group`], which returns an error at offset-free
+/// boundaries, and [`displayed_text`], which infers spacing for display.
 pub fn matched_surface(
     sentence: &dyn TokenSequence,
     span: Range<usize>,
@@ -64,7 +64,7 @@ pub fn matched_surface(
     Ok(text)
 }
 
-/// Writes the exported `surface` of `span` into `out`, reusing its capacity.
+/// Clears `out` and writes [`matched_surface`] into it, reusing its capacity.
 pub fn matched_surface_into(
     sentence: &dyn TokenSequence,
     span: Range<usize>,
@@ -77,9 +77,8 @@ pub fn matched_surface_into(
     })
 }
 
-/// Display text for interactive previews:
-/// [`lingrep_core::token_match::display_text`], with an error for a token
-/// that has no text.
+/// Formats `span` for display like [`lingrep_core::token_match::display_text`], returning an error
+/// if any token lacks display text.
 pub fn displayed_text(
     sentence: &dyn TokenSequence,
     span: Range<usize>,
@@ -185,9 +184,6 @@ mod tests {
         );
     }
 
-    /// Without character offsets, display text guesses a space from the
-    /// script, an exported surface concatenates, and a count key is an error
-    /// naming the token after the boundary. With offsets the joins are equal.
     #[test]
     fn joins_differ_only_at_a_boundary_without_offsets() {
         use lingrep_core::execution::{ExecutionError, surface_group};

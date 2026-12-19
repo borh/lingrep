@@ -102,7 +102,8 @@ pub struct EntityPeer {
 pub struct DocumentLinkRequirements {
     pub relations: bool,
     pub entity_memberships: bool,
-    /// A catalog tests the head word of a linked span, so the source must
+    pub check_observation: bool,
+    /// A catalog reads a linked span's head or surface, so the source must
     /// supply [`SentenceRelationLinks::peer_sentences`].
     pub peer_tokens: bool,
 }
@@ -264,8 +265,24 @@ pub struct StoredRelation {
 )]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum DocumentEndpoint {
-    Span { sentence_ordinal: u64, span_id: u32 },
-    Referent { referent: String },
+    Span {
+        sentence_ordinal: u64,
+        span_id: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        span: Option<EndpointSpan>,
+    },
+    Referent {
+        referent: String,
+    },
+}
+
+#[derive(
+    Clone, Debug, Deserialize, Eq, Hash, JsonSchema, Ord, PartialEq, PartialOrd, Serialize,
+)]
+pub struct EndpointSpan {
+    pub start: usize,
+    pub end: usize,
+    pub surface: String,
 }
 
 impl std::fmt::Display for DocumentEndpoint {
@@ -274,7 +291,15 @@ impl std::fmt::Display for DocumentEndpoint {
             Self::Span {
                 sentence_ordinal,
                 span_id,
-            } => write!(f, "{sentence_ordinal}:{span_id}"),
+                span,
+            } => match span {
+                Some(s) => write!(
+                    f,
+                    "{} ({sentence_ordinal}:{span_id} · {}..{})",
+                    s.surface, s.start, s.end
+                ),
+                None => write!(f, "{sentence_ordinal}:{span_id}"),
+            },
             Self::Referent { referent } => f.write_str(referent),
         }
     }
@@ -283,7 +308,7 @@ impl std::fmt::Display for DocumentEndpoint {
 impl DocumentEndpoint {
     fn heap_bytes(&self) -> usize {
         match self {
-            Self::Span { .. } => 0,
+            Self::Span { span, .. } => span.as_ref().map_or(0, |s| s.surface.capacity()),
             Self::Referent { referent } => referent.capacity(),
         }
     }
@@ -355,6 +380,7 @@ impl DocumentBinding {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SentenceRelationLinks {
     pub sentence: u64,
+    pub observed: Option<Box<[RelationLayer]>>,
     pub edges: Box<[StoredRelation]>,
     pub peers: Box<[EntityPeer]>,
     /// The other sentences that `edges` and `peers` reach, decoded with the
@@ -372,6 +398,7 @@ impl SentenceRelationLinks {
             },
         );
         (std::mem::size_of::<Self>()
+            + self.observed.as_deref().map_or(0, std::mem::size_of_val)
             + std::mem::size_of_val(self.edges.as_ref())
             + std::mem::size_of_val(self.peers.as_ref())
             + self

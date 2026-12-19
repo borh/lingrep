@@ -161,7 +161,7 @@ fn prepared(directory: &Path, corpus: &Path, normalization: &[&str]) -> Vec<Valu
 }
 
 #[test]
-fn char_span_addresses_the_source_by_default_and_the_nfc_text_when_asked() {
+fn char_span_addresses_the_source_by_default_and_the_nfc_text_when_requested() {
     let directory = TempDir::new().unwrap();
     let corpus = directory.path().join("corpus.txt");
     std::fs::write(&corpus, LINES.join("\n") + "\n").unwrap();

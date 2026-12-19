@@ -3,8 +3,6 @@
 use tree_sitter::{Node, Parser};
 use tree_sitter_lingrep::LANGUAGE;
 
-use crate::fsm::compiler::source_text::parser_text;
-
 /// Normalizes an inline `--pattern` value into a complete lingrep patterns document.
 ///
 /// If `input` parses as a top-level definition (normal or `fragment`), returns
@@ -12,12 +10,11 @@ use crate::fsm::compiler::source_text::parser_text;
 /// whitespace so the original suffix survives. Otherwise trims surrounding
 /// whitespace and wraps the body as `inline := <body>.`.
 pub fn normalize_inline_pattern(input: &str) -> String {
-    let parser_source = parser_text(input);
     let mut parser = Parser::new();
     let Ok(()) = parser.set_language(&LANGUAGE.into()) else {
         return wrap_body(input.trim());
     };
-    let tree = match parser.parse(parser_source.as_ref(), None) {
+    let tree = match parser.parse(input, None) {
         Some(tree) => tree,
         None => return wrap_body(input.trim()),
     };

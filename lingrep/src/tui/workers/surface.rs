@@ -38,8 +38,8 @@ impl SurfaceSink {
         })
     }
 
-    /// Orders the tallied forms into a paged store, failing once `cancel`
-    /// is set.
+    /// Writes counted surface forms in descending-count order into a paged store, aborting if
+    /// `cancel` is set.
     pub(super) fn finish(
         self,
         budget: Arc<lingrep_core::spill::TempBudget>,
@@ -117,9 +117,7 @@ impl MatchSink for SurfaceSink {
         sentence: &dyn lingrep_core::token_match::TokenSequence,
         matches: &[Match],
     ) -> Result<SinkControl, RenderSinkError> {
-        // Scoped to one pattern; the rest of the catalog's matches are
-        // discarded. A match contributes one record however many token forms
-        // it tallies — the unit is the match, not the token.
+        // Count one emitted record per match regardless of how many token forms the match contains.
         let mut records_emitted = 0usize;
         for matched in matches
             .iter()

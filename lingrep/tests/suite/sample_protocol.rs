@@ -57,7 +57,7 @@ fn run_record(records: &[Value]) -> Value {
         .clone()
 }
 
-/// Sentences the run actually looked at, which is what a sample changes.
+/// Returns `sentences_admitted` from the stream's `complete` record.
 fn admitted(records: &[Value]) -> u64 {
     records
         .iter()
@@ -67,8 +67,6 @@ fn admitted(records: &[Value]) -> u64 {
         .expect("an admitted-sentence count")
 }
 
-/// An unsampled run must stay byte-identical under `lingrep.query/v2`: the
-/// field is optional and skipped, so no existing consumer sees a new key.
 #[test]
 fn an_unsampled_run_declares_no_sample() {
     let (_directory, root) = corpus();
@@ -88,29 +86,25 @@ fn a_sampled_run_declares_its_rate_seed_and_unit() {
     assert_eq!(sample["seed"], 7);
     assert_eq!(
         sample["unit"], "sentence",
-        "the rate is per sentence, and the record has to say which unit"
+        "the rate is per sentence, and the record must declare the unit"
     );
 }
 
-/// Loose bounds on purpose: this pins that the rate reaches the run at all,
-/// not that a thousand draws pass a uniformity test.
 #[test]
 fn a_sampled_run_looks_at_about_the_requested_fraction() {
     let (_directory, root) = corpus();
     let whole = admitted(&records(&root, &[]));
     assert_eq!(whole, 1_000, "the fixture is a thousand sentences");
     let sampled = admitted(&records(&root, &["--sample", "0.25"]));
+    // Wide interval checks rate wiring rather than PRNG uniformity.
     assert!(
         (150..350).contains(&sampled),
         "a quarter of 1,000 should land near 250, got {sampled}"
     );
 }
 
-/// The property the whole design rests on. `--limit` changes how much of the
-/// run is published and `--top` changes how much is reported; neither may
-/// change which sentences the sample selected.
 #[test]
-fn one_seed_selects_one_sample_whatever_else_the_invocation_says() {
+fn one_seed_selects_one_sample_regardless_of_display_limits() {
     let (_directory, root) = corpus();
     let plain = admitted(&records(&root, &["--sample", "0.25", "--sample-seed", "3"]));
     let with_top = admitted(&records(
@@ -122,7 +116,7 @@ fn one_seed_selects_one_sample_whatever_else_the_invocation_says() {
     let other_seed = admitted(&records(&root, &["--sample", "0.25", "--sample-seed", "4"]));
     assert_ne!(
         plain, other_seed,
-        "two seeds must not agree on 1,000 sentences by coincidence"
+        "distinct seeds must select different counts on 1,000 sentences"
     );
 }
 
@@ -139,38 +133,34 @@ fn a_full_rate_is_a_valid_no_op_rather_than_an_error() {
 }
 
 #[test]
-fn a_rate_outside_the_unit_interval_is_refused_before_any_input_is_read() {
+fn a_rate_outside_the_unit_interval_is_rejected_before_any_input_is_read() {
     let (_directory, root) = corpus();
     for rate in ["--sample=0", "--sample=1.5", "--sample=-0.2"] {
         let output = run(&root, &[rate]);
-        assert!(!output.status.success(), "`{rate}` must be refused");
+        assert!(!output.status.success(), "`{rate}` must be rejected");
         let stderr = String::from_utf8(output.stderr).unwrap();
         assert!(
             stderr.contains("greater than 0 and at most 1"),
-            "the refusal must name the interval it wanted: {stderr}"
+            "the error must state the allowed interval: {stderr}"
         );
         assert!(output.stdout.is_empty(), "nothing may be published");
     }
 }
 
-/// An artifact built from a sample would wear the identity of the whole
-/// corpus, and every later run against it would be silently sampled.
 #[test]
-fn sampling_a_cached_run_is_refused() {
+fn sampling_a_cached_run_is_rejected() {
     let (_directory, root) = corpus();
     let output = run(&root, &["--sample", "0.25", "--cache"]);
     assert!(!output.status.success());
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(
         stderr.contains("--cache"),
-        "the refusal must name the flag it conflicts with: {stderr}"
+        "the error must include the conflicting flag: {stderr}"
     );
 }
 
-/// The TSV contracts are rows and nothing else, so a sampled count would
-/// travel with nothing saying it is an estimate.
 #[test]
-fn sampling_a_tsv_run_is_refused_because_it_has_no_run_record() {
+fn sampling_a_tsv_run_is_rejected_because_it_has_no_run_record() {
     let (_directory, root) = corpus();
     let dictionary = MiniDictionary::new();
     for subcommand in ["summarize", "matches"] {
@@ -186,25 +176,24 @@ fn sampling_a_tsv_run_is_refused_because_it_has_no_run_record() {
             .arg(&root)
             .output()
             .unwrap();
-        assert!(!output.status.success(), "{subcommand} --tsv must refuse");
+        assert!(!output.status.success(), "{subcommand} --tsv must reject");
         let stderr = String::from_utf8(output.stderr).unwrap();
         assert!(
             stderr.contains("run record"),
-            "the refusal must say why: {stderr}"
+            "the error must state the reason: {stderr}"
         );
     }
 }
 
-/// `--sample-seed` alone would look like it sampled and would not have.
 #[test]
-fn a_seed_without_a_rate_is_refused() {
+fn a_seed_without_a_rate_is_rejected() {
     let (_directory, root) = corpus();
     let output = run(&root, &["--sample-seed", "7"]);
     assert!(!output.status.success());
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(
         stderr.contains("--sample"),
-        "the refusal must name the flag it requires: {stderr}"
+        "the error must include the required flag: {stderr}"
     );
 }
 
@@ -410,7 +399,7 @@ fn retained_matches_preserve_exact_counts_and_full_record_evidence() {
 }
 
 #[test]
-fn retention_refuses_prefix_and_human_output_and_handles_no_hits() {
+fn retention_rejects_prefix_and_human_output_and_handles_no_hits() {
     let (_directory, root) = corpus();
     let dictionary = MiniDictionary::new();
     for flags in [

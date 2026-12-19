@@ -1029,11 +1029,6 @@ fn unsafe_morpheme_separators_are_usage_errors() {
     }
 }
 
-/// `--trace-policy` with `--raw-matches` fails with exit code 2 before the run.
-///
-/// Raw publication applies no policy, so there is nothing to trace. Accepting
-/// the pair would print an empty trace and no message that the command applies
-/// no policy.
 #[test]
 fn matches_tracing_conflicts_with_raw_matches() {
     let error = Cli::try_parse_from([
@@ -1052,13 +1047,6 @@ fn matches_tracing_conflicts_with_raw_matches() {
     assert!(error.to_string().contains("cannot be used with"));
 }
 
-/// The two flags whose names suggest each other's job are not the same flag.
-///
-/// `--plan` validates the resolved invocation and never scans;
-/// `--trace-policy` scans and reports per record. Nothing stops a caller asking
-/// for both, and the pair is not contradictory — the run stops before matching,
-/// so no trace is produced. This pins that they parse independently, which is
-/// what makes the help text's distinction the only thing a reader has to learn.
 #[test]
 fn matches_explain_and_trace_policy_are_independent() {
     let cli = Cli::try_parse_from(["ling", "matches", "--patterns", "catalog.lx", "--plan", "-"])
@@ -1067,7 +1055,7 @@ fn matches_explain_and_trace_policy_are_independent() {
         panic!("expected the matches subcommand")
     };
     assert!(args.plan);
-    assert_eq!(args.trace_policy, None, "--plan asks for no trace");
+    assert_eq!(args.trace_policy, None, "--plan sets no trace_policy");
 }
 
 #[test]
@@ -1177,9 +1165,6 @@ fn parser_projects_typed_execution_configuration() {
     assert_eq!(config.progress, ProgressMode::Always);
 }
 
-/// A record bound and a batch budget are separate quantities: the default
-/// record bound is not the stage input budget, and neither flag moves the
-/// other.
 #[test]
 fn the_record_bound_is_independent_of_the_stage_batch_budget() {
     let defaults = Cli::try_parse_from([
@@ -1847,8 +1832,6 @@ fn process_signals_have_distinct_cooperative_exit_codes() {
 
 #[test]
 fn check_compare_with_reports_drift_and_exits_zero() {
-    // Drift is a notice, never an error: the exit status is unchanged
-    // even when every compared name diverges.
     let directory = tempfile::tempdir().unwrap();
     let primary = directory.path().join("a.lx");
     let other = directory.path().join("b.lx");
@@ -1880,15 +1863,12 @@ fn check_compare_with_reports_drift_and_exits_zero() {
             .unwrap(),
     )
     .unwrap();
-    // Additive fields keep the current /v2 schema string.
     assert_eq!(value["schema"], "lingrep.check/v1");
     let drift = value["data"]["drift"].as_array().unwrap();
     assert_eq!(drift.len(), 1);
     assert_eq!(drift[0]["name"], "p");
     let bodies = drift[0]["bodies"].as_array().unwrap();
     assert_eq!(bodies.len(), 2);
-    // Each body is an OBJECT with a `carriers` key, never a bare list — the
-    // node has to be able to absorb an additive field.
     assert_eq!(
         bodies[0]["carriers"][0]["catalog"],
         primary.to_str().unwrap()
@@ -1916,9 +1896,6 @@ fn check_can_fail_when_comparison_finds_drift() {
     assert!(String::from_utf8_lossy(&output.stdout).contains("drift: p"));
 }
 
-/// `--schema` answers "can this catalog bind to that token schema" without a
-/// corpus: unavailable attributes are a listing (exit 0), while a dependency
-/// `where` clause a schema cannot satisfy fails the check.
 #[test]
 fn check_schema_lists_unavailable_attributes_and_stays_successful() {
     let output = lingrep()
@@ -2025,8 +2002,6 @@ fn check_schema_fails_when_a_where_clause_cannot_bind() {
 
 #[test]
 fn check_compare_with_identical_catalogs_emits_no_drift_field() {
-    // `skip_serializing_if` keeps a no-drift run byte-identical to today's
-    // output, which is what makes the golden compatible.
     let directory = tempfile::tempdir().unwrap();
     let primary = directory.path().join("a.lx");
     let other = directory.path().join("b.lx");
@@ -2069,8 +2044,6 @@ fn check_without_compare_with_is_unchanged() {
 
 #[test]
 fn check_compare_with_a_broken_catalog_is_a_compile_error() {
-    // Drift over a broken catalog is meaningless: the compared catalog takes
-    // the same path as the primary.
     let directory = tempfile::tempdir().unwrap();
     let primary = directory.path().join("a.lx");
     let other = directory.path().join("b.lx");
@@ -2094,7 +2067,6 @@ fn check_compare_with_a_broken_catalog_is_a_compile_error() {
 
 #[test]
 fn check_compare_with_rejects_an_inline_primary() {
-    // An inline catalog has no stable name to report as a drift carrier.
     let directory = tempfile::tempdir().unwrap();
     let other = directory.path().join("b.lx");
     std::fs::write(&other, "p := [text=\u{3060}].\n").unwrap();
@@ -2114,7 +2086,7 @@ fn check_compare_with_rejects_an_inline_primary() {
 }
 
 #[test]
-fn check_compare_with_is_repeatable_and_human_format_names_each_carrier() {
+fn check_compare_with_is_repeatable_and_human_format_lists_each_carrier() {
     let directory = tempfile::tempdir().unwrap();
     let primary = directory.path().join("a.lx");
     let second = directory.path().join("b.lx");
@@ -2138,26 +2110,17 @@ fn check_compare_with_is_repeatable_and_human_format_names_each_carrier() {
     crate::support::assert_success(&output);
     let text = String::from_utf8(output.stdout).unwrap();
     assert!(text.contains("drift: p has 2 bodies"), "{text}");
-    // a.lx and c.lx share a body; b.lx carries the other.
     assert!(text.contains(primary.to_str().unwrap()), "{text}");
     assert!(text.contains(third.to_str().unwrap()), "{text}");
 }
 
-/// The common case: no catalog at all. `CatalogArgs` is `required = true`,
-/// so flattening it here would reject this before `run` ever sees it.
 #[test]
 fn attributes_accepts_a_bare_coverage_run() {
     assert!(Cli::try_parse_from(["ling", "coverage", "corpus.jsonl"]).is_ok());
 }
 
-/// `coverage --tsv` with a catalog fails instead of writing two record shapes
-/// into one TSV stream, which this project's review rules reject, or dropping
-/// the exclusion table with no diagnostic.
-/// Asserted against the binary, not `try_parse_from`: clap's generated
-/// conflict text names only the two flags, and the error that names the
-/// `--json` recovery comes from `run`, which only a real invocation reaches.
 #[test]
-fn attributes_refuses_tsv_together_with_a_catalog() {
+fn attributes_rejects_tsv_together_with_a_catalog() {
     let output = lingrep()
         .args(["coverage", "--tsv", "--patterns", "x.lx", "corpus.jsonl"])
         .output()
@@ -2167,7 +2130,7 @@ fn attributes_refuses_tsv_together_with_a_catalog() {
     assert!(!output.status.success(), "{stderr}");
     assert!(
         stderr.contains("--json"),
-        "must name the recovery: {stderr}"
+        "error must suggest --json: {stderr}"
     );
 }
 
@@ -2184,7 +2147,7 @@ fn attributes_accepts_a_catalog_without_tsv() {
 }
 
 #[test]
-fn attributes_refuses_two_catalog_spellings_at_once() {
+fn attributes_rejects_two_catalog_spellings_at_once() {
     assert!(
         Cli::try_parse_from([
             "ling",
@@ -2234,15 +2197,8 @@ fn corpus_build_output_is_optional_and_defaults_to_none() {
         other => panic!("expected corpus build, got {other:?}"),
     }
 }
-/// `--input-format` is accepted at all eight command positions and conflicts
-/// with `--corpus` (an artifact
-/// carries its own reader identity), and `bccwj` rejects file roots and
-/// stdin with the distribution-root message.
 #[test]
 fn input_format_flag_is_accepted_at_all_command_positions() {
-    // The six QueryInputArgs positions take `--corpus`, so clap's conflict
-    // fires at parse time and proves the flag is present: an unknown flag
-    // would fail with "unexpected argument" instead.
     let dictionary = lingrep_core::testing::MiniDictionary::new();
     for command in [
         ["matches"],
@@ -2277,8 +2233,6 @@ fn bccwj_input_must_be_a_distribution_root() {
     let file = directory.path().join("corpus.jsonl");
     std::fs::write(&file, "{}\n").unwrap();
 
-    // The corpus commands reject a file root with exit code 2 and the
-    // distribution-root message.
     for args in [
         vec!["corpus", "build", "--input-format", "bccwj"],
         vec!["corpus", "inventory", "--input-format", "bccwj"],
@@ -2297,7 +2251,6 @@ fn bccwj_input_must_be_a_distribution_root() {
         );
     }
 
-    // Stdin is not a distribution either.
     let output = lingrep()
         .args([
             "tokenize",
@@ -2321,8 +2274,6 @@ fn soranoha_input_must_be_an_archive_file() {
     let dictionary = lingrep_core::testing::MiniDictionary::new();
     let directory = tempfile::tempdir().unwrap();
 
-    // The corpus commands reject a directory root with exit code 2 and the
-    // bulk-archive message.
     for args in [
         vec!["corpus", "build", "--input-format", "soranoha"],
         vec!["corpus", "inventory", "--input-format", "soranoha"],
@@ -2341,7 +2292,6 @@ fn soranoha_input_must_be_an_archive_file() {
         );
     }
 
-    // Stdin is not an archive either.
     let output = lingrep()
         .args([
             "tokenize",
@@ -2361,10 +2311,7 @@ fn soranoha_input_must_be_an_archive_file() {
 }
 
 #[test]
-fn a_directory_without_an_override_still_resolves_to_markdown() {
-    // An explicit override is required to change what a directory means. The
-    // Run event's reader identity must be the Markdown-reader identity the
-    // golden baseline pins.
+fn a_directory_without_an_override_resolves_to_markdown() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().join("corpus");
     std::fs::create_dir_all(&root).unwrap();
@@ -2382,10 +2329,9 @@ fn a_directory_without_an_override_still_resolves_to_markdown() {
         "6de13997319c4350999d2aa5c8aa944f463eb34d148eeeae28eafdcafd8d1754"
     );
 }
+
 #[test]
 fn a_file_root_override_resolves_the_declared_format() {
-    // The explicit override wins over the extension inference, and the declared
-    // format is what the reader identity is derived from.
     let directory = tempfile::tempdir().unwrap();
     let file = directory.path().join("corpus.jsonl");
     std::fs::write(&file, "{\"sentences\":[\"一。\"]}\n").unwrap();

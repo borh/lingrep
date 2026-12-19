@@ -53,18 +53,17 @@ use crate::terminal::TerminalArbiter;
 pub enum CommandOutcome {
     Success,
     Failure,
-    /// A step run as a child process rejected its input and reported the
-    /// error; the command exits as a usage error does, without a diagnostic
-    /// of its own.
+    /// A child process rejected its input and reported the error; the parent
+    /// exits with the usage-error status without emitting another diagnostic.
     Rejected,
     Cancelled,
     DisplayClosed,
 }
 
-/// Replaces each `--corpus NAME` of the commands that read an artifact
-/// directly, or hand it to the server, with the artifact the name resolves
-/// to. `doctor` takes the recorded artifact and builds nothing. Returns
-/// `false` when preparing one was cancelled.
+/// Resolves `--corpus NAME` to its artifact path for commands that read an
+/// artifact directly or pass it to the server. `doctor` reads only the
+/// recorded artifact without building. Returns `false` if artifact
+/// preparation is cancelled.
 pub fn resolve_named_corpora(
     cli: &mut Cli,
     config: &ExecutionCliConfig,

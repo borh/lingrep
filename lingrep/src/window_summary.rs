@@ -1208,7 +1208,7 @@ mod tests {
     }
 
     #[test]
-    fn multi_group_window_plan_tallies_heterogeneous_unigrams_and_absent_values() {
+    fn multi_group_window_plan_counts_heterogeneous_unigrams_and_absent_values() {
         use lingrep_core::fsm::WindowKeyField;
         use lingrep_core::token_match::{
             AttributeKind, BoundTokenSentence, SchemaAttribute, TokenSchema,

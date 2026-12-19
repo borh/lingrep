@@ -32,15 +32,11 @@ pub fn run(
     let tick_rate = Duration::from_millis(50);
     let mut last_tick = Instant::now();
 
-    // Watch the authored pattern file off the UI thread; the guard stops the
-    // watcher cleanly on every exit path.
     let _watcher = model
         .pattern_file
         .clone()
         .map(|path| WatcherGuard::spawn(path, tick_rate, tx.clone()));
 
-    // Route startup auto-submit through pure `update()` instead of mutating
-    // `Model` directly in the runtime loop.
     let (mut model, initial_cmd) = update(ExplorerMessage::Ui(UiMsg::SubmitPattern), model);
     if let Some(cmd) = initial_cmd {
         run_command(cmd, &tx, handles, &execution);
@@ -368,10 +364,6 @@ fn playground_matches<'a>(
     })
 }
 
-// ============================================================================
-// View functions using ratatui widgets
-// ============================================================================
-
 fn view(f: &mut Frame, model: &Model) {
     let area = f.area();
 
@@ -384,12 +376,10 @@ fn view(f: &mut Frame, model: &Model) {
         ])
         .split(area);
 
-    // Header
     let header_text = get_header_text(model);
     let header = Paragraph::new(header_text).style(Style::default().add_modifier(Modifier::BOLD));
     f.render_widget(header, chunks[0]);
 
-    // Main content
     match &model.mode {
         AppMode::Viewing { tab } => match tab {
             Tab::Frequencies => view_frequencies_widget(f, model, chunks[1]),
@@ -416,7 +406,6 @@ fn view(f: &mut Frame, model: &Model) {
         AppMode::Exiting => {}
     }
 
-    // Footer with key hints
     let hints = get_key_hints(model);
     let footer = Paragraph::new(hints).style(Style::default().fg(Color::DarkGray));
     f.render_widget(footer, chunks[2]);
@@ -789,8 +778,8 @@ fn view_context_widget(f: &mut Frame, model: &Model, area: Rect) {
     f.render_widget(para, area);
 }
 
-/// Returns the trailing part of `text` that fits `width` terminal columns,
-/// left-padded to exactly `width`, so the text nearest the match stays visible.
+/// Returns the trailing slice of `text` that fits within `width` display columns, left-padded to
+/// `width`.
 fn right_aligned_tail(text: &str, width: usize) -> String {
     use unicode_width::UnicodeWidthChar;
     let mut columns = 0;
@@ -876,7 +865,6 @@ mod tests {
 
     #[test]
     fn kwic_left_context_keeps_the_columns_nearest_the_match() {
-        // Each CJK character occupies two columns.
         assert_eq!(right_aligned_tail("吾輩は猫である", 6), "である");
         assert_eq!(right_aligned_tail("吾輩は猫である", 5), " ある");
         assert_eq!(right_aligned_tail("abcdef", 4), "cdef");
@@ -1238,7 +1226,7 @@ mod tests {
     }
 
     #[test]
-    fn old_tui_renders_terminal_controls_as_visible_escapes() {
+    fn tui_renders_terminal_controls_as_visible_escapes() {
         let hostile = "source\u{001b}[2J\u{0085}\u{202e}";
         let mut model = Model::default();
         let request_id = RequestId(7);
@@ -1308,8 +1296,6 @@ mod tests {
             let (tx, rx) = crossbeam_channel::bounded(1);
             tx.send(ExplorerMessage::Tick).unwrap();
             let mut handles = TaskHandles::default();
-            // Even on a full bounded channel, invalid detail drafts compile on
-            // the worker thread without blocking the UI loop.
             run_command(command, &tx, &mut handles, &execution);
             assert!(matches!(rx.recv().unwrap(), ExplorerMessage::Tick));
             let message = rx
@@ -1404,7 +1390,6 @@ mod tests {
 
         let returned = done_rx.recv_timeout(Duration::from_secs(2));
         if returned.is_err() {
-            // Unblock the deadlocked sender before failing so the probe thread exits cleanly.
             drop(rx);
             let _ = runner.join();
             panic!("run_command(StartPlayground) deadlocked on a full bounded channel");

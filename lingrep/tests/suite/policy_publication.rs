@@ -1,12 +1,6 @@
 #![allow(clippy::string_slice)]
-//! `matches` publishes post-policy records by default, and raw on request.
-//!
-//! Policy applies by default on every execution surface, while the raw
-//! canonical stream remains requestable.
-//! What is asserted is complete record identity — pattern *and* span — because
-//! `output_name` changes a record's identity while leaving the record count
-//! untouched, so a count assertion here would pass while publishing the wrong
-//! names.
+//! Publication-policy integration tests across execution surfaces, including
+//! raw streams, derived fields, and `--trace-policy`.
 
 use std::path::PathBuf;
 use std::process::Output;
@@ -296,11 +290,6 @@ end
 
 #[test]
 fn a_misspelled_policy_key_warns_through_check_without_failing() {
-    // `output_namme` is inert because it is not a recognized key,
-    // and inert-but-plausible is invisible by reading, which is the whole
-    // reason the diagnostic exists. It must reach the researcher through the
-    // command they already run, and it must not fail the catalog: the pattern
-    // is well-formed and matches correctly.
     let directory = tempfile::tempdir().expect("temp dir");
     let catalog_path = directory.path().join("typo.lx");
     std::fs::write(
@@ -340,14 +329,8 @@ fn a_misspelled_policy_key_warns_through_check_without_failing() {
     );
 }
 
-/// A transform's unit, key, and tags reach JSONL, and
-/// the attributes they read are cached even though no predicate names them.
-///
-/// Tested over a *prepared* artifact. A prepared run projects only the
-/// attributes required by the run; deriving that set from the compiled
-/// automaton alone would let a catalog matching on `text` while keying on
-/// `lemma` and guarding on `upos` publish correct records from a text corpus
-/// and empty ones from an artifact, with no error either way.
+/// Catalog combining a `key:`, a `drop_edge` + `join` transform, and `tags:`
+/// over `text`-only predicates.
 const DERIVING_CATALOG: &str = r#"
 key: [$noun.lemma]
 transform: [{op: "drop_edge", edge: "trailing", drop: "[upos=AUX]"}, {op: "join"}]
@@ -361,16 +344,8 @@ struct DerivingFixture {
     artifact: PathBuf,
 }
 
-/// One statement that acts and one that cannot, over the same sentence.
-///
-/// The `detach` narrows `derived` off the trailing AUX; the `resolve` sees a
-/// single candidate, so a contest it wins changes nothing. Both are needed:
-/// the first proves a statement's own numbers are reported, the second that a
-/// statement reports at all when its numbers are zero.
-///
-/// Separate from [`DERIVING_CATALOG`] rather than bolted onto it. A statement
-/// that acts changes published records by construction, and that catalog's
-/// other tests assert on the records it publishes today.
+/// Policy catalog with one active `detach` statement and one no-op `resolve`
+/// statement over the same sentence.
 const STATEMENT_CATALOG: &str = r#"
 fragment COP := [upos=AUX].
 pattern derived := [text=研究] [text=だ].
@@ -465,8 +440,6 @@ fn a_transformed_record_publishes_its_unit_key_and_tags() {
         data["tags"],
         serde_json::json!([{"name": "kind", "value": "nominal"}])
     );
-    // The capture survived the rewrite, so it is still published — and its span
-    // is the post-rewrite one, which here equals the raw one.
     assert_eq!(
         data["captures"],
         serde_json::json!([{
@@ -489,9 +462,6 @@ fn a_transformed_record_publishes_its_unit_key_and_tags() {
 
 #[test]
 fn the_raw_stream_carries_no_derived_fields_at_all() {
-    // `--raw-matches` requests raw spans and captures, so it must publish
-    // neither transform output nor
-    // fields whose absence would otherwise read as "the catalog declared none".
     let fixture = DerivingFixture::new();
 
     let output = fixture.run(&["matches", "--raw-matches"]);
@@ -517,22 +487,12 @@ fn the_raw_stream_carries_no_derived_fields_at_all() {
     }
 }
 
-/// A guard attribute no predicate mentions is still cached for a prepared run.
-///
-/// The eager prepared path reconstructs exactly the attributes the run asked
-/// for, and that set came from the compiled automaton alone. A `drop_edge`
-/// guard on `pos` over a catalog matching on `orth` therefore saw tokens with
-/// no `pos` at all — and a token lacking an attribute satisfies neither
-/// polarity of a predicate, so the guard silently admitted nothing and the
-/// transform became a no-op. No error, no counter, just an untransformed span.
-///
-/// TSV rather than JSONL because the JSONL path defers completion and fills
-/// every attribute of the matched span before publication, which hides the
-/// defect on exactly the format that would otherwise show it.
 #[test]
 fn a_prepared_run_caches_the_attributes_only_the_policy_reads() {
     let fixture = DerivingFixture::new();
 
+    // TSV exercises the eager prepared projection; JSONL defers and fills all
+    // span attributes before publication.
     let output = fixture.run(&["matches", "--tsv"]);
     assert_success(&output, "matches --tsv");
     let row = String::from_utf8(output.stdout).expect("tsv is utf-8");
@@ -552,10 +512,8 @@ fn a_prepared_run_caches_the_attributes_only_the_policy_reads() {
 fn trace_policy_zero_reports_the_dropped_capture_total() {
     let fixture = DerivingFixture::new();
 
-    // `cop` covers the trailing AUX, which the `drop_edge` transform removes —
-    // so the capture leaves the published span and is dropped. A `detach`
-    // would not serve: it counts into `ProgramStats` per statement, and
-    // `PolicyStats::captures_dropped` is the transforms' counter.
+    // `drop_edge` removes the trailing AUX covered by `cop`, incrementing
+    // `PolicyStats::captures_dropped`.
     let output = fixture.run(&["matches", "--trace-policy", "0"]);
     assert_success(&output, "matches --trace-policy 0");
     let report = String::from_utf8_lossy(&output.stderr);
@@ -567,12 +525,6 @@ fn trace_policy_zero_reports_the_dropped_capture_total() {
     );
 }
 
-/// The totals line for each statement carries its source text and its counts.
-///
-/// A researcher asking "did my `detach` do anything" is asking about one
-/// statement, and a per-run total cannot answer it. The label comes from the
-/// catalog rather than from this formatter, so a statement the author rewords
-/// reports under the new text without this command being touched.
 #[test]
 fn the_totals_report_each_statement_by_its_source_text_and_counts() {
     let fixture = DerivingFixture::with_catalog(STATEMENT_CATALOG);
@@ -591,13 +543,6 @@ fn the_totals_report_each_statement_by_its_source_text_and_counts() {
     );
 }
 
-/// A statement that never fired still reports its line.
-///
-/// "Ran and did nothing" and "was never reached" are the same observation only
-/// if the line is missing, and the first is the answer a researcher debugging
-/// an inert statement needs. `ProgramStats::for_program` sizes from the program
-/// for exactly this reason, and a formatter that filtered on activity would
-/// undo it.
 #[test]
 fn an_inert_statement_still_reports_its_line() {
     let fixture = DerivingFixture::with_catalog(STATEMENT_CATALOG);
@@ -606,10 +551,9 @@ fn an_inert_statement_still_reports_its_line() {
     assert_success(&output, "matches --trace-policy 0");
     let progress = String::from_utf8_lossy(&output.stderr);
 
-    // The `resolve` contests a field of one, so it can drop nothing.
     assert!(
         progress.contains("resolve all rank: [longest, start, end, pattern]."),
-        "the inert statement is still named: {progress}"
+        "the inert statement is still listed: {progress}"
     );
     assert!(
         progress.contains("dropped 0"),
@@ -617,10 +561,7 @@ fn an_inert_statement_still_reports_its_line() {
     );
 }
 
-/// Two records from one sentence, so a capacity of one leaves something out.
-///
-/// [`STATEMENT_CATALOG`] matches once, and a trace that collected everything it
-/// was offered can never reach its bound.
+/// Catalog matching two records in one sentence so `--trace-policy 1` truncates.
 const TWO_RECORD_CATALOG: &str = r#"
 fragment COP := [upos=AUX].
 pattern derived := [text=研究] [text=だ].
@@ -650,9 +591,6 @@ fn policy_trace_is_written_to_stderr_without_changing_match_records() {
 
     let untraced = fixture.run(&["matches"]);
     assert_success(&untraced, "matches");
-    // The match records only. A JSONL run also publishes a `run` and a
-    // `complete` record, and those carry a fresh `run_id` and an elapsed time,
-    // so comparing whole streams would compare the clock.
     let published = |output: &Output| {
         parse_jsonl(&output.stdout)
             .into_iter()
@@ -670,14 +608,7 @@ fn policy_trace_is_written_to_stderr_without_changing_match_records() {
     );
 }
 
-/// A statement too long for one line is elided at display, never at storage.
-///
-/// The definition name is padded to push the statement past the display width.
-/// What it matches is irrelevant — the statement selects it and that is enough
-/// to put its label on a trace line.
-///
-/// The fixture exceeds the display width by enough that a small width change
-/// cannot accidentally turn this into a boundary test.
+/// Catalog with a statement exceeding the trace-line display width.
 const LONG_STATEMENT_CATALOG: &str = r#"
 fragment COP := [upos=AUX].
 pattern derived_with_a_deliberately_long_authored_name := [text=研究] [text=だ].
@@ -686,11 +617,6 @@ policy
 end
 "#;
 
-/// A long statement is shortened on the line, and only on the line.
-///
-/// The stored label is what a compile diagnostic quotes back to the author, so
-/// shortening it there would send them looking for text their file does not
-/// contain. Shortening it here keeps a trace readable at a terminal width.
 #[test]
 fn a_long_statement_is_elided_on_its_trace_line() {
     let fixture = DerivingFixture::with_catalog(LONG_STATEMENT_CATALOG);
@@ -714,7 +640,7 @@ fn a_long_statement_is_elided_on_its_trace_line() {
 }
 
 #[test]
-fn a_truncated_trace_says_so() {
+fn a_truncated_trace_reports_truncation() {
     let fixture = DerivingFixture::with_catalog(TWO_RECORD_CATALOG);
 
     let output = fixture.run(&["matches", "--trace-policy", "1"]);
@@ -726,8 +652,6 @@ fn a_truncated_trace_says_so() {
         "the cap was reached and must be reported: {progress}"
     );
 
-    // The same catalog under a capacity that fits must not claim truncation,
-    // or the assertion above would pass for a trace that always says so.
     let complete = fixture.run(&["matches", "--trace-policy", "10"]);
     assert_success(&complete, "matches --trace-policy 10");
     let progress = String::from_utf8_lossy(&complete.stderr);
@@ -751,14 +675,13 @@ fn every_publishing_surface_reports_what_policy_did() {
         let progress = String::from_utf8_lossy(&counters.stderr);
         assert!(
             progress.contains("detach @derived with: @COP, relation: at_end, evidence: raw."),
-            "{surface} names the statement by its own source text: {progress}"
+            "{surface} lists the statement by its source text: {progress}"
         );
         assert!(
             progress.contains("resolve all rank: [longest, start, end, pattern]."),
-            "{surface} names the inert statement too: {progress}"
+            "{surface} lists the inert statement too: {progress}"
         );
 
-        // And the per-record explanation, which is a separate flag on each.
         let traced = fixture.run(&[surface, "--trace-policy", "10"]);
         assert_success(&traced, &format!("{surface} --trace-policy 10"));
         let progress = String::from_utf8_lossy(&traced.stderr);
@@ -1144,7 +1067,7 @@ unit := [] [].
         assert!(invalid.stdout.is_empty(), "{pair}");
         assert!(
             String::from_utf8_lossy(&invalid.stderr)
-                .contains("--opportunities needs two emitting definition names HIT/UNIT"),
+                .contains("--opportunities requires two emitting definition names HIT/UNIT"),
             "{pair}"
         );
     }

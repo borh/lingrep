@@ -7,11 +7,6 @@ use crate::support::{assert_success, lingrep};
 use lingrep_core::testing::MiniDictionary;
 use std::fs;
 
-/// Explicitly cached and default-direct execution answer the same question.
-///
-/// Records are compared, not counts — the two paths reach
-/// publication through different sources, and a difference between them would
-/// be a difference in evidence, not in arithmetic.
 #[test]
 fn explicit_cache_and_default_direct_publish_the_same_records() {
     let dictionary = MiniDictionary::new();
@@ -48,20 +43,18 @@ fn explicit_cache_and_default_direct_publish_the_same_records() {
     );
 
     let prepared = run(&["--cache"]);
-    assert_eq!(prepared, direct, "preparing does not change the answer");
+    assert_eq!(prepared, direct, "preparing preserves match records");
     let published = artifacts_beside(&root);
     assert_eq!(published.len(), 1, "--cache publishes exactly one artifact");
 
     let reused = run(&["--cache"]);
-    assert_eq!(reused, direct, "reusing does not change the answer");
+    assert_eq!(reused, direct, "reusing preserves match records");
     assert_eq!(
         artifacts_beside(&root),
         published,
         "reuse publishes nothing further"
     );
 
-    // And `corpus build` recognizes what the query published as its own, which
-    // is what makes them one artifact rather than two spellings of one.
     let build = crate::support::corpus_build_command(dictionary.path())
         .arg(&root)
         .output()
@@ -70,7 +63,7 @@ fn explicit_cache_and_default_direct_publish_the_same_records() {
     assert_eq!(
         artifacts_beside(&root),
         published,
-        "corpus build reuses the artifact a default query published"
+        "corpus build reuses the artifact that a cached query published"
     );
 }
 
@@ -163,7 +156,7 @@ fn a_human_query_prints_the_prepared_artifact_path_once_and_reuse_writes_no_stde
 }
 
 #[test]
-fn json_corpus_build_names_the_artifact_that_cache_queries_reuse() {
+fn json_corpus_build_reports_the_artifact_that_cache_queries_reuse() {
     let dictionary = MiniDictionary::new();
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().join("corpus.txt");
@@ -295,7 +288,7 @@ fn a_declared_plain_text_directory_builds_one_document_per_txt_file() {
 }
 
 #[test]
-fn an_inferred_markdown_directory_without_md_files_names_the_plain_text_flag() {
+fn an_inferred_markdown_directory_without_md_files_reports_the_plain_text_flag() {
     let dictionary = MiniDictionary::new();
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().join("works");

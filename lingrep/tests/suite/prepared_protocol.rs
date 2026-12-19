@@ -224,7 +224,7 @@ impl PreparedFixture {
     }
 }
 
-/// The `(attribute, present, unspecified, absent)` rows of a coverage stream./// The `(attribute, present, unspecified, absent)` rows of a coverage stream./// The `(attribute, present, unspecified, absent)` rows of a coverage stream.
+/// The `(attribute, present, unspecified, absent)` rows of a coverage stream.
 fn coverage_rows(output: &Output) -> Vec<(String, u64, u64, u64)> {
     parse_jsonl(&output.stdout)
         .into_iter()
@@ -241,12 +241,6 @@ fn coverage_rows(output: &Output) -> Vec<(String, u64, u64, u64)> {
         .collect()
 }
 
-/// A prepared run must reconstruct every column. Projecting
-/// `required_attributes` -- right for `summarize` -- would report every
-/// unprojected attribute absent, which is the wrong answer in the alarming
-/// direction. Compared attribute-for-attribute over the *same* corpus, because
-/// "at least one column survived" proves nothing and two different corpora
-/// prove less.
 #[test]
 fn a_prepared_run_matches_the_direct_run_attribute_for_attribute() {
     let fixture = PreparedFixture::new();
@@ -978,8 +972,6 @@ fn normal_inspect_is_lazy_but_verify_rejects_a_corrupt_token_payload() {
     assert_eq!(diagnostic[0]["data"]["code"], "component_checksum_mismatch");
 }
 
-/// Prepared queries skip the same oversized sentence, report
-/// `oversized_sentences_skipped`, and exit 1 without publishing `complete`.
 #[test]
 fn matches_and_summarize_recover_from_a_poisoned_artifact_the_same_way() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
@@ -994,10 +986,7 @@ fn matches_and_summarize_recover_from_a_poisoned_artifact_the_same_way() {
     let patterns = directory.path().join("patterns.lx");
     fs::write(&patterns, "pattern any := [].\n").unwrap();
 
-    // Small enough that the artifact's one sentence cannot be admitted. The
-    // artifact is built at the default bound and queried under a lower one,
-    // which is exactly the shape a corpus acquires when a limit is tightened
-    // after the fact.
+    // Query the default-built artifact under a lower tokenized-byte bound.
     let run = |command: &str| {
         lingrep_without_dictionary()
             .args(["--json", command, "--patterns"])
@@ -1377,18 +1366,6 @@ fn corpus_build_rejects_omitted_and_dash_roots_without_publishing() {
     }
 }
 
-/// An artifact this build produced must not be reported as built by another.
-///
-/// The notice compares the artifact's recorded token schema identity against
-/// the one this binary computes, and those agree only if `corpus build` and
-/// the query derive it the same way. If they ever diverge, every prepared run
-/// in the workspace grows a warning that is always wrong — and no existing
-/// test would say so, because the prepared assertions here read stderr only to
-/// print it on failure.
-///
-/// The mismatch direction is a unit test in `commands::matches`: it can force
-/// a differing digest, which no integration run can do without a second binary
-/// built under a different structural token schema.
 #[test]
 fn a_freshly_built_artifact_is_not_reported_as_token_schema_stale() {
     let fixture = PreparedFixture::new();
@@ -1401,10 +1378,6 @@ fn a_freshly_built_artifact_is_not_reported_as_token_schema_stale() {
     }
 }
 
-/// A published token carries exactly what the run declared, and nothing more.
-///
-/// This is the projection change: publication used to emit the whole attribute
-/// schema whatever the catalog asked about.
 #[test]
 fn a_published_token_carries_exactly_the_declared_projection() {
     let fixture = PreparedFixture::new();
@@ -1446,7 +1419,7 @@ fn a_published_token_carries_exactly_the_declared_projection() {
     }
     assert!(
         published.len() < lingrep_core::token_match::TokenAttributeIndex::COUNT,
-        "the whole schema is no longer published: {published:?}"
+        "publication must exclude unrequested schema attributes: {published:?}"
     );
 }
 
@@ -1557,7 +1530,6 @@ fn extra_published_attributes_validate_keys_and_warn_when_unavailable() {
     }
 }
 
-/// The identity is a property of the run, not of each of its 12.2M tokens.
 #[test]
 fn a_published_token_does_not_repeat_the_schema_identity() {
     let fixture = PreparedFixture::new();
@@ -1579,9 +1551,6 @@ fn a_published_token_does_not_repeat_the_schema_identity() {
     );
 }
 
-/// `cached_run_attributes` force-adds `orth`, which is what keeps `surface` and
-/// context rendering working for a catalog that never names it. The guarantee
-/// lives in a different crate from the code that depends on it.
 #[test]
 fn surface_survives_a_catalog_that_never_mentions_orth() {
     let fixture = PreparedFixture::new();
@@ -1597,9 +1566,8 @@ fn surface_survives_a_catalog_that_never_mentions_orth() {
     );
 }
 
-/// `--progress always` names the projection while the researcher can still act.
 #[test]
-fn progress_always_names_the_published_projection() {
+fn progress_always_reports_the_published_projection() {
     let fixture = PreparedFixture::new();
     let output = lingrep()
         .arg("--json")
@@ -1653,9 +1621,8 @@ fn directory_snapshot(directory: &Path) -> Vec<(String, Option<Vec<u8>>)> {
     entries
 }
 
-/// Human inventory output with the wall-clock tail of the `complete:` line
-/// normalized away. Two runs over one artifact report the same counts; they do
-/// not report the same milliseconds, and under CPU contention they differ.
+/// Replaces the elapsed-time suffix on `complete:` lines so two runs over one
+/// artifact can be compared.
 fn without_elapsed(stdout: &[u8]) -> String {
     String::from_utf8_lossy(stdout)
         .lines()
@@ -1670,13 +1637,8 @@ fn without_elapsed(stdout: &[u8]) -> String {
         .join("\n")
 }
 
-/// The test binary cannot recompute the analysis identity, so it pins the
-/// canonical *shape*:
+/// Asserts the canonical artifact name shape
 /// `<stem>.g<generation>.a<scheme>.<64 lowercase hex>.<trust>.lingcorpus`.
-///
-/// The scheme component is checked separately from the generation because they
-/// are separate axes: an identity re-keying moves `a` and leaves `g` alone, and
-/// a name that merged them would hide exactly that.
 fn assert_canonical_name(path: &Path, stem: &str) {
     let name = path.file_name().unwrap().to_str().unwrap().to_owned();
     let marker = format!(".g{CORPUS_ARTIFACT_FORMAT_GENERATION}.a1.");
@@ -1697,8 +1659,6 @@ fn assert_canonical_name(path: &Path, stem: &str) {
     );
 }
 
-/// The canonical default rests on the commit-time no-replace invariant, so
-/// pin that invariant directly rather than only through the default.
 #[test]
 fn corpus_build_with_explicit_output_never_replaces_an_existing_artifact() {
     let dictionary = MiniDictionary::new();
@@ -1731,8 +1691,6 @@ fn corpus_build_with_explicit_output_never_replaces_an_existing_artifact() {
     );
 }
 
-/// `.` has no file name, so an unresolved root would nest the artifact inside
-/// the very directory being scanned, as a hidden dotfile.
 #[test]
 fn corpus_build_without_output_resolves_a_nameless_root_before_naming() {
     let dictionary = MiniDictionary::new();
@@ -1759,10 +1717,6 @@ fn corpus_build_without_output_resolves_a_nameless_root_before_naming() {
     assert_canonical_name(&artifacts[0], "corpus");
 }
 
-/// A named root is passed through as spelled, symlink included: the artifact
-/// sits beside the path the caller wrote. Resolving here would place it beside
-/// the link target instead, which is a different artifact for the same
-/// invocation.
 #[test]
 fn corpus_build_without_output_names_a_symlinked_root_as_spelled() {
     use std::os::unix::fs::symlink;
@@ -1791,8 +1745,6 @@ fn corpus_build_without_output_names_a_symlinked_root_as_spelled() {
     assert_eq!(artifacts.len(), 1, "the artifact belongs beside the link");
     assert_canonical_name(&artifacts[0], "corpus");
 
-    // Exact here, unlike the nameless-root case: no `canonicalize` stands
-    // between the spelled root and the published destination.
     let artifact = CorpusArtifact::open(&artifacts[0]).unwrap();
     assert_eq!(
         artifacts[0],
@@ -1805,12 +1757,6 @@ fn corpus_build_without_output_names_a_symlinked_root_as_spelled() {
     );
 }
 
-/// The shape assertions elsewhere would accept any 64-hex name. This pins the
-/// exact path: the CLI's destination is what `lingrep_corpus::canonical_artifact_path`
-/// computes for the same root and the artifact's own recorded identity. That is
-/// agreement with the shared naming function, which is all it claims — whether
-/// lingrep-web derives the *same* identity for the same root is a reader-identity
-/// question this proves nothing about, and for Markdown the answer is no.
 #[test]
 fn corpus_build_without_output_publishes_where_lingrep_corpus_names_it() {
     let dictionary = MiniDictionary::new();
@@ -1845,9 +1791,6 @@ fn corpus_build_without_output_publishes_where_lingrep_corpus_names_it() {
     );
 }
 
-/// A second canonical build on unchanged input must not rebuild: the
-/// destination already holds an artifact of exactly this identity, so the run
-/// reports it and exits, leaving the published bytes alone.
 #[test]
 fn corpus_build_without_output_reuses_an_existing_matching_artifact() {
     let dictionary = MiniDictionary::new();
@@ -1949,9 +1892,6 @@ fn corpus_build_reports_each_retained_siblings_size_and_the_prune_plan_command()
     assert_eq!(artifact_directories(directory.path()).len(), 2);
 }
 
-/// A changed source has a different analysis identity and therefore a
-/// different canonical name, so it publishes beside the old artifact rather
-/// than contesting it.
 #[test]
 fn corpus_build_without_output_keeps_the_old_artifact_when_the_source_changes() {
     let dictionary = MiniDictionary::new();
@@ -1994,7 +1934,7 @@ fn corpus_build_without_output_keeps_the_old_artifact_when_the_source_changes() 
 }
 
 #[test]
-fn corpus_build_without_output_refuses_a_canonical_artifact_of_another_identity() {
+fn corpus_build_without_output_rejects_a_canonical_artifact_of_another_identity() {
     let dictionary = MiniDictionary::new();
     let directory = tempfile::tempdir().unwrap();
     let source = directory.path().join("source.md");
@@ -2015,30 +1955,30 @@ fn corpus_build_without_output_refuses_a_canonical_artifact_of_another_identity(
 
     fs::write(&source, "猫。\n").unwrap();
     let canonical = build();
-    // The name `猫。` earns, now holding the artifact `犬。` produced.
+    // Place the artifact for 犬。 at the canonical path for 猫。.
     fs::remove_dir_all(&canonical).unwrap();
     fs::rename(&held, &canonical).unwrap();
     let planted = directory_snapshot(&canonical);
 
-    let refused = crate::support::corpus_build_command(dictionary.path())
+    let rejected = crate::support::corpus_build_command(dictionary.path())
         .arg(&source)
         .output()
         .unwrap();
     assert!(
-        !refused.status.success(),
+        !rejected.status.success(),
         "an artifact of another identity must not be reused or replaced"
     );
-    let stderr = String::from_utf8_lossy(&refused.stderr).into_owned();
+    let stderr = String::from_utf8_lossy(&rejected.stderr).into_owned();
     assert!(
         stderr.contains(&format!(
             "the artifact at {} records a different analysis identity",
             canonical.display()
         )),
-        "the refusal must name the path and the identity that disagrees: {stderr}"
+        "the error must include the path and conflicting identity: {stderr}"
     );
     assert!(
         stderr.contains("remove it or pass an explicit --output"),
-        "and must name both recoveries: {stderr}"
+        "and must list both recoveries: {stderr}"
     );
     assert_eq!(
         directory_snapshot(&canonical),
@@ -2052,10 +1992,8 @@ fn corpus_build_without_output_refuses_a_canonical_artifact_of_another_identity(
     );
 }
 
-/// A directory at the canonical path that is not a readable artifact is a
-/// hard, early error — never an overwrite and never a silent rebuild.
 #[test]
-fn corpus_build_without_output_refuses_a_corrupt_canonical_artifact() {
+fn corpus_build_without_output_rejects_a_corrupt_canonical_artifact() {
     let dictionary = MiniDictionary::new();
     let directory = tempfile::tempdir().unwrap();
     let source = directory.path().join("source.md");
@@ -2100,28 +2038,12 @@ fn corpus_build_without_output_refuses_a_corrupt_canonical_artifact() {
     );
 }
 
-/// Japanese corpora are routinely not in NFC — `か` followed by U+3099 is the
-/// ordinary decomposed spelling of `が` — and `--normalization nfc` admits
-/// such a corpus as the composed text.
-///
-/// The provenance writer's equality check compares the analyzer's text with
-/// the admitted text after normalization; comparing a pre-NFC string with a
-/// post-NFC one would abort with "analyzed text differs from admitted sentence
-/// bytes".
-///
-/// The contract this pins is the one `--normalization`'s own help states:
-/// normalization happens once, before analysis, so a decomposed source and its
-/// composed twin analyze to the same tokens. It compares *decoded* sentences
-/// rather than stored bytes, because an artifact's token header carries the
-/// analysis identity, which binds the source digest and so differs for two
-/// files that are not byte-identical.
 #[test]
 fn corpus_build_admits_text_that_normalization_recomposes() {
     let dictionary = MiniDictionary::new();
     let directory = tempfile::tempdir().unwrap();
 
-    // Identically named inside distinct directories, so a decoded sentence's
-    // recorded source name is the same for both and only the bytes differ.
+    // Use the same file name in distinct directories so only the content bytes differ.
     let write = |name: &str, sentence: &str| {
         let root = directory.path().join(name);
         fs::create_dir_all(&root).unwrap();
@@ -2178,7 +2100,6 @@ fn corpus_build_admits_text_that_normalization_recomposes() {
         "under nfc the two spellings analyze to one corpus"
     );
 
-    // And the policy is still a policy: `none` analyzes what was written.
     let raw_decomposed = directory.path().join("none-decomposed.lingcorpus");
     let raw_composed = directory.path().join("none-composed.lingcorpus");
     assert_eq!(
@@ -2198,23 +2119,12 @@ fn corpus_build_admits_text_that_normalization_recomposes() {
     );
 }
 
-/// A prepared BCCWJ artifact is reusable, and its canonical path is a claim
-/// about content:
-/// the DOC context tables and the zip bytes are identity inputs, and the
-/// observation order is byte-sorted rather than readdir order.
-///
-/// The two-zip synthetic distribution (support::bccwj_distribution) carries
-/// three sentences: two in the FIXED `one` entry (subcorpus 書籍, sampling
-/// fixed) and one in the VARIABLE `solo` entry (subcorpus 新聞, sampling
-/// variable).
 #[test]
 fn bccwj_build_reuses_the_canonical_artifact_and_renames_on_identity_change() {
     let dictionary = MiniDictionary::new();
     let directory = tempfile::tempdir().unwrap();
     let root = crate::support::bccwj_distribution(&directory.path().join("dist"));
 
-    // Build 1 publishes; build 2 is a cache hit (same canonical path, the
-    // published bytes untouched, no duplicate sibling).
     let first = crate::support::bccwj_build_artifact(&root, &dictionary);
     let planted = directory_snapshot(&first);
     let second = crate::support::bccwj_build_artifact(&root, &dictionary);
@@ -2233,8 +2143,6 @@ fn bccwj_build_reuses_the_canonical_artifact_and_renames_on_identity_change() {
         "no duplicate artifact may be published beside the canonical one"
     );
 
-    // Changing a DOC context table moves the source identity and canonical
-    // path. The renamed build publishes beside, never over, the first artifact.
     let copyright = root.join("DOC/CopyRight_Annotation.txt");
     fs::write(&copyright, "a\tb\tnote\tn\n").unwrap();
     crate::support::bccwj_build_artifact(&root, &dictionary);
@@ -2254,9 +2162,6 @@ fn bccwj_build_reuses_the_canonical_artifact_and_renames_on_identity_change() {
     );
 }
 
-/// A zip content change renames the artifact, while rewriting a context file
-/// with identical content does not. Identity observes name and content in
-/// byte-sorted order, not directory iteration order.
 #[test]
 fn bccwj_rename_tracks_zip_bytes_not_content_identity() {
     let dictionary = MiniDictionary::new();
@@ -2264,7 +2169,6 @@ fn bccwj_rename_tracks_zip_bytes_not_content_identity() {
     let root = crate::support::bccwj_distribution(&directory.path().join("dist"));
     let first = crate::support::bccwj_build_artifact(&root, &dictionary);
 
-    // Rewriting a context file with identical bytes does not rename.
     let copyright = root.join("DOC/CopyRight_Annotation.txt");
     let content = fs::read(&copyright).unwrap();
     fs::write(&copyright, &content).unwrap();
@@ -2274,8 +2178,6 @@ fn bccwj_rename_tracks_zip_bytes_not_content_identity() {
         "rewriting a context file with identical content must not rename"
     );
 
-    // A zip byte change renames: rewrite the FIXED entry with one extra
-    // byte in its XML payload.
     let zip = root.join("C-XML/FIXED/LB/LB.zip");
     let entry = "LBa/one.xml";
     let original = {
@@ -2307,13 +2209,8 @@ fn bccwj_rename_tracks_zip_bytes_not_content_identity() {
     assert_ne!(first, renamed, "a changed zip must move the canonical path");
 }
 
-/// A prepared artifact is independent of its source distribution. After the
-/// build, the test renames the source root and runs prepared commands against
-/// the artifact alone. This proves later runs
-/// never re-parse the XML or rebuild the metadata table from DOC/; a
-/// lazily-held zip handle or an on-demand metadata rebuild would fail here.
 #[test]
-fn bccwj_prepared_artifact_needs_no_source_root() {
+fn bccwj_prepared_artifact_runs_without_source_root() {
     let dictionary = MiniDictionary::new();
     let directory = tempfile::tempdir().unwrap();
     let root = crate::support::bccwj_distribution(&directory.path().join("dist"));
@@ -2321,7 +2218,6 @@ fn bccwj_prepared_artifact_needs_no_source_root() {
     let patterns = directory.path().join("patterns.lx");
     fs::write(&patterns, "pattern captured := (?<unit> [text=猫]).\n").unwrap();
 
-    // Rename the source root away. The artifact must stand alone.
     let gone = directory.path().join("dist-renamed");
     fs::rename(&root, &gone).unwrap();
     assert!(!root.exists());
@@ -2372,9 +2268,6 @@ fn bccwj_prepared_artifact_needs_no_source_root() {
     }
     assert_eq!(ran, 3);
 
-    // The scoped query selected exactly the FIXED tree's two sentences and
-    // excluded the VARIABLE tree's one — `sampling` made the overlap
-    // filterable through the prepared artifact, with no source root.
     let scoped = lingrep()
         .arg("--json")
         .args([
@@ -2411,14 +2304,8 @@ fn bccwj_prepared_artifact_needs_no_source_root() {
     );
 }
 
-/// `matches` over the live distribution and prepared artifact publish
-/// identical records — same spans,
-/// captures, ordinals, surfaces, and context — and the same completion
-/// counters and identities. The prepared run reads only the artifact; the
-/// live run re-parses the XML. Their agreement is the correctness proof that
-/// the artifact carries everything a later run needs.
 #[test]
-fn bccwj_prepared_matches_agree_with_the_live_run() {
+fn bccwj_prepared_matches_equal_the_live_run() {
     let dictionary = MiniDictionary::new();
     let directory = tempfile::tempdir().unwrap();
     let root = crate::support::bccwj_distribution(&directory.path().join("dist"));
@@ -2457,7 +2344,7 @@ fn bccwj_prepared_matches_agree_with_the_live_run() {
         .collect();
     assert_eq!(
         live_matches, prepared_matches,
-        "the match records must agree"
+        "the match records must match"
     );
     assert_eq!(live_matches.len(), 2, "two 猫 sentences, one per entry");
 
@@ -2472,20 +2359,18 @@ fn bccwj_prepared_matches_agree_with_the_live_run() {
     for field in ["documents_admitted", "sentences_admitted", "matches_found"] {
         assert_eq!(
             live_complete["data"]["counters"][field], prepared_complete["data"]["counters"][field],
-            "the {field} counter must agree"
+            "the {field} counter must match"
         );
     }
     assert_eq!(
         live_complete["data"]["source_identity"], prepared_complete["data"]["source_identity"],
-        "the source identity must agree"
+        "the source identity must match"
     );
     assert_eq!(
         live_complete["data"]["analysis_identity"], prepared_complete["data"]["analysis_identity"],
-        "the analysis identity must agree"
+        "the analysis identity must match"
     );
 
-    // summarize agrees too: the per-definition counts are read from the same
-    // tokenized stream in both channels, so they must be identical.
     let summarize = |input: &Path, prepared: bool| {
         let mut cmd = lingrep();
         cmd.arg("--json")
@@ -2510,18 +2395,10 @@ fn bccwj_prepared_matches_agree_with_the_live_run() {
     let prepared_summary = summarize(&artifact, true);
     assert_eq!(
         live_summary, prepared_summary,
-        "the summarize records must agree"
+        "the summarize records must match"
     );
 }
 
-/// A multi-zip distribution has no aliases: its zips are distinct files
-/// carrying distinct content, so neither the live run nor the prepared one
-/// warns about aliased source documents, and both report one target per zip.
-///
-/// Filing every zip in target group 0 made `alias_documents` equal
-/// `zips - 1`, and `summarize` prints a warning whenever that is non-zero —
-/// so every real BCCWJ run claimed 40 of its 41 zips were duplicates of one
-/// file.
 #[test]
 fn bccwj_zips_are_distinct_targets_and_draw_no_alias_warning() {
     let dictionary = MiniDictionary::new();
@@ -2554,7 +2431,6 @@ fn bccwj_zips_are_distinct_targets_and_draw_no_alias_warning() {
             .find(|record| record["type"] == "complete")
             .expect("a completion record");
         let inventory = &complete["data"]["inventory"];
-        // Two zips in the fixture, one entry each.
         assert_eq!(inventory["documents"], 2, "prepared={prepared}");
         assert_eq!(inventory["distinct_targets"], 2, "prepared={prepared}");
         assert_eq!(inventory["alias_documents"], 0, "prepared={prepared}");

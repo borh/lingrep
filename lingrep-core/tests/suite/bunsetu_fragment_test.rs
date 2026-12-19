@@ -2,7 +2,9 @@
 //! for sentence span constraints.
 
 use crate::support::matched;
-use lingrep_core::fsm::{CompileLimits, PatternSource, compile_catalog};
+use lingrep_core::fsm::{
+    CompileLimits, Inspection, PatternSource, compile_catalog, compile_catalog_for_inspection,
+};
 use lingrep_core::token_match::{
     AttributeKey, AttributeKind, BoundTokenSentence, SchemaAttribute, TokenSchema,
 };
@@ -234,6 +236,38 @@ fn span_annotations_filter_candidates_before_longest_selection() {
         annotation
     })
     .collect();
+    let sisters = r#"pair := (?<a> []) []* (?<b> [])
+        where span(phrase, $a.head@Outer[feature!="hidden"] <- @S -> $b.head@Sibling)."#;
+    assert_eq!(
+        run(sisters, nested.clone()),
+        [matched("pair", 0, 3, &[("a", 0, 1), ("b", 2, 3)])]
+    );
+    let mut annotated = nested.clone();
+    annotated[2].annotations = Some(Box::new(lingrep_core::token_match::SpanAnnotations {
+        features: vec!["category=NP".into(), "function=SBJ".into()],
+        memo: Some("reported".into()),
+        head_source: Some("declared".into()),
+        case_frame: Some("読む/1".into()),
+        unfilled_cases: vec!["ガ".into(), "ニ".into()],
+        dependency_type: Some("D".into()),
+    }));
+    let query = r#"set ROLE := {function=SBJ, function=OB1}.
+        pair := (?<a> []) []* (?<b> [])
+        where span(phrase, $a.head[feature in @ROLE & memo ~ "port" & feature !~ /hidden/
+            & head_source in {declared, # origin
+                derived} & case_frame ~ /読む\/1/
+            & dependency_type ~ "D" & unfilled_case in { "ニ" }]
+            <- @S -> $b.head[feature not in {"hidden", "other"}])."#;
+    assert_eq!(run(query, annotated.clone()), run(sisters, nested.clone()));
+    annotated[2]
+        .annotations
+        .as_mut()
+        .unwrap()
+        .features
+        .push("hidden".into());
+    assert!(run(query, annotated).is_empty());
+    let cousins = sisters.replace("@Outer", "@Inner");
+    assert!(run(&cousins, nested.clone()).is_empty());
     let coextensive = r#"
         inner := ^ (?<phrase> []{2}) where span(phrase, $phrase.whole@Inner).
         outer := ^ (?<phrase> []{2}) where span(phrase, $phrase.whole@Outer)."#;
@@ -278,6 +312,8 @@ fn span_annotations_filter_candidates_before_longest_selection() {
 
 fn match_deep_chain(
     source: &str,
+    candidates: bool,
+    interval: impl Fn(usize) -> (usize, usize),
     features: impl Fn(usize) -> Vec<String>,
 ) -> Vec<lingrep_core::fsm::Match> {
     use lingrep_core::token_match::{SentenceSpan, SpanAnnotations};
@@ -289,16 +325,22 @@ fn match_deep_chain(
                 ..SpanAnnotations::default()
             })),
             kind: "phrase".into(),
-            start,
-            end: tokens,
+            start: interval(start).0,
+            end: interval(start).1,
             head: None,
             governor: start.checked_sub(1),
             label: Some("X".into()),
         })
         .collect();
-    let catalog = compile_catalog(
+    let catalog = compile_catalog_for_inspection(
         PatternSource::named("spans", source),
         CompileLimits::default(),
+        None,
+        None,
+        Inspection {
+            candidates,
+            ..Default::default()
+        },
     )
     .expect("the span catalog compiles")
     .matcher;
@@ -320,10 +362,64 @@ fn match_deep_chain(
 }
 
 #[test]
+fn span_property_tests_match_individual_values() {
+    let values = [
+        "covert=NEW *T*",
+        "covert=NP-SBJ *T*",
+        "note *T*",
+        "covert=X *T*-1",
+        "covert=X *pro*",
+        "é",
+        "e\u{301}",
+    ];
+    let features = |i: usize| {
+        let mut entries: Vec<_> = values
+            .iter()
+            .enumerate()
+            .filter(|(bit, _)| i & (1 << bit) != 0)
+            .map(|(_, value)| value.to_string())
+            .collect();
+        if i >= 128 {
+            entries.reverse();
+        }
+        entries
+    };
+    let run = |test: &str| {
+        match_deep_chain(
+            &format!("set E := {{é}}. p := a:[] where span(phrase, $a.inside[{test}])."),
+            false,
+            |i| (i, i + 1),
+            features,
+        )
+    };
+    for (yes, no, mask) in [
+        (
+            r"feature ~ /\Acovert=\S+ \*T\*\z/",
+            r"feature !~ /\Acovert=\S+ \*T\*\z/",
+            3,
+        ),
+        (r#"feature ~ "*T*""#, r#"feature !~ "*T*""#, 15),
+        (r#"feature="é""#, r#"feature!="é""#, 32),
+        (r#"feature in {"é"}"#, r#"feature not in {"é"}"#, 32),
+        ("feature in @E", "feature not in @E", 32),
+    ] {
+        for (test, positive) in [(yes, true), (no, false)] {
+            let expected: Vec<_> = (0..200)
+                .filter(|i| (i & mask != 0) == positive)
+                .map(|i| matched("p", i, i + 1, &[("a", i, i + 1)]))
+                .collect();
+            assert_eq!(run(test), expected, "{test}");
+        }
+    }
+}
+
+#[test]
 fn span_path_work_per_candidate_scales_with_spans_satisfying_its_metadata() {
     let matches = match_deep_chain(
         r#"edge := (?<g> []) []* (?<d> [])
              where span(phrase, $g.inside[feature="g"] -> $d.inside[feature="d"])."#,
+        false,
+        |i| (i, 200),
         |start| match start {
             149 => vec!["g".into()],
             150 => vec!["d".into()],
@@ -338,14 +434,38 @@ fn span_path_work_per_candidate_scales_with_spans_satisfying_its_metadata() {
 
 #[test]
 fn a_captured_whole_span_repeat_draws_candidates_from_the_spans() {
-    let matches = match_deep_chain(
-        r#"tagged := (?<s> []+) where span(phrase, $s.whole[feature="f=a"])."#,
-        |_| vec!["f=a".into()],
+    let run = |candidates, interval: fn(usize) -> (usize, usize)| {
+        match_deep_chain(
+            r#"tagged := (?<s> []+) where span(phrase, $s.whole[feature="f=a"])."#,
+            candidates,
+            interval,
+            |_| vec!["f=a".into()],
+        )
+    };
+    let tagged = |a, b| matched("tagged", a, b, &[("s", a, b)]);
+    assert_eq!(
+        run(false, |i| (i, 200)),
+        (0..200).map(|i| tagged(i, 200)).collect::<Vec<_>>()
     );
-    let expected: Vec<_> = (0..200)
-        .map(|start| matched("tagged", start, 200, &[("s", start, 200)]))
-        .collect();
-    assert_eq!(matches, expected);
+    let nested = |i| (0, 200 - i);
+    assert_eq!(run(false, nested), [tagged(0, 200)]);
+    assert_eq!(
+        match_deep_chain(
+            r#"tagged := (?<s> []+) where span(phrase, $s.whole[feature="f=a" & feature!="hidden"])."#,
+            false,
+            nested,
+            |i| if i == 0 {
+                vec!["f=a".into(), "hidden".into()]
+            } else {
+                vec!["f=a".into()]
+            },
+        ),
+        [tagged(0, 199)]
+    );
+    assert_eq!(
+        run(true, nested),
+        (1..=200).map(|i| tagged(0, i)).collect::<Vec<_>>()
+    );
 }
 
 #[test]
@@ -372,6 +492,10 @@ fn a_span_constraint_written_on_a_fragment_is_reported_at_that_annotation() {
 #[test]
 fn malformed_span_constraints_fail_during_compilation() {
     for source in [
+        "p := x:[] where span(chunk, $x[feature in {}]).",
+        "p := x:[] where span(chunk, $x[feature in {a, a}]).",
+        "p := x:[] where span(chunk, $x[feature in {/a/}]).",
+        "p := x:[] where alternate($x, [lemma ~ /a/]).",
         r#"p := (?<x> []) where span(chunk., $x)."#,
         r#"p := (?<x> []) where span(chunk, $x.head@)."#,
         r#"p := (?<x> []) where span(chunk, $x -> )."#,
@@ -401,6 +525,14 @@ fn malformed_span_constraints_fail_during_compilation() {
 #[test]
 fn native_span_diagnostics_point_to_the_invalid_operand() {
     for (source, needle) in [
+        ("p := x:[] where span(chunk, $x[unknown ~ abc]).", "unknown"),
+        ("p := x:[] where span(chunk, $x[feature=/abc/]).", "/abc/"), // legacy-lx-syntax-ok
+        ("p := x:[] where span(chunk, $x[feature ~ /(/]).", "/(/"),
+        (
+            "p := x:[] where span(chunk, $x[feature in @UNKNOWN]).",
+            "@UNKNOWN",
+        ),
+        ("p := x:[] where span(chunk, $x[feature in @p]).", "@p"),
         ("p := (?<n> []) where span(chunk, $n.hed).", "hed"),
         (
             "p := (?<n> []) where span(chunk, $missing.head).",

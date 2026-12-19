@@ -217,7 +217,7 @@ fn a_near_test_matches_the_values_the_vector_file_puts_at_or_above_the_threshold
 }
 
 #[test]
-fn the_environment_names_the_vector_file_when_the_flag_is_absent() {
+fn the_environment_supplies_the_vector_file_when_the_flag_is_absent() {
     let fixture = fixture();
     let output = matches(
         "[lemma near walk >= 0.7]",
@@ -504,7 +504,7 @@ fn an_unusable_vector_file_is_reported_as_the_file_and_not_as_catalog_syntax() {
 }
 
 #[test]
-fn the_run_record_names_the_vector_file_only_when_a_near_test_was_answered_from_it() {
+fn the_run_record_includes_the_vector_file_only_when_a_near_test_resolves_from_it() {
     let fixture = fixture();
     let run = |pattern: &str| {
         let output = matches(pattern, &fixture.corpus, Some(&fixture.vectors), None);

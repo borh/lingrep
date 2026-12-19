@@ -80,14 +80,10 @@ impl OrderedInventoryObservation {
     }
 }
 
-/// Proves the sources a run actually read are the sources discovery found,
-/// in the same order.
+/// Verifies that the sources read into `observed` match `discovery` in count and order.
 ///
-/// The two digests must be *independently* derived for this to mean
-/// anything: `observed` accumulates during the read, and
-/// `discovery.ordered_inventory_digest` comes from the traversal that
-/// enumerated the inventory. Feeding it the observation's own digest turns
-/// this into a tautology — see the BCCWJ arm of `FilesystemCorpusEvents`.
+/// Callers must derive `observed` and `discovery.ordered_inventory_digest` independently
+/// (read stream vs. traversal inventory).
 pub fn validate_ordered_inventory(
     observed: &OrderedInventoryObservation,
     discovery: &DiscoveryReport,

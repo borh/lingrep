@@ -133,11 +133,7 @@
 
 (attribute attribute: (attribute_key) @property)
 (attribute operator: _ @operator)
-; A regex value is a `value` node with a `regex` child of the same span; the
-; predicate leaves that span to the `regex` rule alone.
-((value) @string
- (#not-match? @string "^/.*/$"))
-(attribute values: (value_set) @string)
+(value !regex) @string
 (literal_parameter) @variable.parameter
 (value_variable) @variable
 
@@ -222,13 +218,17 @@
 (span_constraint "span" @keyword)
 (document_relation_constraint "relation" @keyword)
 (document_relation_constraint layer: (span_layer_name) @property)
-(span_constraint "->" @operator)
+(span_constraint ["<-" "->"] @operator)
 (alternate_reading_constraint "alternate" @keyword)
 (same_entity_constraint ["same_entity" "membership"] @keyword)
 (entity_membership_kind) @constant.builtin
 
 (annotation_test key: (span_layer_name) @property)
 (annotation_test "=" @operator)
+(span_property_test key: (span_layer_name) @property)
+(span_property_test operator: _ @operator)
+(span_property_test value: (identifier) @constant)
+(span_value_set (identifier) @constant)
 (annotation_test value: (identifier) @constant)
 ((tree_source layer: (span_layer_name) @constant.builtin)
  (#any-of? @constant.builtin "word" "bunsetsu"))

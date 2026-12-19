@@ -33,7 +33,6 @@ mod render;
 mod schema;
 mod sentence_filter;
 mod skip;
-pub(crate) mod source_text;
 mod static_checks;
 mod text_key;
 mod token_test;

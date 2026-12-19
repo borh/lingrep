@@ -64,11 +64,9 @@ pub enum TableEvent {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct TableRun {
-    /// The count table, as the command named it; empty when `--recompute`
-    /// counted into a table deleted when the run ended.
+    /// Count table path from `--table`; empty when `--recompute` used a temporary table.
     pub table: String,
-    /// The key the table was checked against: the artifact's analysis
-    /// identity, the catalog fingerprint and the matcher revision.
+    /// Analysis identity of the corpus artifact checked against the table header.
     pub analysis_identity: String,
     pub catalog_fingerprint: String,
     pub matcher_revision: String,
@@ -136,7 +134,7 @@ pub struct TableRow {
 }
 
 /// One value of the `--by-metadata` key, shaped as a `lingrep.query/v2`
-/// `metadata_value` record whose pattern counts are the one `--entry`.
+/// `metadata_value` record for the selected `--entry`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct TableMetadataValue {
     pub key: String,

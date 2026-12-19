@@ -1,11 +1,4 @@
-//! The `lingrep.variants/v1` contract: prepared realizations of one source.
-//!
-//! Current prepared artifacts can differ in analyzer, reader or admission
-//! policy. Each difference is reported as its own named dimension. Discovery
-//! reports an artifact of another generation as a diagnostic, not a
-//! realization; it requires rebuilding from source. A diagnostic of the
-//! target's own source in an earlier format is `prunable`, and `--prune`
-//! deletes exactly those.
+//! The `lingrep.variants/v1` contract: prepared realizations of one source and their differences.
 
 use serde::{Deserialize, Serialize};
 
@@ -50,7 +43,7 @@ pub enum VariantsEvent {
     Complete(VariantsComplete),
 }
 
-/// What the run was asked about, and what it is comparing against.
+/// Input target and reference subject for variant comparisons.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct VariantsRun {
     pub run_id: String,
@@ -100,10 +93,7 @@ pub struct VariantRecord {
     pub differences: Vec<VariantDifference>,
 }
 
-/// A named dimension on which two realizations differ.
-///
-/// Closed and ordered so that machine output over unchanged bytes is
-/// reproducible.
+/// Named dimension on which two realizations differ, ordered deterministically.
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, schemars::JsonSchema,
 )]
@@ -124,12 +114,7 @@ pub enum VariantDifference {
     Trust,
 }
 
-/// The analyzer semantics a manifest recorded.
-///
-/// Distinct from `query::AnalyzerRun`: that type carries the stored token
-/// schema, which lives in the token component rather than the manifest.
-/// Using `query::AnalyzerRun` would force scanning every candidate's token file
-/// instead of reading only the manifest.
+/// Analyzer semantics recorded in the artifact manifest (without the token-component schema).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct VariantAnalyzer {
     pub family: String,
@@ -169,7 +154,7 @@ pub struct VariantsComplete {
     /// Diagnostics deleted by `--prune`.
     #[serde(default)]
     pub pruned: u64,
-    /// Bytes those deletions freed.
+    /// Bytes freed by those deletions.
     #[serde(default)]
     pub freed_bytes: u64,
 }

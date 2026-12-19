@@ -267,15 +267,6 @@ fn stdout_failure_is_typed_and_cannot_publish_complete() {
     assert!(diagnostics[0]["data"]["run_id"].as_str().is_some());
 }
 
-/// A BCCWJ distribution's sources are its zips: one streamed record per
-/// inventory zip, each its own target, and the completion counts exactly the
-/// records that were streamed.
-///
-/// Before the fix the cursor streamed one record per zip *entry* while the
-/// completion reported the zip count — two figures for one run that disagree
-/// by four orders of magnitude on a real distribution — and filed every zip
-/// in target group 0, so `documents - 1` of them were reported as aliases of
-/// one file.
 #[test]
 fn bccwj_sources_are_the_zips_and_carry_no_aliases() {
     use std::io::Write;
@@ -287,8 +278,6 @@ fn bccwj_sources_are_the_zips_and_carry_no_aliases() {
     fs::write(doc.join("Joined_info.txt"), crate::support::BCCWJ_JOINED).unwrap();
     fs::write(doc.join("BCCWJ-NDC.txt"), "a\tb\n").unwrap();
     fs::write(doc.join("CopyRight_Annotation.txt"), "a\tb\n").unwrap();
-    // Two zips, and two entries inside one of them: the entry count and the
-    // zip count differ, so a report that confuses them cannot pass.
     for (logical, entries) in [
         (
             "C-XML/FIXED/LB/LB.zip",
@@ -342,7 +331,7 @@ fn bccwj_sources_are_the_zips_and_carry_no_aliases() {
 }
 
 #[test]
-fn human_prepared_corpus_output_names_the_location_size_and_verification_result() {
+fn human_prepared_corpus_output_reports_the_location_size_and_verification_result() {
     let temp = tempfile::tempdir().unwrap();
     let input = temp.path().join("input.conllu");
     fs::write(&input, "# newdoc id = first\n1\t猫\t猫\tNOUN\t_\t_\t0\troot\t_\t_\n\n# newdoc id = second\n1\t犬\t犬\tNOUN\t_\t_\t0\troot\t_\t_\n\n").unwrap();

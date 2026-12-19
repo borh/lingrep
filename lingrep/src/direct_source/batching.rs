@@ -34,7 +34,7 @@ pub(crate) struct OversizedSentenceOmissionSummary {
 }
 
 impl DirectSourceStats {
-    /// The documents with at least one sentence this source has returned.
+    /// Count of documents for which this source has returned at least one sentence.
     pub fn documents_admitted(&self) -> u64 {
         self.documents_admitted
     }
@@ -87,9 +87,10 @@ enum OversizedSentenceDisposition {
     SkipAndFail,
 }
 
-/// Converts shared admitted corpus events into location-bearing bounded text
-/// batches. By default, a document end closes its batch so a result limit
-/// can stop before discovering the next document.
+/// Converts admitted corpus events into bounded execution batches with sentence locations.
+///
+/// By default, a document end closes the current batch so a result limit stops before
+/// discovering the next document.
 pub struct DirectSentenceSource<I> {
     events: I,
     pending: Option<DirectSentence>,
@@ -308,8 +309,7 @@ where
     }
 
     fn wants_lookahead(&self) -> bool {
-        // A direct run reports `basis: ObservedPrefix`, so how far this reader
-        // got is published. Reading ahead of a stop would move that count.
+        // Direct runs publish `basis: ObservedPrefix`; lookahead would advance reported progress past an early stop.
         false
     }
 

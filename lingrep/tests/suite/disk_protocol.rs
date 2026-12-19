@@ -145,9 +145,6 @@ pub(crate) fn siblings() -> Siblings {
     }
 }
 
-/// With the analysis inputs `corpus build` would get, the realization it would
-/// reuse is current and each other one is superseded, naming the dimension
-/// that differs. The report deletes nothing.
 #[test]
 fn analysis_inputs_classify_current_and_superseded_with_their_differences() {
     let fixture = siblings();
@@ -232,8 +229,6 @@ fn analysis_inputs_classify_current_and_superseded_with_their_differences() {
     }
 }
 
-/// Another analysis input selects another current realization, which is what
-/// makes "current" depend on the inputs rather than on build time.
 #[test]
 fn a_different_analysis_input_selects_a_different_current_realization() {
     let fixture = siblings();
@@ -252,8 +247,6 @@ fn a_different_analysis_input_selects_a_different_current_realization() {
     assert_eq!(status_of(&records, &fixture.other_analyzer), "superseded");
 }
 
-/// Without analysis inputs nothing is current or superseded, and the human
-/// report says which flags classify them.
 #[test]
 fn without_analysis_inputs_realizations_are_unclassified() {
     let fixture = siblings();
@@ -284,12 +277,10 @@ fn without_analysis_inputs_realizations_are_unclassified() {
     let text = String::from_utf8_lossy(&human.stdout);
     assert!(
         text.contains("--current"),
-        "the report names how to classify: {text}"
+        "the report must include --current: {text}"
     );
 }
 
-/// `--current` classifies with the inputs `corpus build` uses by default,
-/// including the dictionary it falls back to.
 #[test]
 fn current_alone_uses_the_corpus_build_defaults() {
     let fixture = siblings();
@@ -304,9 +295,6 @@ fn current_alone_uses_the_corpus_build_defaults() {
     assert_eq!(status_of(&records, &fixture.current), "current");
 }
 
-/// Entries that are not deletable realizations are reported with their own
-/// status: an older format, a damaged or newer one, a name that records
-/// another identity, a symbolic link, and a non-canonical directory.
 #[cfg(unix)]
 #[test]
 fn entries_beside_the_realizations_are_reported_by_what_they_are() {
@@ -388,9 +376,6 @@ fn entries_beside_the_realizations_are_reported_by_what_they_are() {
     );
 }
 
-/// A count table binds its artifact by analysis identity, so its binding is
-/// that artifact's status; a table whose artifact is not in the directory is
-/// absent.
 #[test]
 fn count_tables_report_the_status_of_the_artifact_they_bind() {
     let fixture = siblings();
@@ -429,8 +414,6 @@ fn count_tables_report_the_status_of_the_artifact_they_bind() {
     assert!(binding(&absent_table)["apparent_bytes"].as_u64().unwrap() > 0);
 }
 
-/// A staging directory with no lock file is reported as a leftover of unknown
-/// status, and a held lock as live.
 #[cfg(unix)]
 #[test]
 fn staging_leftovers_are_reported_with_their_lock_status() {
@@ -462,7 +445,6 @@ fn staging_leftovers_are_reported_with_their_lock_status() {
     drop(held);
 }
 
-/// Named analyzer directories are reported with their size.
 #[test]
 fn a_named_analyzer_directory_is_reported_with_its_size() {
     let directory = tempfile::tempdir().unwrap();
@@ -492,10 +474,6 @@ fn the_disk_contract_appears_in_schema_discovery() {
     assert_success(&detail);
 }
 
-/// FIFOs and symbolic links where a staging lock, staging directory,
-/// manifest or table header is expected are skipped without being opened,
-/// so `corpus disk` and `corpus prune` complete, and a regular held lock is
-/// still live.
 #[cfg(unix)]
 #[test]
 fn special_files_with_expected_names_are_skipped_without_opening_them() {
@@ -591,8 +569,6 @@ pub(crate) fn tree_listing(directory: &Path) -> Vec<(PathBuf, bool, u64)> {
     listing
 }
 
-/// A symbolic link to a directory is rejected as DIR whether or not it is
-/// spelled with a trailing separator, with a message that names the link.
 #[cfg(unix)]
 #[test]
 fn a_symbolic_link_is_rejected_as_the_scanned_directory() {

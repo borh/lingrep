@@ -86,7 +86,6 @@ pub(crate) struct TaskHandles {
     pub pattern: Option<TaskHandle>,
     pub surface: Option<TaskHandle>,
     pub kwic: Option<TaskHandle>,
-    /// Cancelled workers that may still be unwinding.
     cancelled: Vec<JoinHandle<()>>,
     io_tx: Option<Sender<IoJob>>,
     io_thread: Option<JoinHandle<()>>,
@@ -130,12 +129,11 @@ impl TaskHandles {
         }
     }
 
-    /// Cancels every worker and waits up to `wait` for the threads to end.
+    /// Cancels all workers and waits up to `wait` for them to exit so they unlink their temporary
+    /// files.
     ///
-    /// A worker owns its scan's temporary files until it ends, and a process
-    /// exit does not unwind a running thread, so a thread still running after
-    /// `wait` leaves its files behind. A worker blocked on sending to the
-    /// explorer channel ends only once the channel's receiver is dropped.
+    /// Callers must drop the explorer channel receiver first; otherwise a worker blocked on `send`
+    /// will not exit before `wait` expires.
     pub(crate) fn shutdown(&mut self, wait: Duration) {
         self.cancel_all();
         self.io_tx = None;
@@ -152,9 +150,8 @@ impl TaskHandles {
         }
     }
 
-    /// Dispatches a blocking filesystem or paged-store read to a single
-    /// dedicated background I/O thread so the UI loop never blocks on disk I/O
-    /// and rapid scrolling never spawns unbounded threads.
+    /// Queues `job` onto a single background I/O thread so disk reads neither block the UI loop nor
+    /// spawn per-scroll threads.
     pub(crate) fn dispatch_io(&mut self, job: IoJob, reply_tx: &Sender<ExplorerMessage>) {
         let io_tx = self.io_tx.get_or_insert_with(|| {
             let (tx, rx) = crossbeam_channel::unbounded::<IoJob>();
@@ -201,8 +198,7 @@ impl IoJob {
     }
 }
 
-/// RAII handle for the background pattern-file watcher thread; cancels it on
-/// drop so every exit path of `loop_::run` stops polling cleanly.
+/// Cancels the background pattern-file watcher thread when dropped.
 pub(crate) struct WatcherGuard {
     cancel: CancellationFlag,
 }
@@ -341,8 +337,7 @@ mod tests {
             kwic: Some(spawn(Detail::Kwic, RequestId(2))),
             ..TaskHandles::default()
         };
-        // A spill directory for the surface tally, and the KWIC store's data
-        // and index files.
+        // Wait for the 3 temporary entries: surface spill directory plus KWIC data and index files.
         let started = Instant::now();
         while entries(&temporary).len() < before.len() + 3 {
             assert!(started.elapsed() < Duration::from_secs(60));

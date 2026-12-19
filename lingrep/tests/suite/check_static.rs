@@ -493,7 +493,7 @@ fn fmt_expands_one_normalized_pattern_with_identical_captures_and_matches() {
 }
 
 #[test]
-fn fmt_refuses_expansions_that_cannot_stand_alone() {
+fn fmt_rejects_expansions_that_cannot_stand_alone() {
     for (source, reason) in [
         ("q := 猫.", "no pattern named p"),
         ("test t := text=か. skip: @t\nq := a b. p := @q.", "skip"),

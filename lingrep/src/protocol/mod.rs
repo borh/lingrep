@@ -68,18 +68,16 @@ impl From<OutputError> for io::Error {
 }
 
 impl OutputError {
-    /// A closed stdout pipe is an output failure, never a successful prefix.
     pub fn is_broken_pipe(&self) -> bool {
         matches!(self, Self::Io(error) if error.kind() == io::ErrorKind::BrokenPipe)
     }
 }
 
-/// Serialize one complete JSON object followed by LF, then flush it. The
-/// flush makes one returned success an irreversible published event.
+/// Serializes `event` as a single LF-terminated JSON line and flushes `writer` so a returned `Ok`
+/// is published.
 pub fn write_jsonl<W: Write, E: Serialize>(writer: &mut W, event: &E) -> Result<(), OutputError> {
-    // Serialize before touching the destination. serde_json otherwise wraps a
-    // destination failure in `serde_json::Error`, which loses the typed
-    // `BrokenPipe` signal that controls stream completion.
+    // Serialize to memory first: `serde_json::to_writer` wraps destination `io::Error` in
+    // `serde_json::Error`, masking `BrokenPipe`.
     let mut line = serde_json::to_vec(event)?;
     line.push(b'\n');
     writer.write_all(&line)?;
@@ -87,27 +85,12 @@ pub fn write_jsonl<W: Write, E: Serialize>(writer: &mut W, event: &E) -> Result<
     Ok(())
 }
 
-/// Serialize one complete JSON object followed by LF through a caller-owned
-/// scratch buffer, **without** flushing.
+/// Serializes `event` as a single LF-terminated JSON line into `scratch` and writes it to `writer`
+/// without flushing.
 ///
-/// Same bytes as [`write_jsonl`], and the same serialize-before-writing order,
-/// which is what keeps a closed stdout an [`OutputError::Io`] the caller can
-/// recognize as a broken pipe rather than a `serde_json` failure. Two things
-/// differ, both deliberate and both only for a high-volume record stream:
-///
-/// * `scratch` is reused, so serialization does not allocate a fresh line per
-///   record. This matters for high-output catalogs.
-/// * There is no per-record flush, so a returned success is *not* by itself an
-///   irreversible published event. Durability is owed at the logical batch
-///   seam instead: [`lingrep_core::execution::MatchSink::finish_batch`] flushes, which
-///   is the boundary `RunOutcome::Cancelled` already reports against.
-///
-/// Serializing straight into the caller's `BufWriter` did not produce a
-/// measurable improvement and reclassified a closed pipe as a serialization
-/// error.
-///
-/// A caller that needs a single event to be irreversible on return — a run,
-/// definition, diagnostic or complete record — must keep using [`write_jsonl`].
+/// Callers must flush at the batch boundary (for example in
+/// [`lingrep_core::execution::MatchSink::finish_batch`]); use [`write_jsonl`] for single events
+/// that must be published before return.
 pub fn write_jsonl_buffered<W: Write, E: Serialize>(
     writer: &mut W,
     scratch: &mut Vec<u8>,

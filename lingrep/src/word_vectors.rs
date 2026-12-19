@@ -9,14 +9,13 @@ use lingrep_corpus::word_vectors::{VectorsBinding, vectors_binding};
 pub(crate) struct LoadedVectors {
     pub(crate) path: PathBuf,
     pub(crate) provenance: Option<lingrep_corpus::word_vectors::VectorProvenance>,
-    /// The BLAKE3 digest of the file.
     pub(crate) blake3: blake3::Hash,
 }
 
 /// Returns a notice unless a `vectors:` entry declares the loaded file's digest.
 ///
-/// `authored_file` is false for an inline `--pattern`, which has no file to
-/// declare a table in, so undeclared-vector notices are omitted.
+/// Omits `vectors_undeclared` when `authored_file` is false (inline `--pattern` has no file for a
+/// `vectors:` declaration).
 pub(crate) fn binding_notice(
     matcher: &CompiledCatalog,
     loaded: &LoadedVectors,

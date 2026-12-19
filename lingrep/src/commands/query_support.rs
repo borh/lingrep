@@ -46,7 +46,7 @@ pub(crate) fn projection_keys(
         .collect()
 }
 
-/// `--trace-policy 0` requests only the run totals, which every run counts.
+/// Treats `Some(0)` as trace-disabled because every run records policy totals.
 pub(crate) fn publication(selection: PolicySelection, trace_policy: Option<usize>) -> Publication {
     match trace_policy {
         Some(capacity) if capacity > 0 => Publication::from(selection).with_trace(capacity),
@@ -54,7 +54,6 @@ pub(crate) fn publication(selection: PolicySelection, trace_policy: Option<usize
     }
 }
 
-/// Attaches `run_id` to an error from work done after the run record exists.
 pub(crate) fn with_run_id<T>(
     run_id: String,
     body: impl FnOnce() -> Result<T, CliError>,
@@ -62,7 +61,6 @@ pub(crate) fn with_run_id<T>(
     body().map_err(|error| error.with_run_id(run_id, None))
 }
 
-/// The stderr progress callback shared by match-counting queries.
 pub(crate) fn match_progress<S, W: Write>(
     progress: PresentationProgress<W>,
 ) -> impl FnMut(ExecutionProgress, &S) {
@@ -73,8 +71,6 @@ pub(crate) fn match_progress<S, W: Write>(
     }
 }
 
-/// Fields supplied by the query command. The session supplies the other
-/// fields of the `run` record.
 pub(crate) struct QueryRunFields {
     pub(crate) mode: QueryMode,
     pub(crate) selection: QuerySelection,
@@ -170,8 +166,7 @@ impl ExecutionCliConfig {
     }
 }
 
-/// Writes one warning to the run's stderr: a `warning[code]:` line, or a
-/// diagnostic record when `format` is JSON.
+/// Writes a warning to stderr as `warning[code]: ...` or as a JSON diagnostic record.
 pub(crate) fn write_warning(
     stderr: &RunStderr,
     format: DiagnosticFormat,
@@ -250,18 +245,15 @@ pub(crate) fn build_worker_pool(workers: usize) -> Result<Arc<rayon::ThreadPool>
         })
 }
 
-/// How a run ends once its matching pass returned.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Finished<T> {
     Cancelled,
     Publish(T),
 }
 
-/// Ends a run in one order: `validate` the corpus lifecycle, `finalize` the
-/// mode's output from the validated facts, claim completion against
-/// cancellation, then fail when `omissions` reports skipped oversized
-/// sentences. `finalize` returns `None` when cancellation interrupted it.
-/// A failure at any step skips every later step.
+/// Runs `validate`, `finalize`, `claim`, and `omissions` in order and stops on
+/// the first error or cancellation. Returning `Ok(None)` from `finalize` or
+/// `false` from `claim` yields [`Finished::Cancelled`].
 pub(super) fn finish_run<V, T>(
     claim: impl FnOnce() -> bool,
     validate: impl FnOnce() -> Result<V, CliError>,
@@ -487,13 +479,11 @@ pub(crate) fn resolve_query_sample(
     Ok(sample)
 }
 
-/// How long a cancelled child may take to exit before it is killed.
 const CHILD_CANCEL_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
 const CHILD_POLL: std::time::Duration = std::time::Duration::from_millis(25);
 
-/// Waits for a `ling` child. On cancellation the child is sent SIGTERM, which
-/// `ling` handles as a cancellation, and is killed only if it outlives
-/// [`CHILD_CANCEL_GRACE`].
+/// Waits for a `ling` child process. On cancellation, sends SIGTERM on Unix
+/// and kills the child if it does not exit within [`CHILD_CANCEL_GRACE`].
 pub(super) fn wait_for_child(
     child: &mut std::process::Child,
     terminal: &crate::terminal::TerminalArbiter,

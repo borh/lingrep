@@ -1,10 +1,10 @@
 {
-  "grammar_revision": "78927ccda0d88774ee1d90d5b43d3ac072bcde4d",
+  "grammar_revision": "57cfe10e876ebd1aa99ff1327c1c87c6a08eb135",
   "runtime_version": "0.26.11",
   "sha256": {
     "codemirror.js": "106b0c7e5b2704034e26d10b5e9e999b5c7eb5a23294bfa7a3b8813f580b66d6",
-    "highlights.scm": "3f196d6848c89cbfd74329776a31c933ca0e5d319ba932d86ac9ce5a5b605c00",
-    "tree-sitter-lingrep.wasm": "5a89aa9af77367565093de03fe213782443de8340ced09dccc210f2a344435c7",
+    "highlights.scm": "409ab1eaaf77014e3413de9d3d6e7fabf3e66305a9bf5a23f78358bdb5ae2445",
+    "tree-sitter-lingrep.wasm": "8355798287cc3c6dfc77087309852a182e2f058265e355371d16ca088d466f2c",
     "web-tree-sitter.js": "0c868236a47296b4ff3c1570f20e0899e4a784ff6e5cd7bfc9c3a55225463e4a",
     "web-tree-sitter.wasm": "715cae35f31b7b03a13592bc5ac9039d5c6d2c2bda9f9e0c2b8abab77b3f64cc"
   }

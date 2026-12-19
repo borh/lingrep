@@ -33,7 +33,6 @@ use crate::protocol::variants::VariantDifference;
 use crate::protocol::write_jsonl;
 use crate::terminal::{PresentationProgress, TerminalArbiter};
 
-/// What a scan covers: one directory, optionally narrowed to one source.
 pub(crate) struct Scope {
     pub directory: PathBuf,
     /// The source as spelled on the command line, and its file name.
@@ -43,8 +42,7 @@ pub(crate) struct Scope {
 impl Scope {
     pub(crate) fn new(directory: Option<&Path>, source: Option<&Path>) -> Result<Self, CliError> {
         if let Some(source) = source {
-            // `.`, `..` and `/` have no file name; `corpus build` resolves them
-            // before naming an artifact, and so does this.
+            // Canonicalize paths without a file name (`.`, `..`, `/`) to match `corpus build`.
             let named = if source.file_name().is_some() {
                 source.to_path_buf()
             } else {
@@ -70,8 +68,7 @@ impl Scope {
         }
         let directory =
             directory.ok_or_else(|| CliError::InvalidArgs("pass DIR or --source SOURCE".into()))?;
-        // Without trailing separators, so that `link/` names the link
-        // itself rather than the directory it points to.
+        // Strip trailing separators so `symlink_metadata` inspects a symlink rather than its target.
         let named = directory.components().collect::<PathBuf>();
         match fs::symlink_metadata(&named) {
             Ok(metadata) if metadata.file_type().is_symlink() => {
@@ -108,7 +105,6 @@ impl Scope {
     }
 }
 
-/// What `corpus build` asked of the scan for one source.
 pub(crate) struct CurrentRequest {
     source_identity: SourceIdentity,
     inputs: BuildInputs,
@@ -154,14 +150,12 @@ pub(crate) struct RealizationEntry {
     pub bytes: Option<u64>,
     pub recorded: Option<SiblingRealization>,
     pub differences: Vec<VariantDifference>,
-    /// For a superseded or older-format realization classified against the
-    /// analysis inputs, why the default prune keeps it.
+    /// Retention reason for a superseded or older-format realization under default pruning.
     pub kept_by_prune: Option<PruneKeep>,
     /// For a deletion candidate, its [`foreign_entries`].
     pub foreign: Vec<String>,
     pub message: Option<String>,
-    /// For a realization kept as [`PruneKeep::Named`], the corpus names that
-    /// stand for it.
+    /// Corpus names pointing to this realization when kept as [`PruneKeep::Named`].
     pub corpus_names: Vec<String>,
 }
 
@@ -171,7 +165,7 @@ pub(crate) struct TableEntry {
     pub analysis_identity: Option<AnalysisIdentity>,
     pub binding: TableBinding,
     pub artifacts: Vec<PathBuf>,
-    /// For a `superseded` table, why `corpus prune` keeps it.
+    /// Retention reason for a superseded table.
     pub kept_by_prune: Option<PruneKeep>,
     /// For a `superseded` table, its [`CountTable::foreign_entries`].
     pub foreign: Vec<String>,
@@ -185,13 +179,12 @@ pub(crate) struct LeftoverEntry {
     pub pruning: Option<PathBuf>,
     pub status: LeftoverStatus,
     pub bytes: Option<u64>,
-    /// For an interrupted prune, why `corpus prune` keeps it.
+    /// Retention reason for an interrupted prune.
     pub kept_by_prune: Option<PruneKeep>,
     /// For an interrupted prune, its [`foreign_entries`].
     pub foreign: Vec<String>,
 }
 
-/// Everything one scan found, classified.
 pub(crate) struct Scan {
     pub classified: bool,
     pub sources: Vec<SourceEntry>,
@@ -441,7 +434,6 @@ enum EntryKind {
     Other,
 }
 
-/// Immediate entries in bytewise path order, with symlink metadata.
 fn directory_entries(directory: &Path) -> Result<Vec<(PathBuf, EntryKind)>, CliError> {
     let read = |error: io::Error| CliError::InputIo {
         path: directory.to_path_buf(),
@@ -463,7 +455,6 @@ fn directory_entries(directory: &Path) -> Result<Vec<(PathBuf, EntryKind)>, CliE
     Ok(entries.into_iter().collect())
 }
 
-/// Selects the realization `corpus build` would reuse for these inputs.
 fn select_current(
     source: &Path,
     inputs: &CurrentInputArgs,
@@ -525,8 +516,6 @@ fn select_current(
     )))
 }
 
-/// The dimensions on which a realization differs from what the current
-/// request would build, in [`VariantDifference`] order.
 fn differences(
     realization: &SiblingRealization,
     request: &CurrentRequest,
@@ -554,9 +543,6 @@ fn differences(
     differences
 }
 
-/// Classifies retention for the default prune. Pass `None` for a missing source.
-/// The [`foreign_entries`] of a deletion candidate; a failure to list them is
-/// reported as one entry.
 fn foreign_of(path: &Path) -> Vec<String> {
     listed_foreign(foreign_entries(path))
 }
@@ -639,11 +625,6 @@ fn superseded_keep(
     }
 }
 
-/// Every entry in the directory, whatever its name or scope, that a count
-/// table can bind, with the analysis identity it binds: each realization with
-/// a readable manifest, including explicit outputs and symbolic-link targets,
-/// and each unreadable canonical name other than an older format, by the
-/// identity its name records.
 fn bindable(
     entries: &[(PathBuf, EntryKind)],
     report: &lingrep_corpus::SiblingReport,
@@ -675,11 +656,6 @@ fn bindable(
     bindable
 }
 
-/// Count tables immediately in the directory, bound by analysis identity to
-/// the [`bindable`] entries beside them.
-///
-/// A directory is a table candidate when it holds a regular `header.json`;
-/// one whose header names another format is not a table and is skipped.
 fn tables(
     scope: &Scope,
     entries: &[(PathBuf, EntryKind)],
@@ -769,9 +745,6 @@ fn tables(
     tables
 }
 
-/// The leftovers in `directory`. With `--source`, an interrupted realization
-/// prune is in scope when its name records the source, and an interrupted
-/// table prune when its header binds a `reported` realization.
 fn leftovers(
     scope: &Scope,
     directory: &Path,
@@ -851,7 +824,6 @@ fn leftovers(
 }
 
 impl LeftoverEntry {
-    /// The path the leftover is reported under.
     pub(crate) fn path(&self) -> Option<&Path> {
         self.staging
             .as_deref()
@@ -990,7 +962,6 @@ pub(crate) fn run_to<W: Write>(
     Ok(CommandOutcome::Success)
 }
 
-/// The dictionary cache when requested, then each named analyzer directory.
 fn caches(args: &CorpusDiskArgs) -> Vec<DiskCache> {
     let mut caches = Vec::new();
     if args.caches
@@ -1043,8 +1014,7 @@ fn caches(args: &CorpusDiskArgs) -> Vec<DiskCache> {
     caches
 }
 
-/// Files and their total apparent size under `path`, without following
-/// symbolic links.
+/// Returns `(file_count, apparent_bytes)` under `path` without following symlinks.
 fn count_files(path: &Path) -> io::Result<(u64, u64)> {
     let metadata = fs::symlink_metadata(path)?;
     if !metadata.is_dir() {
@@ -1116,7 +1086,7 @@ fn complete(events: &[DiskEvent]) -> DiskComplete {
     }
 }
 
-/// The snake-case spelling a unit enum serializes to.
+/// Returns the string serialized by a unit enum.
 pub(crate) fn wire<T: serde::Serialize>(value: &T) -> String {
     serde_json::to_value(value)
         .ok()
@@ -1149,7 +1119,6 @@ struct Human<'a> {
 }
 
 impl Human<'_> {
-    /// A path relative to the scanned directory when it is inside it.
     fn short(&self, path: &str) -> String {
         Path::new(path).strip_prefix(self.directory).map_or_else(
             |_| path.to_owned(),

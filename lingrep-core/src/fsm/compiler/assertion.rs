@@ -5,12 +5,12 @@ use super::model::ExprTree as _;
 use super::model::{
     BoundExpr, BoundProgram, DefinitionId, LookDirection, LookPolarity, LookaroundExpr, SourceSpan,
 };
+use crate::fsm::SymbolicAttrValue;
 use crate::fsm::matcher::assertion::{
     AssertionAutomaton, AssertionCatalog, AssertionEdge, AssertionEdgeKind, AssertionOccurrence,
     AssertionProgram, AssertionProgramId, required_attributes,
 };
 use crate::fsm::{AssertionOccurrenceId, LookaroundScope};
-use crate::fsm::{AttrValueType, SymbolicAttrValue};
 use compact_str::CompactString;
 use std::collections::{BTreeMap, BTreeSet};
 use std::mem::size_of;
@@ -691,24 +691,7 @@ fn predicate_owned_bytes(predicate: &[SymbolicAttrValue]) -> Option<usize> {
         .len()
         .checked_mul(size_of::<SymbolicAttrValue>())?;
     for attribute in predicate {
-        let value_bytes = match &attribute.value {
-            AttrValueType::Single(value)
-            | AttrValueType::SetHas(value)
-            | AttrValueType::SetNotHas(value)
-            | AttrValueType::Contains(value)
-            | AttrValueType::NotContains(value) => value.len(),
-            AttrValueType::OneOf(values)
-            | AttrValueType::NotIn(values)
-            | AttrValueType::SetHasAny(values)
-            | AttrValueType::SetNotHasAny(values) => values.iter().try_fold(
-                values
-                    .len()
-                    .checked_mul(size_of::<compact_str::CompactString>())?,
-                |sum, value| sum.checked_add(value.len()),
-            )?,
-            AttrValueType::Regex(regex) | AttrValueType::NotRegex(regex) => regex.as_str().len(),
-        };
-        bytes = bytes.checked_add(value_bytes)?;
+        bytes = bytes.checked_add(attribute.value.owned_bytes()?)?;
     }
     Some(bytes)
 }

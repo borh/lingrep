@@ -425,7 +425,7 @@ fn catalog_diff_compares_published_assignments_over_both_catalogs_examples() {
 }
 
 #[test]
-fn catalog_diff_reports_prepared_corpus_differences_and_refuses_failed_runs() {
+fn catalog_diff_reports_prepared_corpus_differences_and_rejects_failed_runs() {
     use lingrep_core::token_match::{TokenAttributeIndex, TokenInfo};
     let directory = tempfile::tempdir().unwrap();
     let before = directory.path().join("before.lx");

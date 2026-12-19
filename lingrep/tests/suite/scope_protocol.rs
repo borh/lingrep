@@ -39,14 +39,14 @@ fn complete(extra: &[&str]) -> Value {
 }
 
 #[test]
-fn an_unparseable_clause_is_refused_before_any_input_is_read() {
+fn an_unparseable_clause_is_rejected_before_any_input_is_read() {
     let output = run(&["--where", "@document.year >= abc"]);
 
     assert!(!output.status.success());
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(
         stderr.contains("decimal"),
-        "the refusal must say what it wanted: {stderr}"
+        "the error must state the expected value type: {stderr}"
     );
     assert!(
         output.stdout.is_empty(),
@@ -64,11 +64,6 @@ fn an_unscoped_run_reports_no_scope() {
 
 #[test]
 fn direct_input_publishes_its_scope_accounting_in_query_complete() {
-    // The test that crosses the ownership boundary a unit test cannot.
-    // `source_from_events` takes the events by value and the source is moved
-    // into `execute`, so these numbers can only arrive through the observation
-    // handle. A reader-level test passes whether or not the command can reach
-    // them; this one does not.
     let complete = complete(&["--where", "@document.year >= 2010"]);
     let scope = &complete["scope"];
 
@@ -114,10 +109,6 @@ fn the_four_buckets_sum_to_the_whole_corpus_at_both_grains() {
 
 #[test]
 fn two_disjoint_scopes_do_not_partition_the_universe_between_them() {
-    // The point of four buckets. `year < 2010` and `year >= 2010` cannot both
-    // hold, yet their admitted sets do not sum to the corpus: the shortfall is
-    // exactly the two neither-polarity buckets, and a run reporting three
-    // buckets could not state it.
     let early = complete(&["--where", "@document.year < 2010"]);
     let late = complete(&["--where", "@document.year >= 2010"]);
     let unscoped = complete(&[]);
@@ -136,7 +127,7 @@ fn two_disjoint_scopes_do_not_partition_the_universe_between_them() {
     assert_eq!(late_admitted, 2);
     assert!(
         early_admitted + late_admitted < total,
-        "complementary-looking scopes are NOT exhaustive"
+        "complementary-looking scopes are not exhaustive"
     );
     assert_eq!(
         early_admitted + late_admitted + missing + shape,
@@ -147,11 +138,6 @@ fn two_disjoint_scopes_do_not_partition_the_universe_between_them() {
 
 #[test]
 fn a_limited_direct_run_reports_an_observed_prefix_not_a_corpus_denominator() {
-    // The reader runs ahead of the matcher: `next_batch` crosses document
-    // boundaries to fill a batch while the runner can stop inside an earlier
-    // partition. So scope counts at prefix coverage describe what the *reader*
-    // admitted, which is neither the corpus nor the matched prefix — and the
-    // record says so rather than letting a consumer assume.
     let complete = complete(&["--where", "@document.year >= 2010", "--limit", "1"]);
     let scope = &complete["scope"];
 
@@ -178,12 +164,6 @@ fn where_is_rejected_when_given_twice() {
     assert!(!output.status.success());
 }
 
-/// BCCWJ's document metadata is queryable, and one clause means the same
-/// thing over the live distribution and the prepared artifact — the
-/// single-typing-rule invariant (spec D1/D3).
-/// The census the two-zip synthetic distribution has: two sentences in the
-/// FIXED `one` entry (subcorpus `書籍`, sampling `fixed`) and one in the
-/// VARIABLE `solo` entry (subcorpus `新聞`, sampling `variable`).
 #[test]
 fn bccwj_metadata_clauses_select_exactly_their_tree_or_subcorpus() {
     let dictionary = MiniDictionary::new();

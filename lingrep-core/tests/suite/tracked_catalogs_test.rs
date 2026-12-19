@@ -262,6 +262,12 @@ fn every_pattern_catalog_has_a_pinned_guardrail_role() {
         );
 
         assert_eq!(
+            descriptor.regimes.contains(&RuntimeRegime::SpanPaths),
+            source.contains("span("),
+            "{}: the SpanPaths tag must cover every span constraint",
+            descriptor.path
+        );
+        assert_eq!(
             descriptor.regimes.contains(&RuntimeRegime::Relations),
             source.contains("]->"),
             "{}: the Relations tag does not match the catalog's `where` arrows",

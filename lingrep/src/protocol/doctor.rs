@@ -66,13 +66,11 @@ pub enum ProbeKind {
     AnalyzerIdentity,
     Catalog,
     Corpus,
-    /// The catalog bound against the corpus's stored token schema — the
-    /// `/v3` addition, and the reason for the version.
+    /// Binding check of the catalog against the corpus's stored token schema.
     Binding,
 }
 
-/// One referenced attribute the corpus's schema does not carry, named with
-/// its referencing definitions.
+/// Referenced attribute absent from the corpus schema, paired with its referencing definitions.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct UnavailableBindingAttribute {
     pub attribute: String,
@@ -110,11 +108,11 @@ pub enum ProbeEvidence {
         token_count: u64,
     },
     Binding {
-        /// Referenced attributes the corpus cannot supply. The catalog still
-        /// binds; positive tests over them match nothing there.
+        /// Referenced attributes that the corpus cannot supply; positive tests over them match
+        /// nothing.
         unavailable: Vec<UnavailableBindingAttribute>,
-        /// Keys whose absence fails the bind outright — dependency `where`
-        /// clause edges. Non-empty means the probe failed.
+        /// Required dependency edge attributes missing from the corpus; when non-empty, the binding
+        /// probe fails.
         required_missing: Vec<String>,
     },
 }

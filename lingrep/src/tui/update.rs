@@ -898,7 +898,6 @@ mod tests {
             )))
         ));
 
-        // Stale reply from first scroll must not overwrite window or clear pending page id.
         let (model, _) = update(
             ExplorerMessage::KwicWindowLoaded(
                 stale,
@@ -1531,7 +1530,6 @@ mod tests {
         let mut model = make_model();
         model.pattern_draft = "old := [text=犬].".into();
 
-        // Step 1: PatternFileChanged emits a ReloadPatternFile command purely without reading disk.
         let (model, command) = update(
             ExplorerMessage::PatternFileChanged(crate::tui::watcher::PatternFileChanged {
                 path: path.clone(),
@@ -1548,7 +1546,6 @@ mod tests {
             })) if cmd_path == &path
         ));
 
-        // Step 2: PatternFileLoaded(Ok) updates draft and emits StartPattern.
         let (model, command) = update(
             ExplorerMessage::PatternFileLoaded {
                 path: path.clone(),
@@ -1564,7 +1561,6 @@ mod tests {
                 if pattern_text == "new := [text=猫]."
         ));
 
-        // Step 3: PatternFileLoaded(Err) enters Error mode purely.
         let (model, command) = update(
             ExplorerMessage::PatternFileLoaded {
                 path,
@@ -1585,7 +1581,6 @@ mod tests {
         let mut model = make_model();
         model.pattern_draft = "alpha := [text=猫].\nold_only := [text=犬].".into();
 
-        // First pattern catalog run
         let (model, _) = update(ExplorerMessage::Ui(UiMsg::SubmitPattern), model);
         let req0 = model.tasks.pattern.request_id.unwrap();
         let (model, _) = update(
@@ -1599,7 +1594,6 @@ mod tests {
         let alpha_pid = model.patterns.id("alpha").unwrap();
         model.selected_pattern = Some(alpha_pid);
 
-        // Populate Surface and KWIC for the first catalog run
         let (model, _) = update(ExplorerMessage::Ui(UiMsg::TabChange(Tab::Surface)), model);
         let surface_req0 = model.tasks.surface.request_id.unwrap();
         let old_surface = PagedResult::from_rows(&[SurfaceEntry {
@@ -1634,7 +1628,6 @@ mod tests {
             model,
         );
 
-        // Edit and submit a second pattern catalog
         model.mode = AppMode::Viewing {
             tab: Tab::Frequencies,
         };
@@ -1659,7 +1652,6 @@ mod tests {
         assert_eq!(displayed, vec![("alpha", 3), ("beta", 2)]);
         assert_eq!(vm.total_matches, 5);
 
-        // Switching to Surface starts a new request; while loading, stale surface must not leak
         let (model, _) = update(ExplorerMessage::Ui(UiMsg::TabChange(Tab::Surface)), model);
         let surface_req1 = model.tasks.surface.request_id.unwrap();
         let loading_vm = crate::tui::model::derive_viewmodel(&model, 80);
@@ -1685,7 +1677,6 @@ mod tests {
         assert_eq!(vm.surface_entries.len(), 1);
         assert_eq!(vm.surface_entries[0].form, "new-surface");
 
-        // Switching to Context starts a new request; while loading, stale KWIC must not leak
         let (model, _) = update(ExplorerMessage::Ui(UiMsg::TabChange(Tab::Context)), model);
         let kwic_req1 = model.tasks.kwic.request_id.unwrap();
         let loading_vm = crate::tui::model::derive_viewmodel(&model, 80);
@@ -1753,12 +1744,10 @@ mod tests {
             }
             assert_eq!(visited_forward, expected, "forward order for {mode:?}");
 
-            // Clamped at the end
             let (next_model, _) = update(ExplorerMessage::Ui(UiMsg::SelectNextPattern), model);
             model = next_model;
             assert_eq!(model.selected_pattern, Some(expected[2]), "{mode:?}");
 
-            // Walk backward to the start
             let mut visited_backward = Vec::new();
             for _ in 0..2 {
                 let (prev_model, _) = update(ExplorerMessage::Ui(UiMsg::SelectPrevPattern), model);
@@ -1771,7 +1760,6 @@ mod tests {
                 "backward order for {mode:?}"
             );
 
-            // Clamped at the start
             let (prev_model, _) = update(ExplorerMessage::Ui(UiMsg::SelectPrevPattern), model);
             model = prev_model;
             assert_eq!(model.selected_pattern, Some(expected[0]), "{mode:?}");

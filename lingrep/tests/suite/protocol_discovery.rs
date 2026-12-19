@@ -284,8 +284,6 @@ fn derived_schema_rejects_the_wrong_wire_id() {
     assert!(!validator.is_valid(&record));
 }
 
-/// V1 binds the run to the complete analyzer descriptor rather than scattering
-/// partial identity fields across the record.
 #[test]
 fn run_record_publishes_one_complete_analyzer_descriptor() {
     let bytes = std::fs::read("tests/golden/query-run.jsonl").unwrap();

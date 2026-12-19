@@ -121,9 +121,6 @@ fn path_string(path: &Path) -> String {
     path.display().to_string()
 }
 
-/// The preview includes the older-format artifact, the superseded analysis,
-/// and the table bound only to that analysis. It reports their apparent sizes
-/// and keeps the reader-only variant.
 #[cfg(unix)]
 #[test]
 fn a_dry_run_lists_what_would_be_freed_and_deletes_nothing() {
@@ -171,7 +168,6 @@ fn a_dry_run_lists_what_would_be_freed_and_deletes_nothing() {
     }
 }
 
-/// Execution deletes the previewed entries and reports their apparent sizes.
 #[cfg(unix)]
 #[test]
 fn execute_deletes_exactly_the_reported_set() {
@@ -238,8 +234,6 @@ fn execute_deletes_exactly_the_reported_set() {
     );
 }
 
-/// Without a current realization prune deletes nothing unless `--keep` names
-/// what to keep; with `--keep` it keeps that artifact and its table.
 #[test]
 fn a_missing_current_realization_requires_keep() {
     let fixture = siblings();
@@ -248,14 +242,14 @@ fn a_missing_current_realization_requires_keep() {
     write_table(&fixture.other_analyzer, &table);
     fs::remove_dir_all(&fixture.current).unwrap();
 
-    let refused = lingrep()
+    let rejected = lingrep()
         .args(["--json", "corpus", "prune", "--execute", "--dict-path"])
         .arg(fixture.dictionary.path())
         .arg(directory)
         .output()
         .unwrap();
-    assert!(!refused.status.success());
-    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(!rejected.status.success());
+    let stderr = String::from_utf8_lossy(&rejected.stderr);
     assert!(stderr.contains("--keep"), "{stderr}");
     assert!(fixture.other_analyzer.exists() && fixture.other_reader.exists());
     assert!(table.exists());
@@ -279,11 +273,8 @@ fn a_missing_current_realization_requires_keep() {
     assert!(!fixture.other_reader.exists());
 }
 
-/// "Current" follows the analysis inputs: under another reader policy the
-/// default-reader artifact is superseded, and kept by default because it
-/// differs only in the reader.
 #[test]
-fn the_inputs_decide_which_realization_is_kept() {
+fn analysis_inputs_select_which_realization_is_kept() {
     let fixture = siblings();
     let records = run_json(&[
         "corpus".as_ref(),
@@ -304,8 +295,6 @@ fn the_inputs_decide_which_realization_is_kept() {
     assert!(!fixture.other_analyzer.exists());
 }
 
-/// `--include-all-superseded` adds the reader-only variant to the plan, and
-/// executing deletes exactly that plan.
 #[test]
 fn reader_variants_are_deleted_only_with_include_all_superseded() {
     let fixture = siblings();
@@ -338,7 +327,6 @@ fn reader_variants_are_deleted_only_with_include_all_superseded() {
     assert!(fixture.current.exists());
 }
 
-/// The default prune deletes an artifact whose analyzer and reader both differ.
 #[test]
 fn an_analysis_difference_outweighs_a_reader_difference() {
     let fixture = siblings();
@@ -373,7 +361,6 @@ fn an_analysis_difference_outweighs_a_reader_difference() {
     assert!(fixture.other_reader.exists());
 }
 
-/// `--keep` must name a readable realization in the scanned directory.
 #[test]
 fn keep_rejects_a_path_that_is_not_a_scanned_realization() {
     let fixture = siblings();
@@ -388,8 +375,6 @@ fn keep_rejects_a_path_that_is_not_a_scanned_realization() {
     assert_eq!(output.status.code(), Some(2));
 }
 
-/// The removal primitives re-check what the scan classified and delete
-/// nothing that differs from it.
 #[cfg(unix)]
 #[test]
 fn the_removal_primitives_reject_entries_that_differ_from_the_classification() {
@@ -416,9 +401,6 @@ fn the_removal_primitives_reject_entries_that_differ_from_the_classification() {
     assert!(fixture.symlink.join("manifest.json").exists());
 }
 
-/// A realization of edited source content under the same analysis is kept by
-/// default, since a server reading the old content may still serve it, and
-/// deleted with `--include-all-superseded`.
 #[test]
 fn a_source_revision_is_kept_by_default() {
     let fixture = siblings();
@@ -465,9 +447,6 @@ fn attested_copy(fixture: &crate::disk_protocol::Siblings, from: &Path) -> PathB
     attested
 }
 
-/// An externally attested realization is kept as `other_trust` in both prune
-/// modes when the source is missing and `--keep` anchors a locally executed
-/// realization.
 #[test]
 fn another_trust_class_is_kept_when_the_source_is_missing() {
     let fixture = siblings();
@@ -500,9 +479,6 @@ fn another_trust_class_is_kept_when_the_source_is_missing() {
     assert!(fixture.current.exists());
 }
 
-/// A superseded realization that fails the structural validation
-/// `corpus inspect` runs is kept as `damaged` with the validation failure,
-/// and cannot be named by `--keep`.
 #[test]
 fn a_damaged_realization_is_kept_and_cannot_anchor_keep() {
     let fixture = siblings();
@@ -561,9 +537,6 @@ fn read_table(table: &Path, corpus: &Path) -> std::process::Output {
         .unwrap()
 }
 
-/// A count table whose identity a retained explicit-output corpus records is
-/// kept, while the superseded canonical realization of the same identity is
-/// deleted.
 #[test]
 fn a_table_bound_to_a_retained_explicit_output_is_kept() {
     let fixture = siblings();
@@ -591,12 +564,6 @@ fn a_table_bound_to_a_retained_explicit_output_is_kept() {
     crate::support::assert_success(&read_table(&table, &explicit));
 }
 
-/// A table whose files cannot be deleted is renamed to a hidden name before
-/// its deletion fails, and the run stops before the realization it binds.
-/// `corpus disk` reports the hidden directory as an interrupted prune, and once
-/// its files can be deleted a retry deletes it, the other table bound only to
-/// the planned removal, and the realization, and keeps a table whose binding
-/// was already absent.
 #[cfg(unix)]
 #[test]
 fn an_undeletable_table_leaves_an_interrupted_prune_that_a_retry_finishes() {
@@ -721,9 +688,6 @@ fn prune_source(fixture: &crate::disk_protocol::Siblings, extra: &[&str]) -> Vec
     run_json(&args)
 }
 
-/// After an edit and a dictionary change, every realization of the old text is
-/// a source revision, whatever else differs, so the default prune keeps it and
-/// `--include-all-superseded` deletes it.
 #[test]
 fn a_source_revision_is_kept_whatever_else_differs() {
     let fixture = siblings();
@@ -770,9 +734,6 @@ fn a_source_revision_is_kept_whatever_else_differs() {
     assert!(rebuilt.exists());
 }
 
-/// An older-format artifact whose manifest records the current source identity
-/// is deleted by default. One that records another identity, or none, is kept
-/// as `source_unknown`, and deleted with `--include-all-superseded`.
 #[test]
 fn an_older_format_is_deleted_by_default_only_when_it_records_the_current_source() {
     let fixture = siblings();
@@ -848,8 +809,6 @@ fn an_older_format_is_deleted_by_default_only_when_it_records_the_current_source
     assert!(fixture.current.exists());
 }
 
-/// With the source missing nothing can be rebuilt, so the default prune keeps
-/// every realization of it as `source_unknown`, even with `--keep` naming one.
 #[test]
 fn realizations_of_a_missing_source_are_kept_by_default() {
     let fixture = siblings();
@@ -883,11 +842,9 @@ fn realizations_of_a_missing_source_are_kept_by_default() {
     assert!(fixture.current.exists());
 }
 
-/// The hidden directories in `directory` whose names mark an interrupted
-/// prune.
-/// Makes deleting the files under `directory` fail while renaming it still
-/// succeeds. macOS 15 rejects renaming a directory that lacks write
-/// permission (EACCES), so on macOS the files are marked immutable instead.
+/// Makes deleting files under `directory` fail while renaming `directory`
+/// succeeds; on macOS 15, renaming a non-writable directory returns `EACCES`,
+/// so files are marked immutable (`chflags uchg`) instead.
 #[cfg(unix)]
 fn block_deletion(directory: &Path) {
     set_deletion(directory, true);
@@ -916,6 +873,7 @@ fn set_deletion(directory: &Path, blocked: bool) {
     }
 }
 
+/// Returns hidden directories in `directory` left by an interrupted prune.
 fn pruning_leftovers(directory: &Path) -> Vec<PathBuf> {
     let mut found = fs::read_dir(directory)
         .unwrap()
@@ -940,8 +898,6 @@ fn prune_command(fixture: &crate::disk_protocol::Siblings) -> std::process::Outp
         .unwrap()
 }
 
-/// A parent directory that cannot be written fails the prune before any
-/// count table or realization changes.
 #[cfg(unix)]
 #[test]
 fn a_read_only_parent_fails_before_anything_changes() {
@@ -958,10 +914,6 @@ fn a_read_only_parent_fails_before_anything_changes() {
     assert_eq!(crate::disk_protocol::tree_listing(directory), before);
 }
 
-/// A realization whose files cannot be deleted is renamed to a hidden name
-/// before its deletion fails. `corpus build` then publishes a new copy beside
-/// it, `corpus disk` reports the hidden directory as an interrupted prune, and
-/// once its files can be deleted the next prune deletes it.
 #[cfg(unix)]
 #[test]
 fn an_undeletable_artifact_leaves_an_interrupted_prune_that_a_rerun_finishes() {
@@ -1033,9 +985,6 @@ fn an_undeletable_artifact_leaves_an_interrupted_prune_that_a_rerun_finishes() {
     assert!(fixture.current.exists() && fixture.other_reader.exists());
 }
 
-/// A prune killed partway through a deletion leaves a hidden, partly deleted
-/// directory. `corpus build` ignores it, `corpus disk` reports it, and the
-/// next prune deletes it.
 #[test]
 fn an_interrupted_prune_is_ignored_by_build_and_finished_by_the_next_prune() {
     let fixture = siblings();
@@ -1075,9 +1024,6 @@ fn an_interrupted_prune_is_ignored_by_build_and_finished_by_the_next_prune() {
     assert!(fixture.current.exists() && fixture.other_reader.exists());
 }
 
-/// A copy of the current realization under a name that records another
-/// identity, and that sorts before it, is `misnamed`: the correctly named one
-/// stays current and both are kept.
 #[test]
 fn a_misnamed_identical_copy_does_not_displace_the_current_realization() {
     let fixture = siblings();
@@ -1125,9 +1071,6 @@ fn a_misnamed_identical_copy_does_not_displace_the_current_realization() {
     assert_eq!(status(&fixture.current), "current");
 }
 
-/// A realization, older-format artifact or interrupted prune that holds a
-/// file or directory besides the components its manifest lists is kept as
-/// `foreign_entries` in both prune modes, and nothing inside it is deleted.
 #[cfg(unix)]
 #[test]
 fn a_directory_with_foreign_entries_is_kept() {
@@ -1179,8 +1122,6 @@ fn a_directory_with_foreign_entries_is_kept() {
     }
 }
 
-/// The removal primitives delete nothing from a directory that holds an
-/// entry its manifest does not list.
 #[test]
 fn the_removal_primitives_reject_a_directory_with_foreign_entries() {
     use lingrep_corpus::{CorpusArtifact, remove_realization};
@@ -1205,10 +1146,6 @@ fn the_removal_primitives_reject_a_directory_with_foreign_entries() {
     );
 }
 
-/// A prune killed partway through a table deletion leaves a hidden directory.
-/// `ling table` rejects it, `summarize --write-table` writes a new table under
-/// the name it had, `corpus disk` reports it, and the next prune deletes it
-/// before the tables and realizations it plans.
 #[test]
 fn an_interrupted_table_prune_is_rejected_by_readers_and_finished_by_the_next_prune() {
     let fixture = siblings();
@@ -1291,11 +1228,6 @@ fn an_interrupted_table_prune_is_rejected_by_readers_and_finished_by_the_next_pr
     assert!(fixture.current.exists() && fixture.other_reader.exists());
 }
 
-/// A count table bound only to a planned removal that holds a file or
-/// directory besides its components, and an interrupted table prune that
-/// does, are kept as `foreign_entries`, and the realization the table binds
-/// is kept as `kept_table`, so that the table is not left bound to nothing.
-/// Nothing inside them is deleted.
 #[cfg(unix)]
 #[test]
 fn a_table_with_foreign_entries_is_kept_with_the_realization_it_binds() {
@@ -1388,11 +1320,8 @@ fn a_table_with_foreign_entries_is_kept_with_the_realization_it_binds() {
     assert!(fixture.other_analyzer.exists());
 }
 
-/// With the source missing and only older-format artifacts of it left, the
-/// error names the remedies that exist: neither a build nor `--keep` can
-/// anchor it.
 #[test]
-fn a_missing_source_with_only_older_formats_names_the_remedies_that_exist() {
+fn a_missing_source_with_only_older_formats_reports_available_remedies() {
     let fixture = siblings();
     let older = sibling_with_manifest(
         &fixture.current,

@@ -43,7 +43,6 @@ use crate::protocol::query::{
 };
 use crate::terminal::{PresentationProgress, TerminalArbiter};
 
-/// The terminal facts a human renderer reads from the process environment.
 pub(crate) struct TerminalEnv {
     pub(crate) no_color: bool,
     pub(crate) stdout_is_terminal: bool,
@@ -87,7 +86,6 @@ fn human_renderer(args: &MatchesArgs, color_mode: ColorMode, env: &TerminalEnv) 
     )
 }
 
-/// The argument-derived decisions of one `matches` run, made before any input is read.
 struct MatchesPlan {
     inspection: lingrep_core::fsm::Inspection,
     context: usize,
@@ -159,9 +157,8 @@ impl MatchesPlan {
     }
 }
 
-/// The attributes `matches` publishes before `--publish-attribute`, and the
-/// wider set it projects: `surface` for the rendered surface and context, and
-/// the evidence keys under `--evidence`.
+/// Returns `(published_base, projected)` attribute keys: `projected` adds
+/// `surface` and `--evidence` keys.
 fn matches_attributes(
     args: &MatchesArgs,
     output: OutputMode,
@@ -240,7 +237,7 @@ pub(super) fn run_with_writers(
             .filter(|(hit, unit)| valid(hit) && valid(unit))
             .ok_or_else(|| {
                 CliError::InvalidArgs(
-                    "--opportunities needs two emitting definition names HIT/UNIT".into(),
+                    "--opportunities requires two emitting definition names HIT/UNIT".into(),
                 )
             })?;
         Some(OpportunityCounts {
@@ -275,9 +272,6 @@ pub(super) fn run_with_writers(
     let mut compiled = catalog.output;
     compiled.matcher = compiled.matcher.with_overlaps(args.overlaps.into());
 
-    // Parsed before any input is opened: a clause is authored text, so a bad
-    // one is a usage error rather than a run that reads a corpus and then
-    // fails.
     let scope_clause = parse_scope(args.selection.clause.as_deref())?;
     let sample = super::query_support::resolve_query_sample(
         &args.sample,
@@ -413,7 +407,6 @@ pub(super) fn run_with_writers(
             args,
         );
         sink.stored_groups = groups;
-        // The seam itself is `execute`'s; this surface only chooses.
         let selection = if args.raw_matches {
             PolicySelection::Raw
         } else {
@@ -476,15 +469,7 @@ pub(super) fn run_with_writers(
         let ending_corpus = query.corpus.clone();
         if output == OutputMode::Jsonl {
             let retained_matches = sink.publish_retained()?;
-            // `matches` drops nothing, but it does publish the `key` field, so a
-            // record whose declared key could not be projected is published without
-            // one. That is the same unkeyable-record disposition `summarize` counts,
-            // and reporting a hardcoded zero here would have made the absent field
-            // look like "no key was declared".
-            // `offsets_omitted` is only meaningful on a run that declares offsets:
-            // the sink leaves it zero otherwise.
-            // Computed after `publish_retained`, which updates `sink.emitted`
-            // to the retained match count when `--retain` is active.
+            // Compute counters after `publish_retained`, which updates `sink.emitted` to the retained match count.
             let counters = query.metrics.run_counters(
                 sink.emitted,
                 query.metrics.report.policy_stats.records_unkeyed,
@@ -585,13 +570,11 @@ fn original_char_range(
     })
 }
 
-/// The token attributes an evidence word reports, in its field order.
+/// Token attributes reported for each evidence word, in field order.
 const EVIDENCE_ATTRIBUTES: [&str; 7] = [
     "text", "lemma", "norm", "upos", "xpos", "dep.head", "dep.rel",
 ];
 
-/// The sentence and the words a record rests on: the span, every capture, and
-/// every word a graph binding names, in sentence order.
 fn match_evidence(
     sentence: &dyn lingrep_core::token_match::TokenSequence,
     record: &RecordView<'_>,
@@ -695,8 +678,8 @@ struct JsonlRecordFormat<'a> {
 }
 
 impl JsonlRecordFormat<'_> {
-    /// Writes one record as a JSONL line and returns whether the record lost
-    /// its character offsets.
+    /// Writes one JSONL record and returns `true` if expected character offsets
+    /// were unavailable.
     fn write_record<W: Write>(
         &self,
         writer: &mut W,
@@ -748,21 +731,12 @@ struct DirectMatchSink<'a, W> {
     projection: PublishedProjection,
     sequence: u64,
     emitted: u64,
-    /// Whether this run's source derives character offsets at all.
-    ///
-    /// Held so the sink can tell a record that lost its offsets from a run that
-    /// never had any: only the first is worth counting, and counting the second
-    /// would report every record of a Markdown run as an omission.
+    /// True when the source provides character offsets, so missing spans count as omissions.
     char_offsets: bool,
     conllu_spacing: bool,
     offsets_omitted: u64,
     last_committed: Option<CommittedPrefix>,
-    /// Reused serialization scratch for the JSONL record stream.
-    ///
-    /// One buffer for the whole run rather than one allocation per record;
-    /// see [`crate::protocol::write_jsonl_buffered`].
     scratch: Vec<u8>,
-    /// Reused surface text buffer for streaming JSONL publication.
     surface_scratch: String,
     /// The original attribute projection, present when `--evidence` adds fields.
     evidence: Option<Vec<lingrep_core::token_match::AttributeKey>>,
@@ -963,13 +937,6 @@ impl<'a, W: Write> DirectMatchSink<'a, W> {
         Ok(())
     }
 
-    /// The one emission path both publication modes drive.
-    ///
-    /// Taking [`RecordView`] rather than `&Match` or `&PublishedRecord` is what
-    /// keeps it one path: the modes differ only in whether `unit`, `key`, and
-    /// `tags` exist to write, and every other decision here — format, context,
-    /// limit, sequence accounting — is identical. Two copies of this loop would
-    /// be two places for the limit to be checked differently.
     fn publish<'r>(
         &mut self,
         location: &lingrep_core::execution::SentenceLocation,
@@ -1163,7 +1130,7 @@ impl<'a, W: Write> DirectMatchSink<'a, W> {
             }
         }
         if let Some(counts) = &mut self.opportunities {
-            // Scan right to left, processing hits before units at the same start.
+            // Reverse-scan spans so hits (`true > false`) precede units at the same start offset.
             let mut earliest_end = usize::MAX;
             for (_, hit, end) in spans.into_iter().rev() {
                 if hit {
@@ -1185,11 +1152,10 @@ const MAX_RENDERED_CHUNK_BYTES: usize = 4 * 1024 * 1024;
 
 struct RenderedRecords {
     lines: Vec<u8>,
-    /// For each sentence rendered completely: where its lines end in `lines`,
-    /// and how many of its records lost their character offsets.
+    /// `(line_end_byte_offset, offsets_omitted)` for each completely rendered sentence.
     sentences: Vec<(usize, u64)>,
-    /// The failure that ended the run early. The lines its sentence rendered
-    /// before failing follow the last complete sentence in `lines`.
+    /// Rendering error that ended the batch; partial lines from the failing
+    /// sentence follow the last entry in `sentences`.
     error: Option<ExecutionError>,
 }
 
@@ -1452,7 +1418,6 @@ mod tests {
     use super::*;
     use lingrep_core::token_match::TokenInfo;
 
-    /// A counting writer tracking bytes written, write count, and flush count.
     #[derive(Default)]
     struct CountingWriter {
         bytes: Vec<u8>,
@@ -1563,16 +1528,6 @@ mod tests {
         ))
     }
 
-    /// The record stream owes durability at the **logical batch seam**, not at
-    /// each record, and that is where the publication win came from: a
-    /// per-record flush turns every record into its own `write(2)` and defeats
-    /// the writer's buffer. Measured on `patterns/lexicon/pos-distributions.lx` over the
-    /// tracked corpus, per-record flushing cost 5.6s of the run's 6.0s of
-    /// system time and 38% of its wall clock.
-    ///
-    /// Byte-for-byte, the stream is the one `write_jsonl` produced; only the
-    /// flush cadence differs. `matches_jsonl_bytes_are_unchanged_by_buffering`
-    /// below pins the bytes.
     #[test]
     fn matches_jsonl_records_flush_only_at_the_batch_seam() {
         let location = sink_test_location();
@@ -1585,7 +1540,7 @@ mod tests {
                 .expect("published");
             assert_eq!(
                 sink.writer.flushes, 0,
-                "eight records must not ask for eight flushes"
+                "eight records must not trigger eight flushes"
             );
             sink.finish_batch().expect("batch finished");
         }
@@ -1752,9 +1707,6 @@ mod tests {
         }
     }
 
-    /// The buffered record path and the flushing one produce the same bytes.
-    /// Two spellings of the same wire format is exactly how a format silently
-    /// drifts, so this compares them directly rather than trusting review.
     #[test]
     fn matches_jsonl_bytes_are_unchanged_by_buffering() {
         let location = sink_test_location();
@@ -2064,10 +2016,6 @@ mod tests {
             .as_bytes()
     }
 
-    /// The round trip: an artifact this build could have produced is silent.
-    ///
-    /// Without this the notice could be unconditional and the mismatch test
-    /// below would still pass, which would make every prepared run noisy.
     #[test]
     fn an_artifact_built_under_this_token_schema_is_not_reported() {
         let record = analyzer_record("vibrato", "morphology");
@@ -2077,10 +2025,6 @@ mod tests {
         );
     }
 
-    /// The defect this comparison was carrying: a Sudachi artifact was
-    /// measured against the *Vibrato* schema, so every one of them was
-    /// reported as stale and told to rebuild — which would have produced the
-    /// identical artifact and left the notice firing.
     #[test]
     fn a_sudachi_artifact_is_measured_against_the_sudachi_schema() {
         let sudachi = declared_digest("sudachi", "morphology");
@@ -2095,28 +2039,21 @@ mod tests {
         );
     }
 
-    /// An adapter-hosted analyzer declares its schema at handshake time, so
-    /// this build has nothing to compare and must claim nothing.
     #[test]
-    fn an_adapter_hosted_analyzer_draws_no_claim() {
+    fn adapter_hosted_analyzer_emits_no_schema_mismatch() {
         assert_eq!(
             token_schema_mismatch(&analyzer_record("external", "morphology"), &[0; 32]),
             None
         );
     }
 
-    /// A differing schema is reported, and the message names the rebuild.
-    ///
-    /// The recovery is the whole value of the notice: knowing the identities
-    /// differ is useless to a researcher who is not told that `corpus build`
-    /// is what reconciles them.
     #[test]
-    fn an_artifact_built_under_another_token_schema_names_the_rebuild() {
+    fn artifact_with_different_token_schema_reports_corpus_build() {
         let message = token_schema_mismatch(&analyzer_record("vibrato", "morphology"), &[0; 32])
             .expect("a differing token schema must be reported");
         assert!(
             message.contains("corpus build"),
-            "the notice must name the rebuild, got {message}"
+            "the notice must mention corpus build, got {message}"
         );
     }
 
@@ -2446,7 +2383,6 @@ mod tests {
             assert_eq!(round_tripped, owned);
         };
 
-        // Case 1: fully populated with scalar key, context, and evidence narrowing.
         check_case(
             RecordView {
                 witnesses: &[],
@@ -2467,7 +2403,6 @@ mod tests {
             Some(&published_graph_keys),
         );
 
-        // Case 2: lexical key (scalar + segments), no context, no evidence.
         check_case(
             RecordView {
                 witnesses: &[],

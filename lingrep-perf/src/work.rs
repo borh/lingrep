@@ -13,12 +13,14 @@ use lingrep_core::execution::{
 use lingrep_core::fsm::{
     BoundCatalog, CompileLimits, Match, PatternSource, PublishedRecord, compile_catalog,
 };
-use lingrep_core::testing::campaign_sentences::{baseline_sentences, conllu_campaign_sentences};
+use lingrep_core::testing::campaign_sentences::{
+    baseline_sentences, conllu_campaign_sentences, span_campaign_sentences,
+};
 use lingrep_core::testing::catalogs::{
-    CampaignBinding, catalog_campaign_descriptors, tracked_catalog_sources,
+    CampaignBinding, RuntimeRegime, catalog_campaign_descriptors, tracked_catalog_sources,
 };
 use lingrep_core::token_match::{
-    AttributeOrdinal, AttributeValueRef, BoundTokenSentence, TokenSchema,
+    AttributeOrdinal, AttributeValueRef, BoundTokenSentence, TokenSchema, TokenSequence,
 };
 use serde::{Deserialize, Serialize};
 
@@ -197,6 +199,10 @@ fn input_digest(source: &str, sentences: &[(String, BoundTokenSentence)]) -> Str
     for (label, tokens) in sentences {
         hasher.update(b"\x00label\x00");
         hasher.update(label.as_bytes());
+        if !tokens.spans().is_empty() {
+            hasher.update(b"\x00spans\x00");
+            hasher.update(&serde_json::to_vec(tokens.spans()).expect("sentence spans serialize"));
+        }
         for token_index in 0..tokens.len() {
             hasher.update(b"\x00token\x00");
             let token = tokens
@@ -392,13 +398,15 @@ pub fn measure(scope: &ScopeSelection) -> Result<WorkReport, MeasureError> {
             error: error.to_string(),
         })?;
         let matcher = &output.matcher;
-        let binding = catalog_campaign_descriptors()
+        let descriptor = catalog_campaign_descriptors()
             .into_iter()
-            .find(|descriptor| descriptor.path == name)
+            .find(|descriptor| descriptor.path == name);
+        let binding = descriptor
+            .as_ref()
             .map_or(CampaignBinding::UnidicMorphology, |descriptor| {
                 descriptor.binding
             });
-        let (bound, sentences) = match binding {
+        let (bound, mut sentences) = match binding {
             CampaignBinding::UnidicMorphology => {
                 let sentences = baseline_sentences(matcher);
                 let schema = TokenSchema::unidic_morphology();
@@ -446,6 +454,9 @@ pub fn measure(scope: &ScopeSelection) -> Result<WorkReport, MeasureError> {
                 (bound, sentences)
             }
         };
+        if descriptor.is_some_and(|d| d.affected_by(&[RuntimeRegime::SpanPaths])) {
+            sentences.extend(span_campaign_sentences(&bound));
+        }
         let mut work = CatalogWork::default();
         for (ordinal, (label, tokens)) in sentences.iter().enumerate() {
             // Execution and assertion metrics are exposed by separate matcher entry points.

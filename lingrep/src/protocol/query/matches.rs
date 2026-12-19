@@ -66,8 +66,6 @@ impl Serialize for BorrowedSpanIds<'_> {
     }
 }
 
-// A token's wire bytes depend only on its sentence, projection and index.
-// Keep those inputs together so bytes cannot escape to a different projection.
 pub(crate) struct ProjectedTokens<'a> {
     sentence: &'a dyn TokenSequence,
     projection: &'a PublishedProjection,
@@ -97,8 +95,6 @@ impl<'a> ProjectedTokens<'a> {
         spans: impl Iterator<Item = Range<usize>>,
         context: usize,
     ) -> Self {
-        // Two appearances per token did not amortize encoding into a separate
-        // allocation on the POS catalog. Long sentences always stream directly.
         let len = self.sentence.len();
         if (1..=256).contains(&len) {
             let mut needed = 3 * len;

@@ -937,7 +937,7 @@ fn v2_allows_additive_data_fields_but_exactly_enforces_schema_and_event_tags() {
 }
 
 #[test]
-fn corpus_descriptors_are_tagged_and_only_express_honest_stage_availability() {
+fn corpus_descriptors_are_tagged_with_stage_availability() {
     let stdin = CompleteCorpus::Stdin {
         stream_id: "stdin-7".into(),
         observed_content_digest: Some("blake3:abc".into()),
@@ -974,7 +974,7 @@ fn sources_aggregate_state_distinguishes_known_inventory_from_pending() {
 }
 
 #[test]
-fn check_drift_round_trips_and_keeps_the_v2_schema_string() {
+fn check_drift_round_trips_and_keeps_the_v1_schema_string() {
     let envelope = CheckEnvelope::new(CheckEvent::Check(CheckData {
         capture_key_edits: Vec::new(),
         comparison: Vec::new(),
@@ -1021,10 +1021,7 @@ fn check_drift_round_trips_and_keeps_the_v2_schema_string() {
 
     let bytes = jsonl(&envelope);
     let value: serde_json::Value = serde_json::from_slice(bytes.trim_ascii_end()).unwrap();
-    // Additive fields keep the schema string.
     assert_eq!(value["schema"], "lingrep.check/v1");
-    // Each body is an object with a `carriers` key, so the node can absorb a
-    // future additive field without turning an array into an object.
     assert!(value["data"]["drift"][0]["bodies"][0]["carriers"].is_array());
 
     assert_eq!(
@@ -1112,11 +1109,6 @@ fn fixtures() -> Vec<(&'static str, Vec<u8>)> {
                         source_span: span(0, 8),
                     }),
                 }],
-                // Empty, so the byte golden is unchanged by the additive
-                // fields — that byte-compatibility is the point of
-                // `skip_serializing_if` here. The populated shapes are
-                // round-tripped by `check_drift_round_trips_...` below and
-                // the check-command tests.
                 drift: Vec::new(),
                 binding: None,
                 containment: None,
@@ -1290,9 +1282,8 @@ fn prepared_tokenize_event(name: &str) -> serde_json::Value {
 fn span(start: u64, end: u64) -> SourceSpan {
     SourceSpan { start, end }
 }
-/// The wire format uses canonical V1 keys in lexicographic order.
 #[test]
-fn token_attributes_serialize_with_canonical_v8_keys() {
+fn token_attributes_serialize_with_canonical_keys() {
     use std::collections::BTreeMap;
 
     use lingrep_core::token_match::{TokenAttributeIndex, TokenInfo};
@@ -1326,7 +1317,6 @@ fn token_attributes_serialize_with_canonical_v8_keys() {
     assert_eq!(round_tripped, current);
 }
 
-/// A token carrying nothing serializes as an empty object, not as `null`.
 #[test]
 fn absent_attributes_serialize_as_an_empty_map() {
     let attributes = crate::protocol::query::TokenAttributes::from_token(
@@ -1502,11 +1492,6 @@ fn query_match() -> QueryEnvelope {
     }))
 }
 
-/// The same event once policy derived a unit, a key, and a tag from it.
-///
-/// A separate fixture rather than fields on `query_match`: the additive rule
-/// only holds if a record with no derived fields retains its original wire
-/// shape, and one fixture cannot pin both halves.
 fn query_match_derived() -> QueryEnvelope {
     let mut envelope = query_match();
     let QueryEvent::Match(matched) = &mut envelope.event else {
@@ -1640,8 +1625,6 @@ fn valid_query_complete_with(
     envelope
 }
 
-/// Both contracts must be reachable by id, or `schema` and `describe`
-/// cannot discover them and the command's output is undocumented.
 #[test]
 fn both_attribute_contracts_are_registered() {
     use crate::protocol::ContractId;
@@ -1660,11 +1643,6 @@ fn both_attribute_contracts_are_registered() {
     }
 }
 
-/// The JSONL stream is four phases in a fixed order: one scope record,
-/// zero or more lexicon projection records, one record for every declared
-/// schema attribute, then zero or more exclusions. The schema-sized phase is
-/// what makes "every attribute is reported" a contract rather than an
-/// implementation accident.
 #[test]
 fn the_attributes_stream_declares_one_scope_and_a_complete_schema_phase() {
     use crate::protocol::ContractId;
@@ -1693,9 +1671,6 @@ fn the_attributes_stream_declares_one_scope_and_a_complete_schema_phase() {
     );
 }
 
-/// `envelope_schema` rewrites `/properties/schema` and fails without it,
-/// so the envelope must be a struct carrying `schema`, not an alias for
-/// the event enum. Building the contract is what proves it.
 #[test]
 fn the_attributes_envelope_carries_its_schema_property() {
     use crate::protocol::ContractId;
@@ -1712,14 +1687,6 @@ fn the_attributes_envelope_carries_its_schema_property() {
     );
 }
 
-/// A closed pipe must stay an I/O failure, not a serialization one.
-///
-/// The distinction is not cosmetic: [`crate::protocol::OutputError::is_broken_pipe`]
-/// is what selects the typed `broken_pipe` diagnostic over a reported
-/// serialization defect, and a run that ends on a closed stdout is the ordinary
-/// case of piping JSONL into `head`. Serializing the record straight into the
-/// writer instead of through the scratch buffer hands `serde_json` the error
-/// first, which wraps it and loses the distinction — this is what reports that.
 #[test]
 fn a_closed_pipe_during_record_serialization_stays_a_broken_pipe() {
     use crate::protocol::{OutputError, write_jsonl_buffered};

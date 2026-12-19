@@ -39,7 +39,6 @@ use crate::commands::query_source::BoxQuerySource;
 use crate::commands::query_support::build_worker_pool;
 use crate::error::CliError;
 
-/// The format of a direct root, with stdin (`-`) treated as no path.
 fn direct_format(args: &QueryInputArgs) -> CorpusFormat {
     let root = args.root.as_deref().filter(|path| *path != Path::new("-"));
     resolve_input_format(root, args.input_format)
@@ -58,20 +57,17 @@ enum InputSpec {
 }
 
 enum DirectAnalysis {
-    /// The plan is built once, so every execution and sample shares one
-    /// protected-surface table.
+    /// Shared across executions and samples to reuse one protected-surface table.
     Vibrato {
         plan: Arc<VibratoPlan>,
-        /// The plan's schema extended with the source annotations a TEI
-        /// root carries, as `ling matches` binds it; `None` for other formats.
+        /// Plan schema extended with TEI source annotations; `None` for non-TEI formats.
         tei_annotations: Option<TokenSchema>,
     },
-    /// The source supplies its own tokens in this schema, as CoNLL-U does.
+    /// Schema for pretokenized inputs such as CoNLL-U.
     Pretokenized(TokenSchema),
 }
 
-/// The schema a direct scan binds, the analyzer name binding diagnostics
-/// use, and the tokenizer with whether it adds TEI annotations.
+/// Direct-scan schema, diagnostic schema name, and optional Vibrato plan with TEI-annotation flag.
 type DirectBinding<'a> = (TokenSchema, String, Option<(&'a VibratoPlan, bool)>);
 
 impl DirectAnalysis {
@@ -328,9 +324,8 @@ impl InteractiveExecution {
         !matches!(self.input, InputSpec::Direct { root: None, .. })
     }
 
-    /// Validate the selected source before an interactive caller mutates the
-    /// terminal. Detail rescans still reopen it so each scan observes a fresh,
-    /// canonical source.
+    /// Validates that the source can be opened before an interactive caller enters raw terminal
+    /// mode; later scans still reopen it.
     pub(crate) fn preflight(&self) -> Result<(), CliError> {
         if !self.is_reopenable() {
             return Err(CliError::InvalidArgs(
@@ -483,9 +478,6 @@ impl InteractiveExecution {
     {
         let pool = build_worker_pool(self.config.workers)?;
         let division_kinds = matcher.lookaround_division_kinds();
-        // Either source is opened after binding, because its rows are projected
-        // through the bound catalog. A prepared artifact binds to its stored
-        // schema, which depends on the analyzer that wrote it.
         let (source, schema, bound, plan) = match &self.input {
             InputSpec::Prepared { artifact } => {
                 let artifact = CorpusArtifact::open(artifact)?;
@@ -514,9 +506,7 @@ impl InteractiveExecution {
             }
         };
         let limits = self.config.limits;
-        // Lanes rather than one session, for the same reason `matches` uses
-        // them: this pool is idle while tokenization runs, and an interactive
-        // surface is the one that feels it.
+        // Run tokenization across `pool` workers via `AnalyzerLanes` instead of a single session.
         let binding: AnalysisBinding<Box<dyn AnalyzerSession + '_>> = match plan {
             None => AnalysisBinding::Prepared(schema),
             Some((plan, false)) => AnalysisBinding::Session(Box::new(AnalyzerLanes::new(
@@ -550,8 +540,8 @@ impl InteractiveExecution {
         .map_err(CliError::from)
     }
 
-    /// Opens the direct source with `projection` selecting the attributes
-    /// kept from pretokenized rows. Stdin opens once.
+    /// Opens the direct source with `projection` for pretokenized rows; fails if stdin was already
+    /// opened.
     fn open_direct(
         &self,
         division_kinds: Vec<compact_str::CompactString>,
@@ -632,8 +622,6 @@ fn prepared_source(
     Ok(Box::new(open_prepared_sentence_stream(artifact, &spec)?))
 }
 
-/// Binds `matcher` to `schema`, projecting the attributes it executes on and
-/// the surface attributes `schema` carries for the rendered views.
 fn bind(
     matcher: &CompiledCatalog,
     schema: &TokenSchema,
@@ -668,8 +656,6 @@ fn test_config() -> ExecutionCliConfig {
     }
 }
 
-/// An execution over the tracked CoNLL-U fixture, opened the way `explore`
-/// opens a root named on the command line.
 #[cfg(test)]
 pub(crate) fn conllu_test_execution() -> Arc<InteractiveExecution> {
     let input = QueryInputArgs {
@@ -690,8 +676,6 @@ pub(crate) fn direct_test_execution(text: &str) -> (tempfile::TempDir, Arc<Inter
     direct_test_execution_of("fixture.md", None, text)
 }
 
-/// An execution over one file named `file_name` holding `text`, read as
-/// `input_format` and tokenized by the miniature dictionary.
 #[cfg(test)]
 fn direct_test_execution_of(
     file_name: &str,
@@ -849,8 +833,6 @@ mod tests {
             "{error}"
         );
     }
-    /// Records every published match with its sentence, so two scans can be
-    /// compared on complete `Match` values.
     #[derive(Default)]
     struct RecordedMatches(Vec<(u64, lingrep_core::fsm::Match)>);
 
@@ -888,7 +870,7 @@ mod tests {
     }
 
     #[test]
-    fn prepared_scans_bind_the_schema_the_artifact_stores() {
+    fn prepared_scans_bind_stored_artifact_schema() {
         let directory = tempfile::tempdir().expect("temporary artifact directory");
         let request = crate::commands::corpus::BuildRequest {
             root: PathBuf::from(concat!(
@@ -970,10 +952,8 @@ mod tests {
         assert_eq!(spans, [(0, 0, 1)]);
     }
 
-    /// Runs the `ling matches` session over `input`, or over `corpus` when
-    /// given, and records every published match with its sentence. The session
-    /// binds the attributes an explore scan binds over `schema`, because bound
-    /// graph nodes carry the projected attributes.
+    /// Runs a `ling matches` session with the same attribute projection as `explore` so bound
+    /// graph nodes match.
     fn matches_session_scan(
         input: &QueryInputArgs,
         corpus: Option<&Path>,

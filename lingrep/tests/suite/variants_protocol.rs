@@ -62,16 +62,8 @@ fn variants_json(target: &Path) -> Vec<serde_json::Value> {
     parse_jsonl(&output.stdout)
 }
 
-/// Two artifacts over one directory tree, read under different readers, are a
-/// **reader** difference with no analyzer difference.
-///
-/// This is the case `--input-format` creates and the BCCWJ reader will make
-/// routine: one tree read two ways is two correct artifacts. Without reader in
-/// the dimension list `variants` would show two siblings and be unable to say
-/// what distinguished them — the reader is not in the analyzer record, so it
-/// would report nothing at all.
 #[test]
-fn two_readers_over_one_tree_are_a_reader_difference_with_no_analyzer_difference() {
+fn two_readers_over_one_tree_report_only_a_reader_difference() {
     let dictionary = MiniDictionary::new();
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().join("corpus");
@@ -91,7 +83,7 @@ fn two_readers_over_one_tree_are_a_reader_difference_with_no_analyzer_difference
     assert_eq!(
         artifacts.len(),
         2,
-        "two readers over one tree are two artifacts"
+        "two readers over one tree produce two artifacts"
     );
 
     let records = variants_json(&artifacts[0]);
@@ -108,8 +100,6 @@ fn two_readers_over_one_tree_are_a_reader_difference_with_no_analyzer_difference
     assert_eq!(other["data"]["same_source"], true);
 }
 
-/// Given an artifact, differences are relative to it, and the reference itself
-/// reports no differences.
 #[test]
 fn an_artifact_argument_makes_every_difference_relative_to_it() {
     let dictionary = MiniDictionary::new();
@@ -136,8 +126,6 @@ fn an_artifact_argument_makes_every_difference_relative_to_it() {
     );
 }
 
-/// Given a source, there is no reference; realizations are reported on their
-/// own terms.
 #[test]
 fn a_source_argument_reports_realizations_without_a_reference() {
     let dictionary = MiniDictionary::new();
@@ -154,18 +142,6 @@ fn a_source_argument_reports_realizations_without_a_reference() {
     assert_eq!(complete["data"]["reported"], 1);
 }
 
-/// A **directory** source root reports its realizations, which sit beside it.
-///
-/// `canonical_artifact_path` names every realization with `with_file_name`, so
-/// a directory root's artifacts land in the root's *parent* — never inside it.
-/// The scan reads the parent, not the target itself, which would answer zero
-/// for every directory root — the same answer "none exist" gives.
-///
-/// This is not a corner. A BCCWJ distribution is a directory, so is every
-/// Markdown corpus, and every source-argument test above happens to use a file
-/// — which is how the gap survived. The assertion that the root stays empty is
-/// half the test: it pins *why* scanning the root was wrong, not just that a
-/// realization is now found.
 #[test]
 fn a_directory_source_root_reports_the_realizations_beside_it() {
     let dictionary = MiniDictionary::new();
@@ -174,8 +150,6 @@ fn a_directory_source_root_reports_the_realizations_beside_it() {
     fs::create_dir(&root).unwrap();
     fs::write(root.join("a.md"), "猫。\n").unwrap();
 
-    // Two readers over one tree: two correct realizations of one directory,
-    // which is what `--input-format` and the BCCWJ reader make routine.
     for sections in ["references", "references,appendix"] {
         let output = crate::support::corpus_build_command(dictionary.path())
             .args(["--md-exclude-sections", sections])
@@ -192,7 +166,7 @@ fn a_directory_source_root_reports_the_realizations_beside_it() {
     );
     assert!(
         artifact_directories(&root).is_empty(),
-        "and never inside it, which is what the old scan read"
+        "realizations must not land inside the root"
     );
 
     let records = variants_json(&root);
@@ -209,8 +183,6 @@ fn a_directory_source_root_reports_the_realizations_beside_it() {
     assert_eq!(complete["data"]["reported"], 2);
 }
 
-/// A capped run reports the complete count. Showing three of forty and saying
-/// "three" would be a different, wrong answer.
 #[test]
 fn a_limit_caps_detail_and_never_the_reported_total() {
     let dictionary = MiniDictionary::new();
@@ -251,11 +223,8 @@ fn a_limit_caps_detail_and_never_the_reported_total() {
     );
 }
 
-/// A damaged sibling is a diagnostic, and the realizations beside it are still
-/// reported. Anything else turns one bad directory into an unanswerable
-/// question.
 #[test]
-fn an_unreadable_realization_is_a_diagnostic_and_does_not_stop_the_report() {
+fn an_unreadable_realization_emits_a_diagnostic_and_does_not_stop_the_report() {
     let dictionary = MiniDictionary::new();
     let directory = tempfile::tempdir().unwrap();
     let source = directory.path().join("source.md");
@@ -284,10 +253,6 @@ fn an_unreadable_realization_is_a_diagnostic_and_does_not_stop_the_report() {
     );
 }
 
-/// Run from the corpus's own directory, with the root spelled as a bare
-/// relative name. `Path::parent` answers `Some("")` there, and an
-/// `unwrap_or(".")` fallback does not fire — the command failed outright with
-/// "cannot scan  for prepared realizations".
 #[test]
 fn a_bare_relative_target_scans_the_current_directory() {
     let dictionary = MiniDictionary::new();
@@ -314,7 +279,6 @@ fn a_bare_relative_target_scans_the_current_directory() {
     }
 }
 
-/// The same for `corpus build`: its destination resolution scans the same way.
 #[test]
 fn a_bare_relative_root_builds_and_then_reuses() {
     let dictionary = MiniDictionary::new();
@@ -368,8 +332,6 @@ fn corpus_compare_is_not_a_subcommand() {
     );
 }
 
-/// The contract is discoverable, which is what makes it usable without reading
-/// the source.
 #[test]
 fn the_variants_contract_appears_in_schema_discovery() {
     let index = lingrep_without_dictionary()
@@ -410,10 +372,6 @@ fn sibling_with_manifest(
     path
 }
 
-/// `--prune` deletes only artifacts of this source written in an earlier
-/// format than this build reads. Every artifact this build opens survives,
-/// whatever its identity or name generation, and so do newer formats, other
-/// sources, non-canonical names and symlinks.
 #[cfg(unix)]
 #[test]
 fn prune_deletes_only_older_format_artifacts_of_the_source() {
