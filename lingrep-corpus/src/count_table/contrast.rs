@@ -1,4 +1,4 @@
-//! Ranks a pattern's entries by how differently two document scopes use them.
+//! Ranks a pattern's entries by their frequency difference between two document scopes.
 //!
 //! The score is the two-cell log-likelihood of UCREL's calculator
 //! (<https://ucrel.lancs.ac.uk/llwizard.html>): for counts `a` and `b` in
@@ -17,7 +17,7 @@ use super::{
     EntryId, cancelled_or, check_cancellation, corrupt,
 };
 
-/// Occurrences in one scope and the admitted documents holding at least one.
+/// Occurrence count in one scope and count of admitted documents containing at least one occurrence.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ScopeCount {
     pub count: u64,
@@ -32,8 +32,9 @@ pub enum Direction {
     Equal,
 }
 
-/// The comparison of one count across two scopes. Every value is `None`
-/// when either scope admits no tokens, except the rate of a scope that does.
+/// Comparison of one count across two scopes. Every field is `None` when
+/// either scope admits zero tokens, except `rates_per_million` for a scope
+/// that admits tokens.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Contrast {
     pub rates_per_million: [Option<f64>; 2],
@@ -115,8 +116,8 @@ pub enum ScopeRelation {
     Identical,
 }
 
-/// Two scopes over one table: what each admits and what both admit. Only
-/// [`CountTable::scopes`] builds one, and only that table ranks with it.
+/// Two scopes over one [`CountTable`]. Built only by [`CountTable::scopes`]
+/// and valid only with the table that created it.
 ///
 /// ```compile_fail
 /// fn relabel(scopes: &mut lingrep_corpus::Scopes) {
@@ -132,13 +133,13 @@ pub struct Scopes {
 }
 
 impl Scopes {
-    /// What the first and the second scope admit.
+    /// Admission totals for the first and second scopes.
     #[must_use]
     pub fn admission(&self) -> [Admission; 2] {
         self.admission
     }
 
-    /// What both scopes admit.
+    /// Admission totals for documents admitted by both scopes.
     #[must_use]
     pub fn shared(&self) -> Admission {
         self.shared
@@ -154,8 +155,8 @@ impl Scopes {
     }
 }
 
-/// One entry's counts in both scopes, its count in the documents both admit,
-/// and their comparison.
+/// Counts for one entry in each scope, in documents admitted by both scopes,
+/// and their contrast.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ContrastRow {
     pub entry: u32,
@@ -172,8 +173,6 @@ pub struct RankedContrast {
     pub rows: Vec<ContrastRow>,
 }
 
-/// The ranking order: descending G², with `None` last; then descending
-/// occurrences in both scopes together; then entry order.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 struct ContrastOrder {
     undefined: bool,
@@ -196,7 +195,6 @@ impl ContrastOrder {
         }
     }
 
-    /// The G² this order was built from; 0 when it is undefined.
     fn score(&self) -> f64 {
         f64::from_bits(u64::MAX - self.inverted_score)
     }
@@ -215,13 +213,14 @@ fn row(entry: u32, scopes: [ScopeCount; 2], shared: ScopeCount, tokens: [u64; 2]
     }
 }
 
-/// A value no smaller than the G² of any entry that occurs at most `total`
-/// times in each scope, for scopes that both admit tokens.
+/// Upper bound on G² for any entry occurring at most `total` times in each
+/// scope, when both scopes admit tokens.
 ///
-/// G² is convex in the two counts, so over `0..=total` in each it is largest
-/// at a corner. With `N = N1 + N2`, the corners score `2 total ln(N / N1)`,
-/// `2 total ln(N / N2)` and `2 total ln(N² / (4 N1 N2))`, and the last never
-/// exceeds both of the others. The margin covers rounding in [`Contrast::of`].
+/// G² is convex in the two counts, so its maximum over `0..=total` in each
+/// count lies at a corner: with `N = N1 + N2`, the corners score
+/// `2 total ln(N / N1)`, `2 total ln(N / N2)`, and `2 total ln(N² / (4 N1 N2))`,
+/// where the last never exceeds both others. The `1e-9` factor covers floating-point
+/// rounding in [`Contrast::of`].
 fn score_bound(total: u64, tokens: [u64; 2]) -> f64 {
     let all = tokens[0] as f64 + tokens[1] as f64;
     let smaller = tokens[0].min(tokens[1]) as f64;
@@ -229,11 +228,11 @@ fn score_bound(total: u64, tokens: [u64; 2]) -> f64 {
 }
 
 impl CountTable {
-    /// What each of two masks admits and what both admit.
+    /// Computes admission totals and overlap relation for two masks over this table.
     ///
     /// # Errors
     ///
-    /// A mask built for another table.
+    /// Returns an error if either mask was built for a different table.
     pub fn scopes(&self, masks: [&DocumentMask; 2]) -> Result<Scopes, CountTableError> {
         let first = self.admission(masks[0])?.0;
         let second = self.admission(masks[1])?.0;
@@ -305,8 +304,6 @@ impl CountTable {
             .then(|| ContrastOrder::of(&row(entry.0, scopes, shared, tokens))))
     }
 
-    /// Visits, block by block, the ranking keys of every entry of `pattern`
-    /// that occurs in either scope.
     fn contrast_blocks(
         &self,
         pattern: usize,
@@ -341,13 +338,14 @@ impl CountTable {
         Ok(entries)
     }
 
-    /// Every entry of `pattern` occurring in either scope, ranked by G², cut
-    /// to the first `limit`.
+    /// Returns up to `limit` entries of `pattern` that occur in either scope,
+    /// ordered by descending G² (`None` last), descending combined occurrences,
+    /// and ascending entry ID.
     ///
     /// # Errors
     ///
-    /// Scopes built for another table, a corrupt table, or
-    /// [`CountTableError::Cancelled`] once `cancellation` is raised.
+    /// Returns an error if `scopes` was built for another table, the table is
+    /// corrupt, or `cancellation` is set ([`CountTableError::Cancelled`]).
     pub fn contrast_top(
         &self,
         pattern: usize,
@@ -357,8 +355,7 @@ impl CountTable {
     ) -> Result<RankedContrast, CountTableError> {
         let tokens = scopes.tokens();
         if tokens.contains(&0) {
-            // No score is defined, so the order is by occurrences and no
-            // score bound applies.
+            // G² is undefined with an empty scope; score_bound requires both token counts to be nonzero.
             return self.contrast_top_of_every_entry(pattern, scopes, limit, cancellation);
         }
         if scopes.table != self.instance {
@@ -433,7 +430,6 @@ impl CountTable {
         })
     }
 
-    /// How many of `entries` occur in a document either scope admits.
     fn entries_in_either_scope(
         &self,
         entries: std::ops::Range<usize>,
@@ -441,7 +437,7 @@ impl CountTable {
         cancellation: &CancellationFlag,
     ) -> Result<u64, CountTableError> {
         if bits.iter().all(|admitted| *admitted != 0) {
-            // Every entry occurs in at least one document.
+            // Every table entry occurs in at least one document.
             return Ok(entries.len() as u64);
         }
         let offsets = self.u64s(&self.entry_pair_offsets)?;
@@ -479,15 +475,15 @@ impl CountTable {
         Ok(found)
     }
 
-    /// Every entry of `pattern` occurring in either scope in
-    /// [`Self::contrast_top`]'s order, ordered through sorted runs that
-    /// reserve their files from `budget`.
+    /// Streams every entry of `pattern` occurring in either scope in
+    /// [`Self::contrast_top`] order. Sorted runs spill according to `policy`
+    /// and reserve temporary space from `budget`.
     ///
     /// # Errors
     ///
-    /// Scopes built for another table, a corrupt table, temporary storage
-    /// beyond `budget`, or [`CountTableError::Cancelled`] once
-    /// `cancellation` is raised.
+    /// Returns an error if `scopes` was built for another table, the table is
+    /// corrupt, temporary storage exceeds `budget`, or `cancellation` is set
+    /// ([`CountTableError::Cancelled`]).
     pub fn ranked_contrast_rows<'a>(
         &self,
         pattern: usize,

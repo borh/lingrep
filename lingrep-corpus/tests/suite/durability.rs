@@ -1,19 +1,7 @@
 #![allow(clippy::panic)]
-//! Every artifact generation and identity scheme this package claims to read,
-//! proved against a stored artifact rather than against prose.
+//! Durability tests against checked-in corpus artifacts for every supported generation and identity scheme.
 //!
-//! A durability promise is worth nothing as documentation. These fixtures are
-//! bytes on disk that were published by a real build; the tests open, inspect
-//! and query each one. Retiring a fixture is governed by
-//! `scripts/check-durability-fixtures.sh`, which requires the same change to
-//! add a correspondingly named migration module.
-//!
-//! Regenerate with:
-//!
-//! ```text
-//! cargo test -p lingrep-corpus --test suite -- durability::regenerate_fixtures \
-//!     --ignored --exact
-//! ```
+//! Retiring a fixture requires a matching migration module enforced by `scripts/check-durability-fixtures.sh`; regenerate current-generation fixtures with `cargo test -p lingrep-corpus --test suite -- durability::regenerate_fixtures --ignored --exact`.
 
 use std::{fs, path::Path, path::PathBuf, sync::Arc};
 
@@ -34,14 +22,8 @@ fn fixture_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/durability")
 }
 
-/// Every generation-and-scheme pair the lingrep reader admits.
 const RETAINED: &[&str] = &["g3-a1"];
 
-/// The descriptor a durability fixture is built with.
-///
-/// `VibratoPlan::descriptor_for` is the production construction path — the
-/// same function `lingrep-web` and `corpus build` reach. Its only synthetic input is
-/// the dictionary digest, which no test can supply honestly anyway.
 fn fixture_descriptor() -> lingrep_core::analysis::AnalyzerDescriptor {
     VibratoPlan::descriptor_for(
         *blake3::hash(b"lingrep-corpus/durability-fixture-dictionary/v1").as_bytes(),
@@ -65,18 +47,16 @@ fn every_retained_generation_and_scheme_is_present() {
 }
 
 #[tokio::test]
-async fn every_retained_fixture_opens_inspects_and_answers_a_query() {
+async fn every_retained_fixture_opens_verifies_and_yields_tokens() {
     for name in RETAINED {
         let path = fixture_root().join(name);
         let artifact = CorpusArtifact::open(&path)
             .unwrap_or_else(|error| panic!("durability fixture {name} does not open: {error}"));
 
-        // Inspect: the recorded facts a reader depends on.
         assert_eq!(artifact.identity_scheme(), expected_scheme(name), "{name}");
         assert!(artifact.sentence_count() > 0, "{name}");
         assert!(artifact.document_count() > 0, "{name}");
 
-        // Token format and artifact generation are independent version axes.
         let tokens = fs::read(path.join("tokens.v1.zst")).unwrap();
         assert_eq!(
             &tokens[0..8],
@@ -89,7 +69,6 @@ async fn every_retained_fixture_opens_inspects_and_answers_a_query() {
             "{name}"
         );
 
-        // Performs full component verification, which `open` omits.
         let report = artifact
             .verify_integrity()
             .await
@@ -107,8 +86,6 @@ async fn every_retained_fixture_opens_inspects_and_answers_a_query() {
             "{name}"
         );
 
-        // One schema-bound query: the artifact is not merely readable, it
-        // answers.
         let schema = artifact.token_schema().unwrap();
         let projection = schema
             .bind_projection(schema.keys().iter().cloned())
@@ -118,7 +95,6 @@ async fn every_retained_fixture_opens_inspects_and_answers_a_query() {
             .next_batch(&ExecutionLimits::default())
             .unwrap()
             .unwrap_or_else(|| panic!("durability fixture {name} yielded no sentences"));
-        // A projection-bound prepared source yields bound token sentences.
         let lingrep_core::execution::ExecutionBatch::BoundTokenized { sentences, .. } = batch
         else {
             panic!("{name}: a bound prepared source yields bound tokenized sentences");
@@ -133,21 +109,14 @@ async fn every_retained_fixture_opens_inspects_and_answers_a_query() {
     }
 }
 
-/// A fixture must carry a descriptor a production build could emit.
-///
-/// `AnalyzerRecord::vibrato_fixture()` is hand-assembled from digests no
-/// adapter produces. An artifact carrying it proves the storage layout works
-/// and proves nothing about the descriptor comparison these fixtures exist to
-/// protect — the comparison would be against a value that can never appear on
-/// the other side.
 #[test]
 fn no_retained_fixture_was_built_from_the_storage_fixture_record() {
-    let refused = AnalyzerRecord::vibrato_fixture().semantic_identity;
+    let rejected = AnalyzerRecord::vibrato_fixture().semantic_identity;
     for name in RETAINED {
         let artifact = CorpusArtifact::open(&fixture_root().join(name)).unwrap();
         let recorded = &artifact.analyzer().semantic_identity;
         assert_ne!(
-            recorded, &refused,
+            recorded, &rejected,
             "{name} was built from AnalyzerRecord::vibrato_fixture()"
         );
         assert_ne!(recorded, &"00".repeat(32), "{name} records a null analyzer");
@@ -183,8 +152,6 @@ fn expected_scheme(name: &str) -> IdentityScheme {
     }
 }
 
-/// Rebuilds fixtures for the current generation from scratch. Older fixtures
-/// are immutable evidence and must never be rewritten by the current writer.
 #[tokio::test]
 #[ignore = "writes tracked fixtures; run explicitly to regenerate"]
 async fn regenerate_fixtures() {

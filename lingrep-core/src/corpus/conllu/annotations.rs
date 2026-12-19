@@ -407,7 +407,7 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
     #[test]
-    fn key_discovery_agrees_with_inspection_for_fallbacks_and_packed_fields() {
+    fn key_discovery_matches_inspection_for_fallbacks_and_packed_fields() {
         let feats = ["Number=Plur,Sing", "Unknown", "Person[psor]=3"].map(CompactString::new);
         let misc = [
             "Flag",

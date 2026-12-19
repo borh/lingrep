@@ -1,16 +1,6 @@
 // Exempt test code from the workspace panic deny-floor (see docs/lint-policy.md).
 #![allow(clippy::panic)]
-//! Execution of the ordered policy program.
-//!
-//! The operand restriction and self-exclusion have each been lost once in
-//! design drafts, so they are checked directly rather than left to emerge from
-//! a verb's behaviour.
-//!
-//! These fixtures compile real catalogs and run them over real tokens, unlike
-//! `policy_engine_test`'s hand-built policies. The program is bound at compile
-//! time, so a hand-built `CatalogPolicy` cannot carry one — `install_program`
-//! is the compiler's, and every subject and operand here is a name only a
-//! compilation can resolve.
+//! Execution tests for compiled ordered policy programs.
 
 use lingrep_core::fsm::policy_program::{DefId, Overlaps};
 use lingrep_core::fsm::{
@@ -23,11 +13,6 @@ use crate::policy_helpers::{
     tokens_with_orth, tokens_with_orth_and_pos,
 };
 
-// --- the reserved `sentence_end` anchor ---------------------------------------
-//
-// This anchor measures the raw sentence end; every other anchor is derived.
-
-/// The reserved anchor is the token count.
 #[test]
 fn the_sentence_end_anchor_is_the_raw_token_count() {
     let source = "p := [text=猫].\n\
@@ -44,7 +29,6 @@ fn the_sentence_end_anchor_is_the_raw_token_count() {
     );
 }
 
-/// `within` measures backwards from the same position.
 #[test]
 fn the_sentence_end_anchor_measures_a_within_distance() {
     let source = "p := [text=猫].\n\
@@ -57,10 +41,8 @@ fn the_sentence_end_anchor_measures_a_within_distance() {
     );
 }
 
-/// It needs no `anchor:` declaration, so catalogs without derived anchors can
-/// still name the raw sentence end explicitly.
 #[test]
-fn the_sentence_end_anchor_needs_no_declaration() {
+fn the_sentence_end_anchor_requires_no_declaration() {
     let matcher = matcher_for(
         "p := [text=猫].\n\
          policy\n  admit @p terminal: {exact: true, anchor: sentence_end}.\nend\n",
@@ -71,14 +53,6 @@ fn the_sentence_end_anchor_needs_no_declaration() {
     );
 }
 
-/// Resolving it never calls `AnchorPositions::get`, so positions from a
-/// structurally different catalog cannot make it fail.
-///
-/// Asserting "no declarations, and publication succeeded" would prove nothing:
-/// a catalog with no declared anchor has nothing for `get` to reject either
-/// way. Mismatched positions discriminate — the reserved
-/// anchor still succeeds, and a *declared* anchor under the same positions
-/// fails with `CatalogMismatch`, which is the control.
 #[test]
 fn the_reserved_anchor_bypasses_anchor_positions_entirely() {
     let tokens = tokens_with_orth_and_pos(&[("猫", "NOUN"), ("。", "PUNCT")]);
@@ -114,12 +88,8 @@ fn the_reserved_anchor_bypasses_anchor_positions_entirely() {
     );
 }
 
-/// Declaring it is an error, not a shadow.
-///
-/// Under shadowing, which meaning a statement got would depend on declaration
-/// order — correct in the compiler and unlearnable at the desk.
 #[test]
-fn declaring_the_reserved_anchor_is_refused() {
+fn declaring_the_reserved_anchor_is_rejected() {
     let diagnostics = crate::policy_helpers::compile_errors(
         "anchor: {name: \"sentence_end\", exclude: \"X\"}\n\
          max_nesting: {depth: 0, witness: [\"これは重要である|。\"], \
@@ -135,11 +105,6 @@ fn declaring_the_reserved_anchor_is_refused() {
     );
 }
 
-/// A declared anchor stays unreferenced when only the reserved name is used.
-///
-/// The reserved name resolves without a declaration, so it must not count as a
-/// *use* of one — otherwise declaring an unused anchor beside an `admit
-/// … sentence_end` would silently stop reporting.
 #[test]
 fn the_reserved_anchor_does_not_keep_a_declared_anchor_referenced() {
     let warnings = crate::policy_helpers::compile_warnings(
@@ -176,7 +141,6 @@ fn policy_only_contests_selected_records_and_excludes_distinct_operands() {
     }
 }
 
-/// The published names, in publication order.
 fn names(published: &[Match]) -> Vec<&str> {
     published
         .iter()
@@ -185,7 +149,7 @@ fn names(published: &[Match]) -> Vec<&str> {
 }
 
 #[test]
-fn width_decides_the_winner_and_survivors_keep_publication_order() {
+fn width_selects_the_winner_and_survivors_keep_publication_order() {
     for (rank, winner) in [
         ("longest", record("long", 1, 3)),
         ("shortest", record("short", 1, 2)),
@@ -203,9 +167,7 @@ fn width_decides_the_winner_and_survivors_keep_publication_order() {
 }
 
 #[test]
-fn priority_order_decides_a_contest_the_earlier_criteria_tie() {
-    // Same span, so `longest`, `start` and `end` all tie; `priority_order` is
-    // the only criterion that can separate them, and lower wins.
+fn priority_order_breaks_ties_when_earlier_criteria_match() {
     let published = published(
         "priority_order: 5\nloser := [text=猫].\n\
          priority_order: 1\nwinner := [text=猫].\n\
@@ -215,14 +177,6 @@ fn priority_order_decides_a_contest_the_earlier_criteria_tie() {
     assert_eq!(names(&published), vec!["winner"]);
 }
 
-/// A–B–C, where A overlaps B and B overlaps C but A does not overlap C.
-///
-/// The chain has to be *walked* in that order for the case to bite. Ranked
-/// `[shortest, start, …]` the walk is `a`, `b`, `c`: `b` loses to `a` and `c`
-/// is then judged against a set `b` is absent from. Judge `c` before `b`
-/// loses — the fixture this test first used — and adjudicating against every
-/// contestant rather than against the winners gives the same answer, so the
-/// case proves nothing.
 #[test]
 fn a_record_beaten_by_the_winner_stops_shielding_the_one_behind_it() {
     let published = published(
@@ -247,14 +201,6 @@ fn a_winner_covering_the_whole_chain_beats_every_link_of_it() {
     assert_eq!(names(&published), vec!["middle"]);
 }
 
-/// A `%group` subject reaches its members and stops there.
-///
-/// Stated from the outside in: the overlapping pair is *not* in the group, so
-/// what is pinned is that the subject stops at the group boundary rather than
-/// what it does to members that contest.
-///
-/// `a_resolve_over_a_group_now_contests_its_own_members` covers contests within
-/// the group; this test pins that non-members remain outside the subject.
 #[test]
 fn a_resolve_over_a_group_leaves_every_non_member_alone() {
     let published = published(
@@ -272,7 +218,6 @@ fn a_resolve_over_a_group_leaves_every_non_member_alone() {
     );
 }
 
-/// A `resolve %g` contests overlapping members according to its own rank.
 #[test]
 fn a_resolve_over_a_group_now_contests_its_own_members() {
     let published = published(
@@ -288,12 +233,6 @@ fn a_resolve_over_a_group_now_contests_its_own_members() {
     );
 }
 
-/// Whether `a` survives one association over the fragment `N`.
-///
-/// The four relation tests below differ only in the geometry their definitions
-/// produce, so the statement is built rather than written out six times — a
-/// table of hand-written catalogs invites one of them to disagree with its own
-/// label.
 fn survives(effect: &str, relation: &str, definitions: &str, words: &[&str]) -> bool {
     let source = format!(
         "{definitions}policy\n  \
@@ -321,7 +260,6 @@ fn check_relations(definitions: &str, words: &[&str], holding: &[&str]) {
     }
 }
 
-/// Every relation the language admits, so a fixture cannot silently skip one.
 const RELATIONS: [&str; 6] = [
     "at_start",
     "at_end",
@@ -334,7 +272,6 @@ const RELATIONS: [&str; 6] = [
 #[test]
 fn an_operand_starting_where_the_subject_ends_is_after_it() {
     check_relations(
-        // `a` covers (0,1) and `N` covers (1,2).
         "a := [text=猫].\nfragment N := [text=犬].\n",
         &["猫", "犬"],
         &["after", "in_sentence"],
@@ -344,7 +281,6 @@ fn an_operand_starting_where_the_subject_ends_is_after_it() {
 #[test]
 fn an_operand_ending_where_the_subject_starts_is_before_it() {
     check_relations(
-        // `a` covers (1,2) and `N` covers (0,1).
         "a := [text=猫].\nfragment N := [text=犬].\n",
         &["犬", "猫"],
         &["before", "in_sentence"],
@@ -354,7 +290,6 @@ fn an_operand_ending_where_the_subject_starts_is_before_it() {
 #[test]
 fn an_operand_sharing_the_subjects_first_token_is_at_start_and_within() {
     check_relations(
-        // `a` covers (0,2) and `N` covers (0,1).
         "a := [text=猫] [text=犬].\nfragment N := [text=猫].\n",
         &["猫", "犬"],
         &["at_start", "within", "in_sentence"],
@@ -364,36 +299,26 @@ fn an_operand_sharing_the_subjects_first_token_is_at_start_and_within() {
 #[test]
 fn an_operand_sharing_the_subjects_last_token_is_at_end_and_within() {
     check_relations(
-        // `a` covers (0,2) and `N` covers (1,2).
         "a := [text=猫] [text=犬].\nfragment N := [text=犬].\n",
         &["猫", "犬"],
         &["at_end", "within", "in_sentence"],
     );
 }
 
-/// A gap between the two, which only `in_sentence` tolerates.
-///
-/// Adjacency alone cannot tell `after` from "starts at or past the end": every
-/// other fixture here puts the operand flush against the subject, where the two
-/// readings agree. `before` has the same blind spot in mirror image.
 #[test]
 fn an_operand_separated_from_the_subject_stands_in_no_positional_relation() {
     check_relations(
-        // `a` covers (0,1) and `N` covers (2,3), with a token between them.
         "a := [text=猫].\nfragment N := [text=鳥].\n",
         &["猫", "犬", "鳥"],
         &["in_sentence"],
     );
     check_relations(
-        // The mirror: `a` covers (2,3) and `N` covers (0,1).
         "a := [text=鳥].\nfragment N := [text=猫].\n",
         &["猫", "犬", "鳥"],
         &["in_sentence"],
     );
 }
 
-/// An operand with no record at all: `exclude` holds for nothing, `require`
-/// for nobody.
 #[test]
 fn an_operand_that_matched_nothing_excludes_nothing_and_requires_everything_away() {
     let definitions = "a := [text=猫].\nfragment N := [text=鳥].\n";
@@ -409,7 +334,6 @@ fn an_operand_that_matched_nothing_excludes_nothing_and_requires_everything_away
     }
 }
 
-/// §8: `current` sees an earlier operation's removals; `raw` never does.
 #[test]
 fn current_evidence_sees_an_earlier_operations_removals_and_raw_does_not() {
     let with_current = published(
@@ -439,7 +363,6 @@ fn current_evidence_sees_an_earlier_operations_removals_and_raw_does_not() {
     );
 }
 
-/// §8: a filtering operation never invents a record.
 #[test]
 fn a_filtering_operation_never_invents_a_record() {
     let matcher = matcher_for(
@@ -455,7 +378,6 @@ fn a_filtering_operation_never_invents_a_record() {
     assert!(published <= raw, "{published} published from {raw} raw");
 }
 
-/// The `a` record's published span.
 fn span_of_a(source: &str, words: &[&str]) -> (usize, usize) {
     let published = published(source, words);
     let record = published
@@ -489,11 +411,6 @@ fn detach_at_start_narrows_the_other_edge() {
     );
 }
 
-/// **The** strict-bound test.
-///
-/// `TAIL` covers the entire record, so it is not in `K`, the detach does not
-/// fire, and the record publishes whole. With `>=` the span narrows to empty,
-/// and the language defines no empty projection.
 #[test]
 fn a_whole_span_operand_does_not_detach() {
     assert_eq!(
@@ -535,7 +452,6 @@ fn detach_preserves_record_count_and_raw_identity() {
     );
 }
 
-/// §8: a public span only ever narrows.
 #[test]
 fn a_public_span_only_ever_narrows() {
     assert_eq!(
@@ -552,11 +468,6 @@ fn a_public_span_only_ever_narrows() {
     );
 }
 
-/// One statement, several qualifying regions: the **widest** is detached.
-///
-/// Every other detach fixture gives a statement exactly one region, where
-/// taking the first, the narrowest and the widest all agree. `TAIL` here
-/// matches both (1,3) and (2,3), so they do not.
 #[test]
 fn a_detach_removes_the_widest_region_its_operand_offers() {
     assert_eq!(
@@ -572,12 +483,6 @@ fn a_detach_removes_the_widest_region_its_operand_offers() {
     );
 }
 
-/// The `at_start` mirror, which needs a **group** operand to state at all.
-///
-/// The matcher emits one match per start position, so a single fragment can
-/// never offer two leading regions: they would share the subject's start and
-/// differ only in length. Two fragments in one group can, and that is the only
-/// arrangement under which `at_start`'s choice of region is observable.
 #[test]
 fn a_detach_at_start_removes_the_widest_region_too() {
     assert_eq!(
@@ -594,7 +499,6 @@ fn a_detach_at_start_removes_the_widest_region_too() {
     );
 }
 
-/// A capture touching the detached region is dropped, never clamped.
 #[test]
 fn a_capture_reaching_into_the_detached_region_is_dropped_whole() {
     let matcher = matcher_for(
@@ -638,8 +542,6 @@ fn a_record_this_catalog_does_not_declare_survives_the_program() {
         "a := [text=猫].\n\
          policy\n  resolve all rank: [longest, start, end, pattern].\nend\n",
     );
-    // Overlapping, so a program that did take them as candidates would drop
-    // one and the assertion below could not pass by accident.
     let foreign = vec![
         Match {
             witnesses: Box::default(),
@@ -684,7 +586,6 @@ fn a_record_this_catalog_does_not_declare_survives_the_program() {
     );
 }
 
-/// The catalog's complete definition list, and which of it can be a subject.
 #[test]
 fn the_subject_domain_holds_the_emitting_definitions_alone() {
     let matcher = matcher_for(
@@ -721,8 +622,6 @@ fn the_subject_domain_holds_the_emitting_definitions_alone() {
 
 #[test]
 fn a_renamed_definition_is_still_selected_by_its_authored_name() {
-    // The seam runs before relabeling. If it ran after, `@a` would select
-    // nothing, because the record's name would already be "published".
     let published = published(
         "output_name: \"published\"\na := [text=猫].\nfragment N := [text=犬].\n\
          policy\n  exclude @a with: @N, relation: after, evidence: raw.\nend\n",
@@ -736,9 +635,6 @@ fn a_renamed_definition_is_still_selected_by_its_authored_name() {
 
 #[test]
 fn an_evidence_emitter_is_matched_to_the_fragment_it_observes() {
-    // `definition_of` must map `__policy__N` back to `N`'s `DefId`, or a
-    // fragment operand never matches its own evidence and every association
-    // over a fragment silently holds for nothing.
     let published = published(
         "a := [text=猫].\nfragment N := [text=犬].\n\
          policy\n  require @a with: @N, relation: after, evidence: raw.\nend\n",
@@ -762,12 +658,10 @@ policy
 end
 "#;
 
-/// [`ADMIT_CATALOG`]'s three tokens: two content words and the punctuation.
 fn admit_tokens() -> Vec<lingrep_core::token_match::TokenInfo> {
     tokens_with_orth_and_pos(&[("猫", "NOUN"), ("犬", "NOUN"), ("。", "PUNCT")])
 }
 
-/// [`ADMIT_CATALOG`] with `program` installed, published over [`admit_tokens`].
 fn admitted(program: &str) -> Vec<Match> {
     matcher_for(&ADMIT_CATALOG.replace("{PROGRAM}", program))
         .try_find_published_matches(&admit_tokens())
@@ -778,11 +672,6 @@ const DETACH_STATEMENT: &str =
     "  detach @a with: @TRAILING_APPARATUS, relation: at_end, evidence: raw.";
 const ADMIT_STATEMENT: &str = "  admit @a terminal: {exact: true, anchor: propositional_end}.";
 
-/// `detach` then `admit` must differ from `admit` then `detach`.
-///
-/// `admit` is the one operator reading the **published** end. Reading
-/// the raw end instead would make the two orderings agree, and the ordering
-/// guarantee that authored order is semantic would not be real.
 #[test]
 fn admit_observes_the_published_end_so_position_matters() {
     let spans = |program: &str| {
@@ -800,8 +689,7 @@ fn admit_observes_the_published_end_so_position_matters() {
     assert_eq!(
         spans(&format!("{ADMIT_STATEMENT}\n{DETACH_STATEMENT}")),
         Vec::new(),
-        "judged first, `a` still ends past the anchor and is refused; the \
-         detach that would have saved it never gets a record to reshape"
+        "evaluated first, `a` still ends past the anchor and is rejected before detach runs"
     );
 }
 
@@ -838,11 +726,6 @@ fn an_admit_forces_anchor_resolution_before_any_statistic_moves() {
     );
 }
 
-/// Counters are per operation, not per (sentence, operation).
-///
-/// One entry per sentence would grow without bound on a corpus run. What a
-/// researcher asking "which statement did the work" wants is the aggregate, and
-/// the aggregate is what the slot holds.
 #[test]
 fn per_operation_statistics_are_bounded_by_operation_count() {
     let matcher = matcher_for(
@@ -879,16 +762,6 @@ fn per_operation_statistics_are_bounded_by_operation_count() {
     );
 }
 
-/// §8: the published set does not depend on the order the raw stream arrives in.
-///
-/// The reversed slice violates `apply_policy_records`'s documented canonical
-/// input order to test that policy resolution depends on rank rather than input order.
-///
-/// The three spans are `(0, 3)`, `(1, 2)` and `(2, 5)`, which is the smallest
-/// arrangement that is **not** symmetric under reversal. Walked forwards, the
-/// wide `p` is kept and shields both others; walked backwards, `r` is kept, `q`
-/// clears it, and `p` then loses to `r`. A chain of three mutually adjacent
-/// spans gives the same answer either way and would prove nothing.
 #[test]
 fn the_published_set_does_not_depend_on_the_raw_streams_order() {
     let matcher = matcher_for(
@@ -915,8 +788,6 @@ fn the_published_set_does_not_depend_on_the_raw_streams_order() {
         .iter()
         .map(|record| (record.name.to_string(), record.start, record.end))
         .collect();
-        // Multisets: publication order *is* input order, so the two runs
-        // are expected to disagree about it and agree about everything else.
         spans.sort_unstable();
         spans
     };
@@ -928,12 +799,6 @@ fn the_published_set_does_not_depend_on_the_raw_streams_order() {
     );
 }
 
-/// §8: renaming every occurrence of a group changes nothing it publishes.
-///
-/// A **behaviour** property, not a structural one. Sorted-name numbering makes
-/// a `GroupId` deterministic, not rename-stable: with two groups declared,
-/// renaming `ev` to `zz` moves it past `mm` and swaps both ids. What this pins
-/// is that nothing derives meaning from that order.
 #[test]
 fn renaming_a_group_throughout_publishes_the_same_records() {
     let source = |lead: &str| {
@@ -961,13 +826,6 @@ fn renaming_a_group_throughout_publishes_the_same_records() {
     );
 }
 
-/// A `policy` block changes what is published and never what is matched.
-///
-/// Stated over the hidden-stripped stream, because that is what "the raw match
-/// stream" means once a fragment operand exists: synthesizing an evidence
-/// emitter adds records to the canonical stream by construction, and stripping
-/// them is what `--raw-matches` already does. The second assertion is the other
-/// half — a synthesized emitter is not a pattern of this catalog.
 #[test]
 fn a_policy_block_changes_nothing_about_matching() {
     let definitions = "a := [text=猫].\nfragment N := [text=犬].\n";

@@ -69,13 +69,12 @@ fn is_spaced_script_letter(character: char) -> bool {
     character.is_alphabetic() && !is_cjk_or_fullwidth(character)
 }
 
-/// Whether two adjacent token texts are both written in a script that puts
-/// spaces between words: `before` ends, and `after` begins, with a letter
-/// outside the Japanese and fullwidth ranges.
+/// Returns whether `before` ends and `after` begins with an alphabetic
+/// character outside the Japanese and fullwidth ranges.
 ///
-/// [`crate::token_match::display_space_before`] uses this only when a sentence
-/// carries no source spans. Spans answer the question exactly; this guess is
-/// wrong wherever an analyzer splits a Latin word into several tokens.
+/// [`crate::token_match::display_space_before`] uses this heuristic only when
+/// a sentence carries no source spans; it inserts a false space wherever an
+/// analyzer splits a Latin word across multiple tokens.
 pub(crate) fn spaced_script_boundary(before: &str, after: &str) -> bool {
     matches!(
         (before.chars().next_back(), after.chars().next()),

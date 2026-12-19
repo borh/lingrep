@@ -11,10 +11,9 @@ use crate::execution::{
 };
 use crate::token_match::TokenInfo;
 
-/// Produces the error a failed source returns on every later pull.
+/// Factory producing the latched error returned on subsequent pulls after a terminal failure.
 type TerminalFailure = Box<dyn Fn() -> ExecutionError + Send + Sync>;
 
-/// Stores `failure` in `slot` and returns its first error.
 fn latch(
     slot: &mut Option<TerminalFailure>,
     failure: impl Fn() -> ExecutionError + Send + Sync + 'static,

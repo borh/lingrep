@@ -263,7 +263,7 @@ fn catalog_contains_only_research_patterns() {
 }
 
 #[test]
-fn the_catalog_schema_refuses_what_the_rust_assertions_refused() {
+fn catalog_schema_rejects_invalid_metadata_entries() {
     let source = std::fs::read_to_string(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../patterns/discourse/sentence-final-experimental.lx"),
@@ -271,21 +271,13 @@ fn the_catalog_schema_refuses_what_the_rust_assertions_refused() {
     .expect("catalog is readable");
 
     let mutations = [
-        // `status:` is a defaults entry, so one edit reaches every definition.
         (
             "status: \"experimental\"",
             "status: \"draft\"",
             "not one of",
         ),
-        // A pattern's `role:` is declared `research`; `helper` is the fragment
-        // spelling, so this also proves the visibility scoping is load-bearing.
         ("role: \"research\"", "role: \"helper\"", "not one of"),
-        // `layer:` is declared `string`; a number is the wrong type.
         ("layer: \"S2\"", "layer: 2", "declared `string`"),
-        // `examples:` is declared `list`. Mutating the *declaration* rather
-        // than a value, because every spelling of a non-list value here is a
-        // syntax error before it can be a type error — and this proves the
-        // declared type is read, which is the same claim.
         (
             "pattern examples: list required",
             "pattern examples: string required",
@@ -305,12 +297,12 @@ fn the_catalog_schema_refuses_what_the_rust_assertions_refused() {
             PatternSource::named("sf-experimental.lx", &mutated),
             CompileLimits::default(),
         ) {
-            Ok(_) => panic!("the schema must refuse `{to}`"),
+            Ok(_) => panic!("the schema must reject `{to}`"),
             Err(error) => error,
         };
         assert!(
             error.to_string().contains(expected),
-            "`{to}` must be refused with `{expected}`; got {error}"
+            "`{to}` must be rejected with `{expected}`; got {error}"
         );
     }
 
@@ -320,7 +312,7 @@ fn the_catalog_schema_refuses_what_the_rust_assertions_refused() {
         PatternSource::named("sf-experimental.lx", &without_category),
         CompileLimits::default(),
     ) {
-        Ok(_) => panic!("a required key that is absent is refused"),
+        Ok(_) => panic!("a missing required key must be rejected"),
         Err(error) => error,
     };
     assert!(error.to_string().contains("requires `category`"), "{error}");
@@ -334,7 +326,7 @@ fn the_catalog_schema_refuses_what_the_rust_assertions_refused() {
         PatternSource::named("sf-experimental.lx", &without_research_classes),
         CompileLimits::default(),
     ) {
-        Ok(_) => panic!("a research pattern without research_classes must be refused"),
+        Ok(_) => panic!("a research pattern without research_classes must be rejected"),
         Err(error) => error,
     };
     assert!(
@@ -350,9 +342,6 @@ fn research_metadata_and_approximations_are_explicit() {
     let output = compile_fixture();
     let mut approximated = BTreeSet::new();
     for (name, pattern) in output.matcher.patterns() {
-        // `approximation:` is declared `string` but its *membership* — which
-        // definitions carry it — is not something a schema can state, so it
-        // stays here.
         if pattern.metadata.contains_key("approximation") {
             approximated.insert(name.as_str());
         }
@@ -418,7 +407,7 @@ fn research_classes_cover_the_sentence_final_taxonomy() {
         assert_eq!(
             output.matcher.patterns()[name].metadata["research_classes"],
             serde_json::json!(classes),
-            "{name} must retain its agreed sentence-final classification"
+            "{name} must retain its pinned sentence-final classification"
         );
     }
 }
@@ -454,18 +443,6 @@ fn mono_dearu_excludes_the_conjectural_aro_u_form() {
     );
 }
 
-// `exhaustive_examples_match_their_own_definition` lived here, checking this
-// catalog and no other. `catalog_examples.rs` now checks every tracked
-// catalog through `verify_examples`; two implementations of one check drift.
-
-// --- Policy statement semantics -----------------------------------------------
-//
-// Each of these pins one policy statement against a hand-built sentence. Tokens
-// are hand-built rather than tokenized because the assertion is about the
-// policy program, not about UniDic: a dictionary revision must not be able to
-// turn one of these red.
-
-/// A token carrying the attributes these tests read.
 fn attributed(orth: &str, lemma: &str) -> lingrep_core::token_match::TokenInfo {
     use lingrep_core::token_match::{TokenAttributeIndex, TokenInfo};
     let mut token = TokenInfo::default();
@@ -474,7 +451,6 @@ fn attributed(orth: &str, lemma: &str) -> lingrep_core::token_match::TokenInfo {
     token
 }
 
-/// The names this catalog publishes for one sentence, after policy.
 fn published(tokens: &[lingrep_core::token_match::TokenInfo]) -> Vec<String> {
     compile_fixture()
         .matcher
@@ -487,7 +463,6 @@ fn published(tokens: &[lingrep_core::token_match::TokenInfo]) -> Vec<String> {
 
 #[test]
 fn a_negated_teiru_is_not_published_but_a_bare_one_is() {
-    // 行っ-て-い-ない: `ている` spans `て` and `い`, and `ない` follows it.
     let negated = [
         attributed("行っ", "行く"),
         attributed("て", "て"),
@@ -500,8 +475,6 @@ fn a_negated_teiru_is_not_published_but_a_bare_one_is() {
         published(&negated)
     );
 
-    // The same sentence without the negation. The statement tests the token
-    // after the match, so removing it is the whole difference.
     let bare = [
         attributed("行っ", "行く"),
         attributed("て", "て"),
@@ -514,22 +487,12 @@ fn a_negated_teiru_is_not_published_but_a_bare_one_is() {
     );
 }
 
-/// The negation operand is its own fragment, and it reads `lemma`.
-///
-/// `NAI` is a *wider* set (`ない 無い ず ぬ なかっ 無かっ ねえ`), read on `orth`,
-/// with an optional trailing `た`. Reusing it would also drop a `ている` before
-/// the colloquial `ねえ`. The operand reads `lemma` because `orth` would miss
-/// the inflected `なかっ`.
-///
-/// Both halves are asserted because they fail to different edits: the first to
-/// spelling the operand on `orth`, the second to pointing it at `NAI`.
 #[test]
 fn the_negation_operand_reads_lemma_and_is_not_nai() {
     let inflected = [
         attributed("行っ", "行く"),
         attributed("て", "て"),
         attributed("い", "居る"),
-        // orth なかっ, lemma ない: only a lemma test sees this one.
         attributed("なかっ", "ない"),
     ];
     assert!(
@@ -538,8 +501,6 @@ fn the_negation_operand_reads_lemma_and_is_not_nai() {
         published(&inflected)
     );
 
-    // `ねえ` is in `NAI` and not in `NEG`, so a catalog that reused `NAI`
-    // would drop this record.
     let outside = [
         attributed("行っ", "行く"),
         attributed("て", "て"),
@@ -553,18 +514,8 @@ fn the_negation_operand_reads_lemma_and_is_not_nai() {
     );
 }
 
-/// The passive is dropped and the aspect that follows it is kept.
-///
-/// The subject is `@される` and the operand `%aspect` with `relation: after`.
-/// The opposite assignment, `%aspect` before the passive, would drop the
-/// aspect record.
-///
-/// Asserting only that "one record disappeared" would pass under either
-/// reading, so this asserts which — by comparing the complete published set,
-/// not by probing for one name.
 #[test]
 fn a_passive_before_an_aspect_is_dropped_and_the_aspect_is_kept() {
-    // さ-れ-て-い: `される` spans さ-れ, and `ている` starts exactly where it ends.
     let consumed = [
         attributed("さ", "為る"),
         attributed("れ", "れる"),
@@ -581,8 +532,6 @@ fn a_passive_before_an_aspect_is_dropped_and_the_aspect_is_kept() {
         "and the passive it consumed does not: {names:?}"
     );
 
-    // The same passive with no aspect after it is untouched, which is what
-    // makes the statement conditional rather than a blanket suppression.
     let alone = [attributed("さ", "為る"), attributed("れ", "れる")];
     assert!(
         published(&alone).iter().any(|name| name == "される"),
@@ -591,23 +540,8 @@ fn a_passive_before_an_aspect_is_dropped_and_the_aspect_is_kept() {
     );
 }
 
-/// A bare-S0 sentence publishes only the S0 patterns exempt from the
-/// upper-layer requirement.
-///
-/// Every S0 record is kept when the sentence carries any non-S0 record;
-/// otherwise only the exempt ones are. It is a sentence-wide presence test,
-/// not an overlap contest, which is why `resolve` cannot express it and
-/// `require … relation: in_sentence` can.
-///
-/// All three halves, because each pair alone is satisfied by a mistake. Keeping
-/// `ある` where an upper layer is present, and dropping it where none is, is
-/// consistent with a statement over the wrong subject — until the third half
-/// shows `だ` surviving the very sentence shape that dropped `ある`. That
-/// asymmetry is the whole declaration: `だ` carries no key saying "always keep",
-/// it is simply absent from `%s0_conditional`.
 #[test]
-fn bare_s0_survives_only_where_it_opted_out() {
-    // 問題-が-ある. One S0 record, nothing above it.
+fn bare_s0_publishes_only_when_exempt_from_upper_layer_requirement() {
     let bare = [
         attributed("問題", "問題"),
         attributed("が", "が"),
@@ -619,10 +553,6 @@ fn bare_s0_survives_only_where_it_opted_out() {
         published(&bare)
     );
 
-    // 問題-が-ある-よう-だ. The same `ある`, now with an S2 record after it.
-    // `ようだ` publishes as `よう` and suppresses the overlapping `だ`; what
-    // matters here is only that it is in `%upper_layer` and survives to be
-    // seen, since `evidence: current` reads the surviving set.
     let supported = [
         attributed("問題", "問題"),
         attributed("が", "が"),
@@ -640,7 +570,6 @@ fn bare_s0_survives_only_where_it_opted_out() {
         "and the S0 it licenses: {names:?}"
     );
 
-    // 問題-だ. Bare S0 again, and `だ` publishes anyway.
     let always = [attributed("問題", "問題"), attributed("だ", "だ")];
     assert!(
         published(&always).iter().any(|name| name == "だ"),
@@ -649,14 +578,6 @@ fn bare_s0_survives_only_where_it_opted_out() {
     );
 }
 
-// --- The 言う family reads `orthbase`, not `lemma` -----------------------------
-
-/// A token carrying `orthbase` as well, for the 言う family.
-///
-/// UniDic's `lemma` for the potential 言える is 言う — the same lemma the plain
-/// 言う carries — so a predicate over `lemma` cannot tell the two apart.
-/// `orthbase` can: 言える has 言える, 言う has 言う. Every value here is taken
-/// from a real UniDic analysis of the sentence in the test that reads it.
 fn based(orth: &str, lemma: &str, orthbase: &str) -> lingrep_core::token_match::TokenInfo {
     use lingrep_core::token_match::TokenAttributeIndex;
     let mut token = attributed(orth, lemma);
@@ -664,19 +585,8 @@ fn based(orth: &str, lemma: &str, orthbase: &str) -> lingrep_core::token_match::
     token
 }
 
-/// The potential 言える and the plain 言う are different patterns.
-///
-/// UniDic's lemma for 言える is 言う, so a `lemma` test cannot tell them apart:
-/// written on `lemma`, every 「という」 matched と言える as well, on the same two
-/// tokens, and every 「と言える」 matched という. The patterns therefore test
-/// `orthbase`.
-///
-/// Asserted as the complete published set in both directions, because a probe
-/// for one name passes while the *other* pattern is still over-matching, which
-/// is the half of the defect a probe for the other name misses.
 #[test]
 fn the_potential_and_the_plain_verb_are_told_apart_by_orthbase() {
-    // 努力-の-結果-と-言える. UniDic: orth 言える, lemma 言う, orthbase 言える.
     let potential = [
         based("努力", "努力", "努力"),
         based("の", "の", "の"),
@@ -690,8 +600,6 @@ fn the_potential_and_the_plain_verb_are_told_apart_by_orthbase() {
         "the potential publishes as と言える and not as という"
     );
 
-    // 特徴-で-ある-と-も-いえる. The kana spelling, which `orthbase` keeps
-    // distinct from いう.
     let kana = [
         based("特徴", "特徴", "特徴"),
         based("で", "だ", "だ"),
@@ -706,7 +614,6 @@ fn the_potential_and_the_plain_verb_are_told_apart_by_orthbase() {
         published(&kana)
     );
 
-    // そう-だ-と-いう. The plain verb, whose orthbase is いう.
     let plain = [
         based("そう", "そう", "そう"),
         based("だ", "だ", "だ"),
@@ -724,23 +631,8 @@ fn the_potential_and_the_plain_verb_are_told_apart_by_orthbase() {
     );
 }
 
-/// No 言う pattern admits the potential in the 言う slot, and every one still
-/// admits both spellings.
-///
-/// The two-token `という` is not the only pattern that read `lemma`. Four
-/// others put the same verb in the same slot with a longer tail, and a
-/// potential fits three of those tails in ordinary Japanese —
-/// 「…と言えるのである」 and 「…と言えることだ」 are not contrived. They were
-/// published as `というのである` and `ということだ`.
-///
-/// The second half is the guard against the plausible wrong fix. `orthbase`
-/// is `いう` for a kana 「いい」 and `言う` only for the kanji, so the test must
-/// admit both. A single-valued `orthbase=言う` would pass every negative
-/// assertion here and stop matching 「十分であるとはいいがたい」, the second
-/// example of `とは言い難い`.
 #[test]
 fn no_iu_pattern_admits_the_potential_and_all_admit_both_spellings() {
-    // 圧倒-さ-れ-て-しまう-と-言える-の-で-ある.
     let no_de_aru = [
         based("圧倒", "圧倒", "圧倒"),
         based("さ", "為る", "する"),
@@ -763,7 +655,6 @@ fn no_iu_pattern_admits_the_potential_and_all_admit_both_spellings() {
         "it is と言える: {names:?}"
     );
 
-    // 重要-だ-と-言える-こと-だ.
     let koto_da = [
         based("重要", "重要", "重要"),
         based("だ", "だ", "だ"),
@@ -780,7 +671,6 @@ fn no_iu_pattern_admits_the_potential_and_all_admit_both_spellings() {
         published(&koto_da)
     );
 
-    // 十分-で-ある-と-は-いい-がたい. Both halves in kana; `orthbase` is いう.
     let kana_gatai = [
         based("十分", "十分", "十分"),
         based("で", "だ", "だ"),
@@ -798,9 +688,6 @@ fn no_iu_pattern_admits_the_potential_and_all_admit_both_spellings() {
         published(&kana_gatai)
     );
 
-    // 攻撃-目標-と-なっ-た-と-言わ-れる. The passive's 言わ has orthbase 言う,
-    // so the same two-element set covers an inflection that is not the
-    // dictionary form.
     let iwareru = [
         based("攻撃", "攻撃", "攻撃"),
         based("目標", "目標", "目標"),

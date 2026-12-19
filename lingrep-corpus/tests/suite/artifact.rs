@@ -800,7 +800,7 @@ async fn tiny_shared_temp_budget_fails_typed_and_cleans_private_staging() {
         &destination,
     )
     .unwrap();
-    let document = source_document(0, "document-name-needs-scratch.md", 0, false);
+    let document = source_document(0, "document-name-exceeds-budget.md", 0, false);
     let error = builder.register_source_document(&document).unwrap_err();
     assert_eq!(error.code(), "temp_capacity");
     drop(builder);
@@ -1719,9 +1719,7 @@ async fn verify_rejects_rehashed_valid_alternative_target_partition() {
     let mut bytes = fs::read(&path).unwrap();
     let documents_offset = u64::from_le_bytes(bytes[80..88].try_into().unwrap()) as usize;
 
-    // The authored partition is [0, 0] with multiplicities [2, 2]. Rewrite it
-    // to the independently valid [0, 1] / [1, 1] partition and rehash every
-    // mutable integrity layer except the manifest's authored logical contract.
+    // Replace target groups [0, 0] (multiplicities [2, 2]) with [0, 1] ([1, 1]) and rehash the directory and manifest.
     for document in 0..2 {
         let entry = documents_offset + document * 56;
         bytes[entry + 32..entry + 40].copy_from_slice(&(document as u64).to_le_bytes());
@@ -1788,11 +1786,6 @@ impl Mutation {
                 mutate_bytes(root.join("tokens.v1.zst"), |bytes| bytes[24] ^= 1);
                 rewrite_component_fact(root, "tokens.v1.zst", true);
             }
-            // The analyzer's recorded semantics are what the analysis
-            // identity is derived from, so tampering with them breaks the
-            // manifest's self-consistency. `dictionary_fingerprint` is an
-            // inspection fact, not an identity input, so changing it changes a
-            // reported value and nothing else.
             Self::WrongAnalyzerSemanticIdentity => {
                 let mut manifest = read_manifest(root);
                 manifest["analyzer"]["semantic_identity"] = "ff".repeat(32).into();
@@ -2077,8 +2070,6 @@ async fn an_artifact_opens_through_a_symlinked_root_but_not_a_symlinked_file() {
         "reaching an artifact through a symlink must not change what it is"
     );
 
-    // Resolved type, not link type: a symlink to a regular file is still not
-    // an artifact directory.
     let to_file = staging.path().join("declared-file");
     symlink(fixture.root.join("manifest.json"), &to_file).unwrap();
     assert!(matches!(
@@ -2170,8 +2161,6 @@ async fn schema_three_artifact_requires_rebuild() {
     ));
 }
 
-/// A manifest field unrecognized by this build is rejected, and the error names
-/// the field, the version that wrote the artifact, and this version.
 #[tokio::test]
 async fn an_unknown_manifest_field_is_rejected_with_both_versions_named() {
     for (field, insert) in [
@@ -2274,7 +2263,6 @@ async fn update_provenance(root: &Path, statement: &'static str) {
 #[allow(dead_code)]
 fn assert_analysis_type(_: &AnalysisIdentity) {}
 
-/// Builds a one-document artifact whose sentences carry the given labels.
 async fn labelled_artifact(parent: &Path, labels: &[&[&str]]) -> CorpusArtifact {
     let destination = parent.join("labelled.lingcorpus");
     let source = source_document(0, "paper.md", 0, false);
@@ -2340,17 +2328,11 @@ async fn region_spans_for_reads_only_the_named_labels() {
     );
 }
 
-/// The `ORDER BY span_id` contract, on a corpus that exercises it: `methods`
-/// closes and `results` opens, so the two spans are *inserted* in close order
-/// and read back in open order.
 #[tokio::test]
 async fn region_spans_in_span_order_reads_open_order_not_insert_order() {
     use futures::StreamExt as _;
 
     let directory = tempfile::tempdir().unwrap();
-    // `outer` opens first and closes last; `inner` opens later and closes
-    // earlier, so it is *inserted* first. Read order and insert order disagree,
-    // which is the case an insert-ordered read would get wrong.
     let artifact = labelled_artifact(
         directory.path(),
         &[&["outer"], &["outer", "inner"], &["outer"]],
@@ -2396,11 +2378,6 @@ async fn region_spans_for_returns_nothing_for_a_label_the_corpus_never_recorded(
     );
 }
 
-/// The label set a corpus records, which is what a caller checks before
-/// deciding a section question is answerable at all. An **empty** result means
-/// it is not — whether because the corpus was built from a format that records
-/// no sections, or from Markdown with no labelled ones. The two are equally
-/// unanswerable and need not be distinguished.
 #[tokio::test]
 async fn section_coverage_lists_what_the_corpus_records() {
     let directory = tempfile::tempdir().unwrap();
@@ -2437,13 +2414,9 @@ async fn section_coverage_is_empty_for_a_corpus_that_records_no_labels() {
 }
 
 #[tokio::test]
-async fn publication_refuses_a_different_featurization() {
+async fn publication_rejects_a_different_featurization() {
     let directory = tempfile::tempdir().unwrap();
     let destination = directory.path().join("stale-schema.lingcorpus");
-    // The schema identity is no longer separately settable — `AnalysisInputs`
-    // derives it from the descriptor — so a mismatch now arrives the one way
-    // it still can: a descriptor whose schema is not the storage schema the
-    // build writes. `begin` writes the Vibrato morphology schema.
     let stale_descriptor = lingrep_core::analysis::AnalyzerDescriptor::new(
         lingrep_core::analysis::AnalyzerFamily::Vibrato,
         lingrep_core::analysis::ExtractionProfile::Tokenize,
@@ -2476,17 +2449,12 @@ async fn publication_refuses_a_different_featurization() {
     };
     let documents = [source_document(0, "a.md", 0, false)];
     let Err(error) = CorpusBuilder::begin(stale, &destination) else {
-        panic!("construction must refuse a mismatched schema identity");
+        panic!("construction must reject a mismatched schema identity");
     };
     let _ = documents;
     assert_eq!(error.code(), "invalid_format");
 }
 
-/// The case that matters for artifacts already on disk: one written by an
-/// older featurization is internally consistent and passes every other check,
-/// so only a comparison against this build's own digest catches it. The
-/// V7 had no equivalent, so a featurization fix left every artifact serving
-/// the values it existed to correct.
 #[tokio::test]
 async fn an_artifact_recording_a_different_featurization_is_rejected_on_open() {
     let directory = tempfile::tempdir().unwrap();
@@ -2510,11 +2478,6 @@ async fn an_artifact_recording_a_different_featurization_is_rejected_on_open() {
 
 #[test]
 fn canonical_artifact_path_is_content_addressed_and_colocated() {
-    // V1 inserts trust class into this shape; artifact.rs remains its sole owner.
-    // 0x0a is the fixture that catches both ways the encoding can drift: its
-    // correct hex is "0a", so uppercase yields "0A" and a lost zero-pad yields
-    // "a". A letter-only byte such as 0xab would spell "ab" under {:x} too and
-    // so would miss the pad.
     let identity = AnalysisIdentity::from_bytes([0x0a_u8; 32]);
     assert_eq!(format_identity(identity.as_bytes()), "0a".repeat(32));
 
@@ -2532,7 +2495,6 @@ fn canonical_artifact_path_is_content_addressed_and_colocated() {
     );
 }
 
-/// The canonical name reports the recorded generation, scheme and identity.
 #[test]
 fn artifact_names_parse_back_to_the_scheme_that_wrote_them() {
     let identity = AnalysisIdentity::from_bytes([0x0a_u8; 32]);
@@ -2550,8 +2512,6 @@ fn artifact_names_parse_back_to_the_scheme_that_wrote_them() {
     assert_eq!(parsed.format_generation, CORPUS_ARTIFACT_FORMAT_GENERATION);
 }
 
-/// A name that is not a canonical artifact name is not a candidate, and is not
-/// a defect either — a sibling scan has to walk past it silently.
 #[test]
 fn non_artifact_names_do_not_parse() {
     for name in [
@@ -2612,8 +2572,6 @@ fn canonical_artifact_path_falls_back_to_an_empty_stem_for_nameless_roots() {
             "01".repeat(32)
         )
     );
-    // Placement inverts for a root with no file name: there is nothing to sit
-    // beside, so the empty-stem name nests inside the root instead.
     assert_eq!(path.parent(), Some(Path::new("/")));
 }
 

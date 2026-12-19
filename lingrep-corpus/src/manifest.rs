@@ -31,7 +31,6 @@ pub(crate) const PROVENANCE_NAME: &str = "provenance.sqlite";
 pub(crate) const TOKENS_NAME: &str = "tokens.v1.zst";
 pub(crate) const MANIFEST_SCHEMA_VERSION: u32 = 1;
 
-/// Schema of the lingrep provenance sidecar.
 const PROVENANCE_SCHEMA_VERSION: u32 = crate::provenance::SCHEMA_VERSION;
 
 const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
@@ -77,16 +76,13 @@ impl AdmittedInventoryHasher {
     }
 }
 
-/// What a build truncated, and the limit it truncated at.
-///
-/// Recorded rather than merely warned about, because the warning reaches the
-/// operator who ran the build and the artifact outlives them.
+/// Count of truncated sentences and the configured byte limit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SentenceTruncation {
-    /// Number of sentences truncated. Never zero: absence is spelled `None`.
+    /// Count of truncated sentences (always nonzero; absence is represented as `None`).
     pub count: u64,
-    /// The `max_sentence_bytes` in force, in bytes.
+    /// Configured `max_sentence_bytes` limit, in bytes.
     pub limit: u64,
 }
 
@@ -104,8 +100,8 @@ pub(crate) struct Manifest {
     pub token_schema_identity: String,
     pub physical_token_schema_identity: String,
     pub logical_token_schema: Vec<ManifestSchemaAttribute>,
-    /// Enhanced graph capability and normalization contract. Presence must
-    /// agree with the enhanced component inventory.
+    /// Enhanced graph capability and normalization contract; present if and
+    /// only if the enhanced component is listed in `components`.
     #[serde(default)]
     pub enhanced_graph: Option<EnhancedGraphManifest>,
     pub trust_class: String,
@@ -121,7 +117,7 @@ pub(crate) struct Manifest {
     pub configured_limits: TraversalLimits,
     #[serde(with = "ManifestHighWater")]
     pub observed: TraversalHighWater,
-    /// Records sentence truncation and its limit; absent in artifacts that truncated no sentences.
+    /// Sentence truncation count and limit; `None` when no sentences were truncated.
     #[serde(default)]
     pub sentence_truncation: Option<SentenceTruncation>,
     pub ordered_inventory_digest: String,
@@ -190,7 +186,7 @@ pub(crate) struct ManifestInputs<'a> {
     pub logical_token_schema: &'a TokenSchema,
     pub physical_token_schema: TokenSchemaIdentity,
     pub enhanced_graph: bool,
-    /// Recorded inspection fact. Not an identity input; see [`AnalysisInputs`].
+    /// Recorded for inspection only; excluded from [`AnalysisIdentity`].
     pub dictionary: DictionaryFingerprint,
     pub trust: TrustClass,
     pub analyzer: &'a AnalyzerRecord,
@@ -428,7 +424,6 @@ impl Manifest {
         ))
     }
 
-    /// Returns the dictionary fingerprint recorded as an inspection fact.
     pub(crate) fn dictionary_fingerprint(&self) -> Result<DictionaryFingerprint, CorpusError> {
         Ok(DictionaryFingerprint::from_bytes(decode_digest(
             &self.dictionary_fingerprint,
@@ -591,8 +586,6 @@ pub(crate) fn decode_digest(value: &str, field: &str) -> Result<[u8; 32], Corpus
         .ok_or_else(|| invalid(format!("{field} must contain 64 lowercase hex digits")))
 }
 
-/// The field named by serde's `unknown field` error, which
-/// `#[serde(deny_unknown_fields)]` raises at any depth of the manifest.
 fn unknown_field(error: &serde_json::Error) -> Option<String> {
     let message = error.to_string();
     let rest = message.strip_prefix("unknown field `")?;

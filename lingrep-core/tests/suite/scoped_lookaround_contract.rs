@@ -80,7 +80,7 @@ fn joined_within_reach(
 
 proptest! {
     #[test]
-    fn document_lookaround_agrees_with_joined_context_and_keeps_local_matches(
+    fn document_lookaround_matches_joined_context_and_keeps_local_matches(
         before in prop::collection::vec(sentence_strategy(), 0..3),
         sentence in sentence_strategy(),
         after in prop::collection::vec(sentence_strategy(), 0..3),

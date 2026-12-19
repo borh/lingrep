@@ -274,8 +274,6 @@ async fn writer_builds_where_no_shared_memory_index_can_be_created() {
 
 #[tokio::test]
 async fn immutable_view_opens_literal_sqlite_path_and_returns_only_rich_metadata() {
-    // Would fail if the reader builds a SQLite URL instead of passing the literal
-    // path to SqliteConnectOptions: `?` and `#` would then alter its meaning.
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("corpus ? #.sqlite");
     let analysis = analysis_identity();
@@ -332,12 +330,10 @@ async fn sentence_metadata_and_declared_keys_round_trip() {
         view.sentence_metadata_keys().await.unwrap(),
         std::collections::BTreeSet::from(["sent_id".to_owned()])
     );
-    // Only the sentence that carries metadata has a row.
     assert_eq!(
         view.sentence_metadata_page(0).await.unwrap(),
         vec![(0, r#"{"sent_id":"train-s1"}"#.to_owned())]
     );
-    // The rich read returns the sentence's own metadata beside the document's.
     assert_eq!(
         view.rich_sentence(SentenceId::new(0)).await.unwrap(),
         with_sent_id
@@ -349,7 +345,7 @@ async fn sentence_metadata_and_declared_keys_round_trip() {
 }
 
 #[tokio::test]
-async fn a_reader_declaring_no_keys_records_none() {
+async fn writer_with_no_declared_sentence_metadata_keys_records_none() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("no-keys.sqlite");
     let analysis = analysis_identity();
@@ -369,7 +365,6 @@ async fn a_reader_declaring_no_keys_records_none() {
 
 #[tokio::test]
 async fn immutable_view_rejects_a_different_analysis_identity() {
-    // Would fail if a reader could reuse rich metadata from a different analysis.
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("provenance.sqlite");
     let location = location(0, "source.md", 0, 0);
@@ -393,8 +388,6 @@ async fn immutable_view_rejects_a_different_analysis_identity() {
 
 #[tokio::test]
 async fn immutable_view_exposes_the_committed_contiguous_sentence_count() {
-    // Would fail if the writer did not track accepted sentence ordinals and
-    // commit their total with the ready state.
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("provenance.sqlite");
 
@@ -413,8 +406,6 @@ async fn immutable_view_exposes_the_committed_contiguous_sentence_count() {
 
 #[tokio::test]
 async fn immutable_view_rejects_malformed_identity_distinctly_from_a_mismatch() {
-    // Would fail if corrupt identity bytes were silently treated as a different
-    // but well-formed analysis identity.
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("provenance.sqlite");
     let _view = finished_two_sentence_view(&path).await;
@@ -436,7 +427,6 @@ async fn immutable_view_rejects_malformed_identity_distinctly_from_a_mismatch() 
 
 #[tokio::test]
 async fn immutable_view_rejects_wrong_schema_before_identity_comparison() {
-    // Would fail if an unsupported format could masquerade as an identity miss.
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("provenance.sqlite");
     let _view = finished_two_sentence_view(&path).await;
@@ -458,8 +448,6 @@ async fn immutable_view_rejects_wrong_schema_before_identity_comparison() {
 
 #[tokio::test]
 async fn immutable_view_rejects_unready_or_count_inconsistent_storage() {
-    // Would fail if the reader used a building database or trusted its count
-    // without checking the persisted contiguous row relation.
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("provenance.sqlite");
     let _view = finished_two_sentence_view(&path).await;
@@ -490,8 +478,6 @@ async fn immutable_view_rejects_unready_or_count_inconsistent_storage() {
 
 #[tokio::test]
 async fn immutable_view_rejects_noncontiguous_sentence_ids() {
-    // Would fail if a hole in the row relation could make metadata attach to a
-    // different dense `locations.v1` sentence.
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("provenance.sqlite");
     let _view = finished_two_sentence_view(&path).await;
@@ -512,8 +498,6 @@ async fn immutable_view_rejects_noncontiguous_sentence_ids() {
 
 #[tokio::test]
 async fn immutable_view_rejects_regular_and_dangling_sqlite_sidecars() {
-    // Would fail if `exists` rather than lstat semantics allowed a dangling
-    // journal-link, or if immutable open happened before directory validation.
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("provenance.sqlite");
     let _view = finished_two_sentence_view(&path).await;
@@ -537,8 +521,7 @@ async fn immutable_view_rejects_regular_and_dangling_sqlite_sidecars() {
 }
 
 #[tokio::test]
-async fn writer_refuses_an_existing_database_without_changing_bytes_or_sidecars() {
-    // Would fail if SQLite opened the final path before this API claimed it.
+async fn writer_rejects_an_existing_database_without_changing_bytes_or_sidecars() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("existing.sqlite");
     let original = b"do not replace this artifact";
@@ -566,8 +549,6 @@ async fn writer_refuses_an_existing_database_without_changing_bytes_or_sidecars(
 
 #[tokio::test]
 async fn writer_rejects_sidecars_left_after_close() {
-    // Would fail if `finish` claimed a single-file artifact despite a companion
-    // directory entry surviving SQLite's DELETE-journal transition.
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("provenance.sqlite");
     let mut writer = ProvenanceWriter::create(&path, &[]).await.unwrap();
@@ -587,8 +568,6 @@ async fn writer_rejects_sidecars_left_after_close() {
 
 #[tokio::test]
 async fn writer_rejects_a_noncontiguous_sentence_before_it_can_be_committed() {
-    // Would fail if a writer accepted a gap that a later immutable view could
-    // not safely compose with dense locations.
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("provenance.sqlite");
     let mut writer = ProvenanceWriter::create(&path, &[]).await.unwrap();
@@ -611,8 +590,6 @@ async fn writer_rejects_a_noncontiguous_sentence_before_it_can_be_committed() {
 
 #[tokio::test]
 async fn rich_metadata_keeps_multi_document_attribution_and_hostile_text_bound_to_sentence() {
-    // Would fail if a multi-row query attributed rich text by result position or
-    // interpolated untrusted metadata instead of binding it as data.
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("provenance.sqlite");
     let hostile = RichSentenceMetadata {
@@ -649,8 +626,6 @@ async fn rich_metadata_keeps_multi_document_attribution_and_hostile_text_bound_t
 
 #[tokio::test]
 async fn finished_storage_is_versioned_ready_counted_and_single_file() {
-    // Would fail if finalization did not atomically record the ready/count
-    // metadata that immutable open validates, or leaked SQLite companions.
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("provenance.sqlite");
     let _view = finished_two_sentence_view(&path).await;
@@ -685,9 +660,6 @@ async fn provenance_storage_shapes_preserve_counts_and_samples() {
 
 #[tokio::test]
 async fn private_rows_keep_distinct_document_ids_and_their_metadata_attribution() {
-    // Would fail if the writer mixed locations or rich metadata between two
-    // documents. The internal query proves the derived rows; no location field
-    // is added to ProvenanceView's public surface.
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("multi-document.sqlite");
     let first_id = DocumentId::new(41);
@@ -840,9 +812,6 @@ async fn document_metadata_returns_one_row_per_document_with_its_sentence_span()
     let path = directory.path().join("provenance.sqlite");
     let analysis = analysis_identity();
     let mut writer = ProvenanceWriter::create(&path, &[]).await.unwrap();
-    // Two documents, three sentences then two, with frontmatter on the first
-    // sentence of each — the shape the writer produces, since metadata is
-    // duplicated across a document's rows.
     for sentence in 0..3 {
         writer
             .push_sentence(
@@ -889,8 +858,6 @@ async fn document_metadata_returns_one_row_per_document_with_its_sentence_span()
 
 #[tokio::test]
 async fn document_metadata_returns_none_for_a_document_without_frontmatter() {
-    // The writer emits NULL for an empty `Metadata`, so this is a state the
-    // artifact produces legitimately — data, not corruption.
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("provenance.sqlite");
     let analysis = analysis_identity();
@@ -918,15 +885,6 @@ async fn document_metadata_returns_none_for_a_document_without_frontmatter() {
     assert!(rows[0].metadata_json.is_none());
 }
 
-/// An analyzed sentence followed by two that no analysis claims: all three
-/// reach storage, and only the analyzed one carries analyzer columns.
-///
-/// The writer holds each row until that sentence's fate is known, so this pins
-/// both exits from the hold — the analysis completing the row, and the next
-/// sentence forcing the one before it out as provisional. The *second*
-/// unclaimed sentence is what makes this a test rather than a restatement:
-/// with only one, `finish` would flush it whether or not the arrival of a new
-/// sentence also flushes, and a lost row would go unnoticed.
 #[tokio::test]
 async fn an_analyzed_and_two_unanalyzed_sentences_all_reach_storage() {
     let tagged = |label: &str| RichSentenceMetadata {
@@ -1008,7 +966,7 @@ async fn an_analyzed_and_two_unanalyzed_sentences_all_reach_storage() {
     assert_eq!(
         rows[1].get::<Option<i64>, _>("input_unit_id"),
         None,
-        "a sentence no analysis claimed carries no analyzer columns"
+        "unanalyzed sentence has no analyzer columns"
     );
     assert_eq!(rows[1].get::<Option<String>, _>("normalization"), None);
     assert_eq!(
@@ -1290,7 +1248,7 @@ async fn metadata_pages_bound_bytes_as_well_as_row_counts() {
 }
 
 #[tokio::test]
-async fn derived_labels_participate_in_recorded_row_byte_bounds() {
+async fn derived_labels_count_toward_row_byte_bounds() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("labels.sqlite");
     let labels = (0..512)
@@ -1480,7 +1438,7 @@ async fn division_sweep_fixture(path: &Path) {
 
 #[tokio::test]
 async fn open_reports_each_division_sweep_defect_at_any_sentence() {
-    const DISAGREE: &str = "InvalidFormat { component: \"provenance.sqlite\", message: \"sentence division references disagree with authoritative extents\" }";
+    const DIFFER: &str = "InvalidFormat { component: \"provenance.sqlite\", message: \"sentence division references differ from authoritative extents\" }";
     const OUTSIDE: &str = "VerificationMismatch { component: \"provenance.sqlite\", sentence_ordinal: None, message: \"sentence is outside its document metadata range\" }";
     let oversized = format!("[{}0]", "0,".repeat(3100));
     for (mutation, expected) in [
@@ -1491,23 +1449,23 @@ async fn open_reports_each_division_sweep_defect_at_any_sentence() {
         ),
         (
             "UPDATE sentence_provenance SET division_ids_json='[0]' WHERE sentence_id=2",
-            Err(DISAGREE),
+            Err(DIFFER),
         ),
         (
             "UPDATE sentence_provenance SET division_ids_json='[1,0]' WHERE sentence_id=3",
-            Err(DISAGREE),
+            Err(DIFFER),
         ),
         (
             "UPDATE sentence_provenance SET division_ids_json='[0,1]' WHERE sentence_id IN (4,5)",
-            Err(DISAGREE),
+            Err(DIFFER),
         ),
         (
             "UPDATE sentence_provenance SET division_ids_json='[]' WHERE sentence_id BETWEEN 8 AND 10",
-            Err(DISAGREE),
+            Err(DIFFER),
         ),
         (
             "UPDATE sentence_provenance SET division_ids_json='[3]' WHERE sentence_id=11",
-            Err(DISAGREE),
+            Err(DIFFER),
         ),
         (
             "UPDATE sentence_provenance SET division_ids_json='x' WHERE sentence_id=2",
@@ -1523,15 +1481,15 @@ async fn open_reports_each_division_sweep_defect_at_any_sentence() {
         ),
         (
             "UPDATE divisions SET end_sentence=5 WHERE division_id=1",
-            Err(DISAGREE),
+            Err(DIFFER),
         ),
         (
             "UPDATE divisions SET end_sentence=3 WHERE division_id=1",
-            Err(DISAGREE),
+            Err(DIFFER),
         ),
         (
             "UPDATE divisions SET first_sentence=9 WHERE division_id=3",
-            Err(DISAGREE),
+            Err(DIFFER),
         ),
         (
             "UPDATE divisions SET first_sentence=0,end_sentence=0 WHERE division_id=2",
@@ -1702,7 +1660,7 @@ async fn sentence_text_is_read_across_blocks_and_verified_to_tile_the_sentences(
         view.sentence_analysis(SentenceId::new(SENTENCES / 2))
             .await
             .is_err(),
-        "a sentence of the removed block is not answered from its neighbour"
+        "reading a sentence from a removed block returns an error"
     );
 }
 
@@ -1979,7 +1937,7 @@ async fn document_value_distribution_orders_global_frequencies_and_preserves_typ
 }
 
 #[tokio::test]
-async fn a_rejected_provenance_write_is_an_io_error_naming_the_database() {
+async fn rejected_provenance_write_returns_io_error_with_database_path() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("provenance.sqlite");
     let options = SqliteConnectOptions::new().filename(&path);
@@ -2023,7 +1981,7 @@ fn assert_io_error_naming(error: &CorpusError, path: &Path, reason: &str) {
 }
 
 #[tokio::test]
-async fn a_full_provenance_database_is_a_storage_full_error() {
+async fn full_provenance_database_returns_storage_full_error() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("provenance.sqlite");
     let options = SqliteConnectOptions::new()
@@ -2050,7 +2008,7 @@ async fn a_full_provenance_database_is_a_storage_full_error() {
 }
 
 #[tokio::test]
-async fn a_wal_checkpoint_blocked_by_a_reader_is_an_io_error_naming_the_database() {
+async fn blocked_wal_checkpoint_returns_io_error_with_database_path() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("provenance.sqlite");
     let options = SqliteConnectOptions::new()
@@ -2082,10 +2040,9 @@ async fn a_wal_checkpoint_blocked_by_a_reader_is_an_io_error_naming_the_database
 }
 
 #[tokio::test]
-async fn a_journal_mode_that_stays_out_of_delete_is_an_io_error_naming_the_database() {
-    // An in-memory database keeps journal_mode=memory and returns it for
-    // journal_mode=DELETE, as SQLite returns the unchanged mode for any switch
-    // that does not take effect.
+async fn unchanged_journal_mode_returns_io_error_with_database_path() {
+    // SQLite leaves in-memory databases in journal_mode=memory and returns the
+    // unchanged mode when PRAGMA journal_mode=DELETE does not take effect.
     let options: SqliteConnectOptions = "sqlite::memory:".parse().unwrap();
     let connection = SqliteConnection::connect_with(&options).await.unwrap();
     let path = Path::new("provenance.sqlite");

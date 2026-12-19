@@ -30,7 +30,7 @@ fn an_archived_manifest_digest_survives_a_round_trip() {
             .unwrap_or_else(|| panic!("{name} must be digestible"));
         assert_eq!(
             recomputed, campaign.manifest_digest,
-            "{name}: re-encoding the manifest moved its digest, so a field \
+            "{name}: re-encoding the manifest changed its digest, so a field \
              added since it was archived is serializing when it is absent",
         );
     }
@@ -41,7 +41,7 @@ fn an_archived_campaign_still_adjudicates() {
     for (name, path) in archived() {
         let campaign = read(&path);
         let adjudication = adjudicate(&campaign)
-            .unwrap_or_else(|refusal| panic!("{name} must still adjudicate: {refusal:?}"));
+            .unwrap_or_else(|error| panic!("{name} must still adjudicate: {error:?}"));
         assert!(
             !adjudication.streams.is_empty(),
             "{name}: a campaign that adjudicates to nothing would pass the \

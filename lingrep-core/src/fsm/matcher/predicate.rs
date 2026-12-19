@@ -129,22 +129,11 @@ pub(crate) struct SpawnPredicateDescriptor {
     pub(crate) shape_signature: String,
 }
 
-/// A structural digest of every distinct token predicate a catalog compiled.
+/// Structural digest of every distinct token predicate that a catalog compiled,
+/// in interning order.
 ///
-/// Ordered by interning — the order the dense machine, and then the assertion
-/// catalog, first reach each distinct predicate. That order is a function of
-/// the source, so the digest is too.
-///
-/// It exists because this is the one part of a compiled catalog that no count
-/// reaches. Attribute conjunction is commutative, so reordering a `[…]`'s
-/// attributes changes no match, and no state, transition, expression-node or
-/// depth total either — a catalog can be recompiled into a different program
-/// while every number the repository's parity guard carried stays put. The
-/// guard is on the program, not on the behavior, so the difference has to be
-/// visible somewhere.
-///
-/// Two catalogs sharing a digest agree on every attribute, operator, operand
-/// and complement flag their predicates test, and on the order they appear in.
+/// Two catalogs with the same digest compile identical predicates (attributes,
+/// operators, operands, and complement flags) in the same interning order.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PredicateDigest([u8; 32]);
 
@@ -170,15 +159,8 @@ pub(crate) struct PredicateCatalog {
     /// `(original_source, extracted_literal)` for regexes specialized to string checks.
     regex_literals: Vec<(CompactString, CompactString)>,
     owner: Arc<()>,
-    /// Each predicate's definition, chained in as it is first interned; see
-    /// [`PredicateDigest`].
-    ///
-    /// A chained 32-byte state and not a live `blake3::Hasher`, which is around
-    /// two kilobytes: this catalog is cloned with every [`CompiledCatalog`], and it
-    /// reaches [`crate::fsm::policy::TransformOp`] through a compiled transform
-    /// guard, where the hasher made one enum variant dwarf its siblings.
-    ///
-    /// [`CompiledCatalog`]: super::CompiledCatalog
+    /// Chained 32-byte digest state (avoids storing a ~2 KiB `blake3::Hasher`
+    /// in cloned catalogs); see [`PredicateDigest`].
     digest: [u8; 32],
 }
 
@@ -190,8 +172,6 @@ fn absorb_predicate(state: &mut [u8; 32], attrs: &[SymbolicAttrValue]) {
         absorb_len(digest, attr.attr.as_bytes().len());
         digest.update(attr.attr.as_bytes());
         digest.update(&[u8::from(attr.complement)]);
-        // Exhaustive on purpose: a new operator must choose a tag here or fail
-        // to compile, rather than digest identically to its neighbour.
         match &attr.value {
             AttrValueType::Single(value) => absorb_operands(digest, 0, [value.as_str()]),
             AttrValueType::OneOf(values) => {
@@ -217,10 +197,8 @@ fn absorb_predicate(state: &mut [u8; 32], attrs: &[SymbolicAttrValue]) {
     *state = *digest.finalize().as_bytes();
 }
 
-/// Absorbs one operator tag and its operands, length-framed.
-///
-/// Every variable-length part is preceded by its length, so no two distinct
-/// operand lists share an encoding — `{ab, c}` and `{a, bc}` do not collide.
+/// Absorbs one operator tag and its operands, with every variable-length part
+/// length-prefixed so distinct operand lists cannot collide.
 fn absorb_operands<'a, I>(digest: &mut blake3::Hasher, tag: u8, operands: I)
 where
     I: IntoIterator<Item = &'a str>,
@@ -321,12 +299,7 @@ struct PredicateScratch {
     seen_generations: RefCell<Vec<Vec<u32>>>,
     #[cfg(feature = "bench-instrumentation")]
     distinct_pairs: Cell<u64>,
-    /// Candidates constructed by the tree evaluator, before deduplication.
-    ///
-    /// Lives here rather than in `program.rs` because the session is the one
-    /// thing already threaded through every `evaluate` frame, and a counter
-    /// the walk has to carry is a counter the walk's signature has to change
-    /// for.
+    /// Candidates constructed by the tree evaluator before deduplication.
     #[cfg(feature = "bench-instrumentation")]
     candidates_produced: Cell<u64>,
     #[cfg(feature = "bench-instrumentation")]
@@ -506,12 +479,8 @@ impl<'catalog> PredicateSession<'catalog> {
         self.matches_at_site::<PREDICATE_SITE_NFA_PREVIOUS_TOKEN, S>(predicate, tokens, position)
     }
 
-    /// Whether the spawn candidate census is accumulating on this session.
-    ///
-    /// The census asks how many of the calls the executor *would* make a
-    /// candidate index could avoid, so it must observe the undispatched call
-    /// population. `inject_spawns` reads this to stand the dispatcher down for
-    /// the duration; matches are identical either way, and only counts differ.
+    /// Returns whether the spawn-candidate census is active on this session;
+    /// when true, spawn dispatch is bypassed so all groups are measured.
     #[cfg(feature = "bench-instrumentation")]
     pub(crate) fn measuring_spawn_candidates(&self) -> bool {
         self.scratch.spawn_candidates.borrow().enabled
@@ -921,15 +890,8 @@ impl<'catalog> PredicateSession<'catalog> {
         );
     }
 
-    /// Record one tree-evaluator node's candidate volume.
-    ///
-    /// `produced` is what the node constructed and `retained` what survived
-    /// deduplication, which is the pair the deduplication key controls: a
-    /// wider key raises `retained` toward `produced`, and `produced` is also
-    /// the slot-vector clone count the wide key pays. Counted per `evaluate`
-    /// frame rather than per match, so a node visited under a repetition
-    /// contributes once per visit — the quantity a candidate-growth regression
-    /// would move.
+    /// Records one tree-evaluator frame's candidate counts before (`produced`)
+    /// and after (`retained`) deduplication.
     #[cfg(feature = "bench-instrumentation")]
     pub(super) fn record_candidates(&self, produced: usize, retained: usize) {
         for (counter, amount) in [
@@ -1072,9 +1034,8 @@ impl PredicateCatalog {
                 CompiledPredicate::Multiple(attributes) => attributes,
             };
             for attribute in attributes {
-                // A key the schema does not carry stays unbound: the bound
-                // execution path answers an unbound locator with `None`, which
-                // is exactly a token that lacks the attribute.
+                // Unavailable keys remain unbound and evaluate to `None`,
+                // matching an absent token attribute.
                 if let Some(ordinal) = projection.ordinal_for_key(attribute.attr.key()) {
                     attribute.attr.bind(ordinal);
                 }
@@ -1082,11 +1043,10 @@ impl PredicateCatalog {
         }
     }
 
-    /// Classify one compiled predicate's finite-positive atoms.
+    /// Classifies one compiled predicate's finite-positive atoms.
     ///
-    /// Both the sort and the `OneOf` operand sort are load-bearing: they make
-    /// the canonical `scheme_a` selection, and so the dispatcher's index, a
-    /// function of the compiled predicate rather than of its source order.
+    /// Sorts both the atom list and `OneOf` operands so `scheme_a` selection
+    /// is independent of source order.
     pub(crate) fn spawn_candidate_descriptor(&self, id: PredicateId) -> SpawnPredicateDescriptor {
         let attributes: &[CompiledAttribute] = match &self.predicates[id.index()] {
             CompiledPredicate::Empty => &[],
@@ -1190,12 +1150,8 @@ impl PredicateCatalog {
                 complement: attr.complement,
                 value: match &attr.value {
                     AttrValueType::Single(value) => CompiledValue::Single(value.clone()),
-                    // Copied out of the shared list rather than sharing it:
-                    // `intern` dedupes, so identical predicates collapse to one
-                    // entry however many sites reference the set, and the
-                    // matcher never paid the M·N the binder did. Holding an
-                    // `Arc` here would add atomic refcount traffic to the hot
-                    // evaluation path without sharing additional values.
+                    // Copy into owned slices because `intern` deduplicates
+                    // predicates; avoids `Arc` refcount traffic on the hot path.
                     AttrValueType::OneOf(values) => CompiledValue::OneOf(Members::new(values)),
                     AttrValueType::NotIn(values) => CompiledValue::NotIn(Members::new(values)),
                     AttrValueType::SetHas(value) => CompiledValue::SetHas(value.clone()),
@@ -1415,15 +1371,8 @@ fn compiled_value_operator(value: &CompiledValue) -> SpawnAtomOperator {
     }
 }
 
-/// Whether `token` satisfies one finite-positive atom.
-///
-/// A token lacking the attribute satisfies neither polarity of any operator,
-/// so it matches no `Single` or `OneOf` atom.
-///
-/// The production dispatcher never calls this: its index resolves membership
-/// by lookup instead. It remains the census's measured predicate and the
-/// reference the soundness test checks the index against, so it is compiled
-/// only for tests and for the gated census.
+/// Returns whether `token` satisfies one finite-positive atom; returns `false`
+/// when the attribute is absent.
 #[cfg(any(test, feature = "bench-instrumentation"))]
 pub(crate) fn finite_atom_matches<T: TokenInfoTrait>(atom: &FinitePositiveAtom, token: &T) -> bool {
     matches!(
@@ -1739,11 +1688,6 @@ mod tests {
                 let expected_safe = usize::from(safe && !complement);
                 assert_eq!(descriptor.finite_atoms.len(), expected_safe);
                 assert_eq!(descriptor.scheme_a.is_some(), expected_safe == 1);
-                // `text`, not `orth`: a shape signature spells the attribute's
-                // canonical key, and `TokenAttributeIndex::Orth`'s key became
-                // `text` in the 2026-08-24 rename. The enum variant keeps the
-                // UniDic column's own name; the portable key it publishes does
-                // not.
                 assert_eq!(
                     descriptor.shape_signature,
                     format!(
@@ -2006,9 +1950,6 @@ mod tests {
 
     #[test]
     fn interning_never_conflates_a_match_mode_with_its_negation_or_with_equality() {
-        // `definition_eq` pairs a compiled value with a raw one variant by
-        // variant. A missing pair falls through to `_ => false`, which is safe;
-        // a *wrong* pair would silently give `[k = v]` and `[k ~ v]` one id.
         let mut catalog = PredicateCatalog::default();
         let ids = [
             AttrValueType::Single("ない".into()),
@@ -2026,10 +1967,6 @@ mod tests {
             }
         }
 
-        // `definition_eq` also compares `complement`. A version that dropped
-        // that conjunct would treat this as the same predicate as `ids[0]`
-        // (`Single("ない")`, uncomplemented) and hand back its id instead of a
-        // fresh one.
         let complemented_single_id = catalog.intern(&[SymbolicAttrValue {
             attr: TokenAttributeIndex::Orth.into(),
             value: AttrValueType::Single("ない".into()),

@@ -823,8 +823,6 @@ fn open_rejects_a_table_whose_key_differs_in_any_field() {
     }
 }
 
-/// The component set removal deletes is every file the writer publishes, so
-/// `CountTable::remove` deletes a published table completely.
 #[test]
 fn a_published_table_holds_only_its_components_and_removal_deletes_them_all() {
     let directory = tempfile::tempdir().expect("tempdir");
@@ -843,7 +841,6 @@ fn a_published_table_holds_only_its_components_and_removal_deletes_them_all() {
     );
 }
 
-/// A table renamed by an interrupted `corpus prune` is not served.
 #[test]
 fn open_rejects_a_table_under_a_prune_leftover_name() {
     let directory = tempfile::tempdir().expect("tempdir");
@@ -1279,10 +1276,7 @@ fn relative(actual: f64, expected: f64) -> f64 {
 #[test]
 #[allow(clippy::excessive_precision)]
 fn contrast_statistics_equal_an_independent_reference() {
-    // (a, N1, b, N2) and the reference G², min E, rates per million and log2
-    // ratio, evaluated with 50-digit decimals from UCREL's formulas
-    // (https://ucrel.lancs.ac.uk/llwizard.html). The first row checks by hand:
-    // E1 = E2 = 15, G² = 2 (10 ln(10/15) + 20 ln(20/15)).
+    // Reference (a, N1, b, N2) -> (G², min E, rates per million, log2 ratio) values from UCREL's log-likelihood formulas (https://ucrel.lancs.ac.uk/llwizard.html).
     let cases: [((u64, u64, u64, u64), f64, f64, f64, f64, Option<f64>); 7] = [
         (
             (10, 1000, 20, 1000),
@@ -1430,7 +1424,6 @@ fn contrast_g2_scales_with_the_counts_and_tokens(tc: hegel::TestCase) {
             .min_value(1)
             .max_value(u64::from(u32::MAX)),
     );
-    // Draws whose scaled values do not fit a u64 are discarded.
     let scale = |value: u64| value.checked_mul(k);
     let (Some(ka), Some(kb), Some(kn1), Some(kn2)) = (scale(a), scale(b), scale(n1), scale(n2))
     else {
@@ -1622,8 +1615,7 @@ fn contrast_ranks_every_entry_by_g2_as_a_direct_count_does(tc: hegel::TestCase) 
 #[hegel::test(test_cases = 300, derandomize = true)]
 fn contrast_g2_and_ratio_follow_the_exact_rate_comparison(tc: hegel::TestCase) {
     use lingrep_corpus::{Contrast, Direction};
-    // Rates c1/(c1 m) and c2/(c2 m) are equal; `step` moves the second scope's
-    // tokens off equality by one. Token totals beyond 2^53 are not exact in f64.
+    // IEEE 754 binary64 loses integer exactness above 2^53, so c1 * m and c2 * m + step - 1 test ties after f64 rounding.
     let draw =
         |min: u64, max: u64| tc.draw(generators::integers::<u64>().min_value(min).max_value(max));
     let (c1, c2) = (draw(1, 1000), draw(1, 1000));
@@ -1651,8 +1643,7 @@ fn contrast_g2_and_ratio_follow_the_exact_rate_comparison(tc: hegel::TestCase) {
             assert!(ratio <= 0.0, "{tokens:?}: {ratio}");
         }
     }
-    // The rate ratio is first / second; the difference of the f64 logarithms
-    // carries about 2^-46 of absolute error at these magnitudes.
+    // Subtracting f64 log2 values at these magnitudes carries up to ~2^-46 absolute error.
     let expected = first_f.log2() - second_f.log2();
     assert!(
         (ratio - expected).abs() <= 1e-12,
@@ -1668,8 +1659,6 @@ fn contrast_g2_and_ratio_follow_the_exact_rate_comparison(tc: hegel::TestCase) {
 
 #[test]
 fn contrast_top_is_the_head_of_the_full_ranking_when_most_entries_are_rare() {
-    // 6,000 entries whose table totals fall from 6,001 to 2: few entries can
-    // reach a high score, so a ranking that stops early has rows to skip.
     let documents = (0..8u64)
         .map(|document| DocumentTotals {
             document_id: document,
@@ -1712,9 +1701,6 @@ fn contrast_top_is_the_head_of_the_full_ranking_when_most_entries_are_rare() {
 
 #[test]
 fn contrast_top_keeps_a_rare_entry_that_outscores_every_common_one() {
-    // 3,072 common entries lean 3:1 towards the first document; the rarer
-    // entries after them occur only there, and score higher than any common
-    // entry although each occurs a fifth as often.
     let documents = (0..2u64)
         .map(|document| DocumentTotals {
             document_id: document,
@@ -2340,7 +2326,7 @@ fn a_key_subset_sums_exactly_equal_fields_before_any_limit() {
 }
 
 #[test]
-fn a_key_subset_names_a_field_the_pattern_lacks() {
+fn key_subset_reports_unknown_pattern_field() {
     let directory = tempfile::tempdir().expect("tempdir");
     let table = npv_table(
         &directory.path().join("t.lingtable"),

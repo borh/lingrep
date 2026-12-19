@@ -276,7 +276,7 @@ mod tests {
     }
 
     #[test]
-    fn binding_and_proof_budgets_decline_unusable_seeds() {
+    fn binding_and_budget_limits_omit_sentence_filter() {
         let catalog = compile("p := [lemma=a].");
         assert!(
             catalog

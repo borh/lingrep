@@ -28,8 +28,8 @@ pub fn directory() -> Option<PathBuf> {
     })
 }
 
-/// A `--corpus` value that names a corpus: `NAME`, or `NAME@ANALYSIS` for the
-/// artifact the name resolved to under that analysis identity.
+/// A `--corpus` value naming a corpus: `NAME`, or `NAME@ANALYSIS` for the
+/// artifact recorded under that analysis identity.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reference {
     pub name: String,

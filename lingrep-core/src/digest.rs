@@ -5,9 +5,9 @@ pub fn encode_digest(bytes: &[u8; 32]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// Reads exactly the spelling [`encode_digest`] produces: 64 characters from
-/// `[0-9a-f]`. Any other string, including uppercase digits and signs, is
-/// `None`.
+/// Parses 64 lowercase hexadecimal digits (`[0-9a-f]`) as produced by
+/// [`encode_digest`]. Returns `None` for any other input, including uppercase
+/// digits and signs.
 pub fn decode_digest(value: &str) -> Option<[u8; 32]> {
     let (pairs, rest) = value.as_bytes().as_chunks::<2>();
     if pairs.len() != 32 || !rest.is_empty() {

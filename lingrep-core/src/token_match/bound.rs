@@ -42,7 +42,7 @@ pub enum AttributeValueRef<'a> {
     StringSet(&'a [CompactString]),
 }
 
-/// Which spike-selected dense layout owns one sentence.
+/// Dense value layout of a [`BoundTokenSentence`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DenseStorageKind {
     Scalars,
@@ -83,8 +83,8 @@ impl SharedScalarBlock {
         })
     }
 
-    /// Builds a shared scalar block whose cell indices have already been
-    /// bounds-checked by the decoder.
+    /// Constructs a shared scalar block assuming every non-zero cell index is
+    /// within `1..=strings.len()` (checked in debug builds).
     #[must_use]
     pub fn from_validated_parts(
         keys: Box<[AttributeKey]>,
@@ -250,22 +250,8 @@ pub struct BoundTokenSentence {
     ordinals: [Option<AttributeOrdinal>; super::TokenAttributeIndex::COUNT],
     values: DenseValues,
     value_bytes: usize,
-    /// Each token's code-point span within its sentence, when the source
-    /// supplies them.
-    ///
-    /// Carried beside the values rather than among them because an offset is
-    /// not an attribute: it is absent from the token schema, so it never
-    /// reaches the schema digest and therefore never moves analysis identity.
-    /// That is the whole reason offsets can ship without renaming every
-    /// prepared artifact.
-    ///
-    /// Shared rather than cloned: a reprojection copies the values and keeps
-    /// the same offsets, which do not depend on which attributes were selected.
-    ///
-    /// `Arc<Vec<_>>` rather than `Arc<[_]>` so the field is one thin pointer
-    /// instead of a fat one. Eight bytes matters here because this type is
-    /// carried inside `AdmittedCorpusEvent::Sentence`, whose size clippy
-    /// bounds against its sibling variants.
+    /// Per-token sentence-relative code-point spans; excluded from the schema digest.
+    /// Stored as `Arc<Vec<_>>` (one thin pointer) to keep enum size within clippy's variant-size limit.
     char_offsets: Option<Arc<Vec<CharSpan>>>,
     spans: Option<Arc<Vec<super::SentenceSpan>>>,
     document_links: Option<Arc<crate::corpus::document_relations::SentenceRelationLinks>>,
@@ -306,7 +292,7 @@ enum DenseValuesRef<'a> {
     Mixed(&'a [AttributeCell]),
 }
 
-/// Why a dense sentence could not be projected or accounted.
+/// Error returned when projecting or accounting a [`BoundTokenSentence`].
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum BoundTokenError {
     #[error("{0}")]
@@ -401,8 +387,7 @@ impl BoundTokenSentence {
         }
     }
 
-    /// Whether this sentence's values are backed by a block-shared
-    /// [`SharedScalarBlock`] (so dropping it frees no per-sentence buffer).
+    /// Returns `true` if values are backed by a block-shared [`SharedScalarBlock`].
     #[inline]
     pub(crate) const fn is_block_shared(&self) -> bool {
         matches!(self.values, DenseValues::IndexedScalars { .. })
@@ -421,13 +406,9 @@ impl BoundTokenSentence {
         Ok(self)
     }
 
-    /// Attaches each token's sentence-relative code-point span.
+    /// Attaches sentence-relative code-point spans, dropping `offsets` unless its length equals `self.len()`.
     ///
-    /// The caller owns the invariant that there is exactly one span per token
-    /// and that they address this sentence's own text; a source that cannot
-    /// establish both passes `None` rather than a partial vector, because a
-    /// half-populated offset table would report positions for some tokens and
-    /// silently omit others.
+    /// Callers must ensure each span addresses this sentence's text.
     #[must_use]
     pub fn with_char_offsets(mut self, offsets: Option<Arc<Vec<CharSpan>>>) -> Self {
         self.char_offsets = offsets.filter(|spans| spans.len() == self.token_count);
@@ -445,11 +426,11 @@ impl BoundTokenSentence {
         self.project_values(projection)
     }
 
-    /// Projects a sentence onto a compatible subset schema.
+    /// Projects a sentence onto a compatible subset schema, updating its schema identity.
     ///
-    /// Unlike [`Self::reproject`], this is an intentional schema-identity
-    /// transition. Every target attribute must exist with the same kind in
-    /// `source_schema`; the sentence itself must be bound to that source.
+    /// Returns [`BoundTokenError::SchemaMismatch`] if `self` is not bound to `source_schema` or
+    /// any target key is absent from `source_schema`, and [`BoundTokenError::KindMismatch`] if a
+    /// target key's kind differs from `source_schema`.
     pub fn project_onto_schema(
         &self,
         source_schema: &TokenSchema,
@@ -709,7 +690,7 @@ impl BoundTokenSentence {
         })
     }
 
-    /// Projects current full tokens into one row-major backing allocation.
+    /// Projects `tokens` into a row-major [`BoundTokenSentence`].
     pub fn project(
         projection: &BoundProjection,
         tokens: &[TokenInfo],
@@ -732,7 +713,7 @@ impl BoundTokenSentence {
         Self::from_projected_values(projection, tokens.len(), values)
     }
 
-    /// Projects tokens after checking that the caller's schema owns the projection.
+    /// Projects `tokens` after verifying that `schema` matches `projection`'s schema digest.
     pub fn project_for_schema(
         schema: &TokenSchema,
         projection: &BoundProjection,
@@ -802,8 +783,7 @@ impl BoundTokenSentence {
             .map(AttributeOrdinal::new)
     }
 
-    /// The number of scalar values and string-set members the sentence
-    /// holds, and their combined length in bytes.
+    /// Returns `(count, utf8_bytes)` over all present scalar values and string-set members.
     #[must_use]
     pub fn value_extent(&self) -> (usize, usize) {
         let mut count = 0;

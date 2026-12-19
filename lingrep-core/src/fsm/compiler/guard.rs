@@ -5,13 +5,7 @@ use super::{CompileLimits, PatternSource, lower::lower_document};
 use crate::fsm::AttrValue;
 use crate::fsm::policy::CompiledGuard;
 
-/// The synthetic definition name a guard is lowered under.
-///
-/// Short and unremarkable because it can reach a researcher: a syntax error
-/// inside a guard is reported by the parser against this document, and the
-/// caller quotes that message. It carries no `__policy__` prefix — that prefix
-/// marks synthesized *emitters*, which participate in matching, and a guard
-/// never does.
+/// Synthetic definition name used when lowering a guard; appears in parser error messages and carries no `__policy__` prefix because guards are not synthesized emitters.
 const GUARD_DEFINITION: &str = "guard";
 
 pub(super) fn compile_guard(source: &str) -> Result<CompiledGuard, String> {
@@ -23,9 +17,6 @@ pub(super) fn compile_guard(source: &str) -> Result<CompiledGuard, String> {
     .map_err(|error| format!("is not a valid lingrep patterns token predicate ({error})"))?;
 
     let [definition] = program.definitions.as_slice() else {
-        // One definition in, one definition out. A guard source containing its
-        // own `.` terminator would land here rather than silently compiling
-        // only its first clause.
         return Err("must be a single token predicate, not several declarations".to_owned());
     };
 
@@ -55,10 +46,6 @@ pub(super) fn compile_guard(source: &str) -> Result<CompiledGuard, String> {
              context to consult"
                 .to_owned(),
         ),
-        // `Group` cannot arrive here, since `unwrap_groups` strips it. It
-        // shares this arm rather than panicking: the match stays total by
-        // construction, and a future parser change that produced a nested
-        // group would give a researcher a sentence instead of a crash.
         ParsedExpr::Sequence(_)
         | ParsedExpr::Alternation(_)
         | ParsedExpr::AnyOrder { .. }
@@ -106,7 +93,6 @@ fn collect_guard_attrs<'a>(
     }
 }
 
-/// Sees through redundant parentheses, which are pure syntax.
 fn unwrap_groups(expr: &ParsedExpr) -> &ParsedExpr {
     let mut current = expr;
     while let ParsedExpr::Group(inner) = current {
@@ -143,8 +129,7 @@ mod tests {
     use crate::token_match::{TokenAttributeIndex, TokenInfoTrait};
     use compact_str::CompactString;
 
-    /// A token carrying exactly the attributes it was given, so that "absent"
-    /// is expressible — the neither-polarity rule is otherwise untestable.
+    /// Test token storing only explicitly provided attributes so absent attributes can be tested.
     struct Token(Vec<(TokenAttributeIndex, CompactString)>);
 
     impl Token {
@@ -168,12 +153,10 @@ mod tests {
     }
 
     #[test]
-    fn a_token_predicate_admits_and_refuses_by_the_matchers_own_semantics() {
+    fn a_token_predicate_matches_and_rejects_by_matcher_semantics() {
         let guard = compile_guard("[upos=AUX]").expect("a token predicate compiles");
         assert!(guard.matches(&Token::new(&[(TokenAttributeIndex::Pos, "AUX")])));
         assert!(!guard.matches(&Token::new(&[(TokenAttributeIndex::Pos, "VERB")])));
-        // Neither polarity: a token with no `pos` is not `upos=AUX`, and would
-        // not be `upos!=AUX` either.
         assert!(!guard.matches(&Token::new(&[(TokenAttributeIndex::Lemma, "AUX")])));
     }
 
@@ -208,34 +191,34 @@ mod tests {
     }
 
     #[test]
-    fn a_reference_is_refused_and_points_at_the_operation_that_takes_one() {
+    fn a_reference_is_rejected_and_names_detach() {
         let error = compile_guard("@DA").expect_err("a reference is not a guard");
         assert!(error.contains("detach"), "{error}");
     }
 
     #[test]
-    fn a_named_set_is_refused_because_the_catalog_does_not_exist_yet() {
+    fn a_named_set_is_rejected_before_catalog_accumulation() {
         let error =
             compile_guard("[upos in @CONTENT]").expect_err("a set reference is not a guard");
         assert!(error.contains("CONTENT"), "names the set: {error}");
         assert!(
             error.contains("before the catalog's `set` declarations are accumulated"),
-            "says why, rather than only that: {error}"
+            "explains why the reference is invalid: {error}"
         );
     }
 
     #[test]
-    fn a_named_test_is_refused_because_the_catalog_does_not_exist_yet() {
+    fn a_named_test_is_rejected_before_catalog_accumulation() {
         let error = compile_guard("[@boundary]").expect_err("a test reference is not a guard");
         assert!(error.contains("boundary"), "names the test: {error}");
         assert!(
             error.contains("before the catalog's `test` declarations are accumulated"),
-            "says why, rather than only that: {error}"
+            "explains why the reference is invalid: {error}"
         );
     }
 
     #[test]
-    fn a_disjunction_or_a_complement_is_refused_because_a_guard_is_one_conjunction() {
+    fn a_disjunction_or_complement_is_rejected() {
         for source in [
             "[upos=AUX | upos=ADP]",
             "[!(upos=AUX)]",
@@ -244,37 +227,35 @@ mod tests {
             let error = compile_guard(source).expect_err("a Boolean test is not a guard");
             assert!(
                 error.contains("conjunction of attribute tests"),
-                "{source} must be refused as not a conjunction: {error}"
+                "{source} must be rejected as not a conjunction: {error}"
             );
             assert!(
                 error.contains("`|` and `!`"),
-                "{source} must name the operators it refused: {error}"
+                "{source} must name the rejected operators: {error}"
             );
         }
     }
 
     #[test]
-    fn a_sequence_is_refused_because_no_operation_could_evaluate_it() {
-        // Nothing reads a multi-token guard, so admitting one would only defer
-        // the error beyond the authored declaration.
+    fn a_sequence_is_rejected() {
         let error = compile_guard("[upos=AUX] [upos=ADP]").expect_err("a sequence is not a guard");
         assert!(error.contains("single token predicate"), "{error}");
     }
 
     #[test]
-    fn a_quantifier_is_refused_for_the_same_reason_as_a_sequence() {
+    fn a_quantifier_is_rejected() {
         let error = compile_guard("[upos=AUX]+").expect_err("a quantified body is not a guard");
         assert!(error.contains("single token predicate"), "{error}");
     }
 
     #[test]
-    fn a_capture_is_refused_because_there_is_no_match_to_bind_it_in() {
+    fn a_capture_is_rejected() {
         let error = compile_guard("(?<x> [upos=AUX])").expect_err("a named group is not a guard");
         assert!(error.contains("may not capture"), "{error}");
     }
 
     #[test]
-    fn lookaround_is_refused_because_a_guard_sees_one_token() {
+    fn lookaround_is_rejected() {
         let error =
             compile_guard("followed_by([upos=AUX])").expect_err("lookaround is not a guard");
         assert!(error.contains("may not assert position"), "{error}");
@@ -291,8 +272,6 @@ mod tests {
 
     #[test]
     fn guards_are_equal_when_they_constrain_tokens_identically() {
-        // Equality ignores authored whitespace, so a policy comparison does not
-        // turn on formatting.
         assert_eq!(
             compile_guard("[upos=AUX]").expect("compiles"),
             compile_guard("[ upos = AUX ]").expect("compiles"),

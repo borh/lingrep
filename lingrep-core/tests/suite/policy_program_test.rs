@@ -1,7 +1,4 @@
-//! Lowering, static rules and ownership for the ordered policy program.
-//!
-//! The IR itself is unit-tested in `lingrep_core::fsm::policy_program`; these are
-//! the tests that need a real compile.
+//! Compilation, static-rule, and catalog-ownership tests for ordered policy programs.
 
 // Exempt test/bench/example code from the workspace panic deny-floor (see docs/lint-policy.md).
 #![allow(
@@ -24,12 +21,12 @@ fn compile(source: &str) -> CompileOutput {
     .unwrap_or_else(|error| panic!("must compile: {error}"))
 }
 
-fn refusal(source: &str) -> String {
+fn rejection(source: &str) -> String {
     match compile_catalog(
         PatternSource::named("t.lx", source),
         CompileLimits::default(),
     ) {
-        Ok(_) => panic!("must be refused: {source}"),
+        Ok(_) => panic!("must be rejected: {source}"),
         Err(error) => error.to_string(),
     }
 }
@@ -77,76 +74,66 @@ fn a_catalog_without_a_policy_block_has_an_empty_program() {
     assert!(output.matcher.catalog_policy().program().ops.is_empty());
 }
 
-// --- Static rules: arguments, enums, references ------------------------------
-
 #[test]
 fn a_quoted_string_in_an_enum_position_names_the_bare_spelling() {
-    let message = refusal(&format!(
+    let message = rejection(&format!(
         "{DEFS}policy\n  exclude @a with: @N, relation: \"after\", evidence: raw.\nend\n"
     ));
-    // `contains("after")` alone does NOT discriminate: the fallback message
-    // lists the whole `Relation` domain, and `after` is in it. What the rule
-    // owes the author is the statement they meant to write.
     assert!(
         message.contains("relation: after"),
-        "names the bare spelling of what was written: {message}"
+        "expected bare spelling in diagnostic: {message}"
     );
 }
 
 #[test]
-fn an_enum_outside_its_domain_is_refused_with_a_suggestion() {
-    let message = refusal(&format!(
+fn an_enum_outside_its_domain_is_rejected_with_a_suggestion() {
+    let message = rejection(&format!(
         "{DEFS}policy\n  exclude @a with: @N, relation: aftr, evidence: raw.\nend\n"
     ));
-    // As above, `contains("after")` alone is satisfied by the fallback that
-    // lists the domain. The rule being tested is the *suggestion*.
     assert!(
         message.contains("did you mean `after`"),
-        "one edit from a value in the domain: {message}"
+        "expected suggestion in diagnostic: {message}"
     );
 }
 
 #[test]
-fn an_association_without_evidence_is_refused() {
-    let message = refusal(&format!(
+fn an_association_without_evidence_is_rejected() {
+    let message = rejection(&format!(
         "{DEFS}policy\n  exclude @a with: @N, relation: after.\nend\n"
     ));
     assert!(message.contains("evidence"), "{message}");
 }
 
 #[test]
-fn an_unknown_argument_key_is_refused_with_a_suggestion() {
-    let message = refusal(&format!(
+fn an_unknown_argument_key_is_rejected_with_a_suggestion() {
+    let message = rejection(&format!(
         "{DEFS}policy\n  exclude @a wth: @N, relation: after, evidence: raw.\nend\n"
     ));
-    // `contains("with")` alone does not discriminate: deleting the key check
-    // leaves `take_required` reporting "this statement declares no `with:`",
-    // which also contains it. The rule is the suggestion.
     assert!(
         message.contains("did you mean `with:`"),
-        "one edit from an argument this verb has: {message}"
+        "expected key suggestion in diagnostic: {message}"
     );
 }
 
 #[test]
-fn a_duplicate_argument_key_is_refused() {
-    let message = refusal(&format!(
+fn a_duplicate_argument_key_is_rejected() {
+    let message = rejection(&format!(
         "{DEFS}policy\n  exclude @a with: @N, with: @N, relation: after, evidence: raw.\nend\n"
     ));
     assert!(message.contains("with"), "{message}");
 }
 
 #[test]
-fn an_unresolved_subject_is_refused_naming_it() {
-    let message = refusal(&format!(
+fn an_unresolved_subject_is_rejected_naming_it() {
+    let message = rejection(&format!(
         "{DEFS}policy\n  resolve @missing rank: [longest, start, end, pattern].\nend\n"
     ));
     assert!(message.contains("missing"), "{message}");
 }
 
 #[test]
-fn an_unresolved_group_is_refused_naming_it() {
-    let message = refusal(&format!(
+fn an_unresolved_group_is_rejected_naming_it() {
+    let message = rejection(&format!(
         "{DEFS}policy\n  resolve %nope rank: [longest, start, end, pattern].\nend\n"
     ));
     assert!(message.contains("nope"), "{message}");
@@ -154,9 +141,7 @@ fn an_unresolved_group_is_refused_naming_it() {
 
 #[test]
 fn one_statement_reports_both_of_its_unresolved_names() {
-    // `Program::bind` collects both; this proves the diagnostic layer does not
-    // re-introduce an early return on its way out.
-    let message = refusal(
+    let message = rejection(
         "a := [text=あ].\npolicy\n  \
          exclude @nosubject with: @nooperand, relation: after, evidence: raw.\nend\n",
     );
@@ -166,7 +151,7 @@ fn one_statement_reports_both_of_its_unresolved_names() {
 
 #[test]
 fn a_fragment_operand_forces_raw_evidence() {
-    let message = refusal(&format!(
+    let message = rejection(&format!(
         "{DEFS}policy\n  exclude @a with: @N, relation: after, evidence: current.\nend\n"
     ));
     assert!(
@@ -176,33 +161,29 @@ fn a_fragment_operand_forces_raw_evidence() {
 }
 
 #[test]
-fn detach_refuses_a_relation_naming_no_detachable_region() {
-    let message = refusal(&format!(
+fn detach_rejects_a_relation_naming_no_detachable_region() {
+    let message = rejection(&format!(
         "{DEFS}policy\n  detach @a with: @N, relation: within, evidence: raw.\nend\n"
     ));
     assert!(message.contains("within"), "{message}");
 }
 
-// --- Static rules: rank totality ---------------------------------------------
-//
-// Deleting any of these rules leaves the catalog compiling, so `refusal`
-// panics rather than matching a fallback message.
-
 #[test]
-fn a_non_total_rank_is_refused() {
-    let message = refusal("a := [text=あ].\npolicy\n  resolve all rank: [longest].\nend\n");
+fn a_non_total_rank_is_rejected() {
+    let message = rejection("a := [text=あ].\npolicy\n  resolve all rank: [longest].\nend\n");
     assert!(message.contains("total"), "{message}");
 }
 
 #[test]
-fn the_language_does_not_silently_append_criteria() {
-    let message = refusal("a := [text=あ].\npolicy\n  resolve all rank: [longest, start].\nend\n");
+fn an_incomplete_rank_without_end_and_pattern_is_rejected() {
+    let message =
+        rejection("a := [text=あ].\npolicy\n  resolve all rank: [longest, start].\nend\n");
     assert!(message.contains("total"), "{message}");
 }
 
 #[test]
-fn a_duplicate_rank_criterion_is_refused() {
-    let message = refusal(
+fn a_duplicate_rank_criterion_is_rejected() {
+    let message = rejection(
         "a := [text=あ].\npolicy\n  \
          resolve all rank: [longest, longest, start, end, pattern].\nend\n",
     );
@@ -210,8 +191,8 @@ fn a_duplicate_rank_criterion_is_refused() {
 }
 
 #[test]
-fn longest_with_shortest_is_refused() {
-    let message = refusal(
+fn longest_with_shortest_is_rejected() {
+    let message = rejection(
         "a := [text=あ].\npolicy\n  \
          resolve all rank: [longest, shortest, start, end, pattern].\nend\n",
     );
@@ -219,18 +200,14 @@ fn longest_with_shortest_is_refused() {
 }
 
 #[test]
-fn a_criterion_after_pattern_is_refused_as_unreachable() {
-    // Pins that the tail check is POSITIONAL. A membership check —
-    // "does the rank mention start, end and pattern at all" — accepts this
-    // and every other test here stays green, so without this one the
-    // positionality claim in `rank_is_total`'s doc is unverified.
-    let message = refusal(
+fn a_criterion_after_pattern_is_rejected_as_unreachable() {
+    let message = rejection(
         "a := [text=\u{3042}].\npolicy\n  \
          resolve all rank: [start, end, pattern, longest].\nend\n",
     );
     assert!(
         message.contains("after `pattern`"),
-        "a rank carrying the tail early IS total; the defect is the dead criterion: {message}"
+        "expected unreachable-criterion diagnostic: {message}"
     );
 }
 
@@ -242,8 +219,6 @@ fn a_total_rank_compiles() {
     );
     assert_eq!(output.matcher.catalog_policy().program().ops.len(), 1);
 }
-
-// --- Ownership across an accumulated catalog ---------------------------------
 
 use lingrep_core::fsm::FsmBuilder;
 
@@ -270,22 +245,15 @@ fn a_second_policy_block_is_rejected_at_build_naming_both_locations() {
         .expect("first registers");
     builder
         .add_document(PatternSource::named("second.lx", POLICY_ONLY))
-        .expect("the second registers; the conflict is a property of the catalog, not the call");
+        .expect("second registers before catalog build");
     let message = match builder.build() {
-        Ok(_) => panic!("two blocks must be refused"),
+        Ok(_) => panic!("two blocks must be rejected"),
         Err(error) => error.to_string(),
     };
     assert!(message.contains("first.lx"), "names the earlier: {message}");
     assert!(message.contains("second.lx"), "names the later: {message}");
 }
 
-/// A program's operations without their spans.
-///
-/// `BoundProgram`'s `PartialEq` includes `PolicySpan`, and a span legitimately
-/// differs between whole-document and incremental assembly — different source,
-/// different offset. Comparing programs directly therefore asserts something
-/// that is not true and is not wanted. This helper compares the span-free
-/// semantics instead.
 fn semantics(program: &lingrep_core::fsm::policy_program::BoundProgram) -> Vec<String> {
     program
         .ops
@@ -331,16 +299,12 @@ fn one_document_equals_its_definitions_plus_a_policy_only_document() {
     assert_eq!(
         semantics(from_document.matcher.catalog_policy().program()),
         semantics(incremental.matcher.catalog_policy().program()),
-        "whole-document and incremental assembly must agree"
+        "whole-document and incremental assembly must match"
     );
 }
 
 #[test]
 fn a_document_carrying_both_definitions_and_a_policy_block_keeps_both() {
-    // Every other ownership test feeds `add_document` a policy-ONLY document,
-    // so none of them notices an `add_document` that keeps the policy only
-    // when the document declared no definitions. That is the shape a real
-    // catalog has.
     let mut builder = FsmBuilder::new();
     builder
         .add_document(PatternSource::named(
@@ -356,10 +320,6 @@ fn a_document_carrying_both_definitions_and_a_policy_block_keeps_both() {
 
 #[test]
 fn a_diagnostic_about_an_operation_names_the_document_that_declared_it() {
-    // `PolicySpan` carries a `SourceId`, so this is the test that actually
-    // exercises remapping. An earlier revision asserted a bare byte offset,
-    // which could not tell two documents of similar length apart and would
-    // not have failed when remapping was removed.
     let mut builder = FsmBuilder::new();
     builder
         .add_definition(PatternSource::named("defs.lx", "a := [text=あ]."))
@@ -371,13 +331,9 @@ fn a_diagnostic_about_an_operation_names_the_document_that_declared_it() {
         ))
         .expect("registers");
     let error = match builder.build() {
-        Ok(_) => panic!("unresolved subject must be refused"),
+        Ok(_) => panic!("unresolved subject must be rejected"),
         Err(error) => error,
     };
-    // Asserted on the diagnostic's LOCATION, not on `to_string()`.
-    // `CompileError`'s `Display` renders messages alone, so a substring
-    // check against it could never see a source label and would pass with
-    // remapping deleted. The location is the thing remapping moves.
     let named: Vec<&str> = error
         .diagnostics
         .iter()
@@ -386,12 +342,9 @@ fn a_diagnostic_about_an_operation_names_the_document_that_declared_it() {
     assert_eq!(
         named,
         vec!["policy.lx"],
-        "the diagnostic must name the document that declared the statement, not the one that \
-         did not"
+        "diagnostic must identify the document containing the statement"
     );
 }
-
-// --- Evidence synthesis and the publication gate ------------------------------
 
 fn hidden_names(output: &CompileOutput) -> Vec<&str> {
     output
@@ -411,7 +364,7 @@ fn a_program_fragment_operand_gets_an_evidence_emitter() {
     assert_eq!(
         hidden_names(&output),
         vec!["__policy__N"],
-        "the operand needs raw evidence"
+        "the operand requires raw evidence"
     );
 }
 
@@ -439,24 +392,10 @@ fn a_fragment_member_of_an_operand_group_also_gets_evidence() {
     assert_eq!(
         hidden_names(&output),
         vec!["__policy__N"],
-        "group members need evidence too"
+        "group members require evidence too"
     );
 }
 
-/// A **parity guard**, not an ordering discrimination — checked, not assumed.
-///
-/// Moving `bind_policy_program` ahead of `synthesize_hidden_emitters` fails no
-/// test, this one included. The reason is the one `policy_group_test.rs`
-/// records for the group index, and it is the same reason: synthesis only ever
-/// **appends**, and appending never renumbers an authored `DefId`. `@a` is at
-/// index 0 either way.
-///
-/// Binding-after-synthesis is therefore a domain-alignment guarantee — it is
-/// what keeps `DefId` meaning the same thing in the program as in the
-/// definition table, and what would still be right if synthesis ever inserted
-/// rather than appended. What this test does pin is the parity itself: a
-/// compile whose operand set mints an emitter resolves `@a` to the same
-/// definition as one that mints none.
 #[test]
 fn synthesis_does_not_shift_a_def_id() {
     let with_evidence = compile(&format!(
@@ -479,17 +418,12 @@ fn a_policy_only_catalog_reaches_the_publication_seam() {
     ));
     assert!(
         output.matcher.catalog_policy().declared(),
-        "a program is a declaration; reading `entries` alone takes the raw fast path"
+        "a policy program must mark the catalog policy as declared"
     );
 }
 
-/// A single-edge `detach` is non-empty by construction, so it needs no proof.
-///
-/// `WIDE` is wider than `a` — the case a width proof would reject. `K`'s strict
-/// bound excludes a whole-span operand, so the detach either fires on a proper
-/// trailing region or does not fire at all, and the record can never empty.
 #[test]
-fn a_single_edge_detach_needs_no_proof() {
+fn a_single_edge_detach_requires_no_width_proof() {
     let output = compile(
         "a := [text=あ] [text=い].\nfragment WIDE := [text=あ] [text=い] [text=う].\n\
          policy\n  detach @a with: @WIDE, relation: at_end, evidence: raw.\nend\n",
@@ -499,7 +433,7 @@ fn a_single_edge_detach_needs_no_proof() {
 
 #[test]
 fn opposite_edge_detaches_carry_the_cumulative_obligation() {
-    let message = refusal(
+    let message = rejection(
         "a := [text=あ] [text=い].\nfragment WIDE := [text=あ] [text=い] [text=う].\n\
          policy\n  \
          detach @a with: @WIDE, relation: at_start, evidence: raw.\n  \
@@ -521,10 +455,9 @@ fn opposite_edge_detaches_that_cannot_meet_are_admitted() {
     assert_eq!(output.matcher.catalog_policy().program().ops.len(), 2);
 }
 
-/// An unbounded operand can never be proved to fit.
 #[test]
 fn an_unbounded_operand_rejects_an_opposite_edge_pair_immediately() {
-    let message = refusal(
+    let message = rejection(
         "a := [text=あ] [text=い] [text=う] [text=え] [text=お].\n\
          fragment HEAD := [text=あ].\nfragment TAIL := [text=お]+.\n\
          policy\n  \
@@ -534,13 +467,9 @@ fn an_unbounded_operand_rejects_an_opposite_edge_pair_immediately() {
     assert!(message.contains("detach"), "{message}");
 }
 
-/// `all` and `@a` are two spellings selecting one definition.
-///
-/// Aggregating by `BoundSubject` identity would see two unrelated subjects and
-/// miss the obligation entirely.
 #[test]
 fn opposite_edge_obligations_are_found_across_different_subject_spellings() {
-    let message = refusal(
+    let message = rejection(
         "a := [text=あ] [text=い].\nfragment WIDE := [text=あ] [text=い] [text=う].\n\
          policy\n  \
          detach all with: @WIDE, relation: at_start, evidence: raw.\n  \
@@ -566,7 +495,7 @@ fn two_detaches_on_one_edge_do_not_accumulate() {
 
 #[test]
 fn an_operand_using_same_as_counts_the_repeated_tokens() {
-    let message = refusal(
+    let message = rejection(
         "a := [text=あ] [text=い] [text=う].\n\
          fragment TWICE := (?<x> []) same_as($x).\nfragment TAIL := [text=う].\n\
          policy\n  \
@@ -578,7 +507,7 @@ fn an_operand_using_same_as_counts_the_repeated_tokens() {
 
 #[test]
 fn an_operand_whose_width_overflows_is_unbounded() {
-    let message = refusal(
+    let message = rejection(
         "a := [text=あ] [text=い].\n\
          fragment HUGE := ([]{9223372036854775808}){2}.\nfragment TAIL := [text=い].\n\
          policy\n  \
@@ -588,10 +517,9 @@ fn an_operand_whose_width_overflows_is_unbounded() {
     assert!(message.contains("unbounded width"), "{message}");
 }
 
-/// A lexicon member spans as many tokens as the analyzer segments it into.
 #[test]
 fn a_lexicon_operand_is_unbounded() {
-    let message = refusal(
+    let message = rejection(
         "a := [text=あ] [text=い].\n\
          lexicon L by [text] := {\"あ\"}.\nfragment TAIL := [text=い].\n\
          policy\n  \
@@ -602,8 +530,8 @@ fn a_lexicon_operand_is_unbounded() {
 }
 
 #[test]
-fn operands_that_exactly_consume_the_record_are_refused() {
-    let message = refusal(
+fn operands_that_exactly_consume_the_record_are_rejected() {
+    let message = rejection(
         "a := [text=あ] [text=い].\n\
          fragment HEAD := [text=あ].\nfragment TAIL := [text=い].\n\
          policy\n  \
@@ -613,12 +541,6 @@ fn operands_that_exactly_consume_the_record_are_refused() {
     assert!(message.contains("empty"), "{message}");
 }
 
-/// The vocabularies a statement is assembled from, near-misses included.
-///
-/// Each list holds the real spellings plus one-edit neighbours and
-/// wrong-kind values, because those are the inputs a hand-written table
-/// stops covering first: the checker suggests a nearest key, and a
-/// suggestion path is reached only by a key that is nearly right.
 const VERBS: &[&str] = &["resolve", "exclude", "require", "detach", "admit", "resolv"];
 
 const SUBJECTS: &[&str] = &["all", "@a", "@N", "%g", "@absent", "%absent", "al"];
@@ -644,7 +566,6 @@ const ARGUMENTS: &[&str] = &[
     "terminal: true",
 ];
 
-/// A catalog offering every name the vocabularies above can reach.
 const DIFFERENTIAL_DEFS: &str = r#"
 anchor: {name: "propositional_end", exclude: "TRAILING_APPARATUS"}
 max_nesting: {depth: 0, witness: ["これは重要である|。"], divergence: ["これは重要である|（田中）。"]}
@@ -658,7 +579,7 @@ fragment N := [text=ぬ].
 
 proptest::proptest! {
     #[test]
-    fn every_generated_statement_lowers_or_is_refused(
+    fn every_generated_statement_lowers_or_is_rejected(
         verb in proptest::sample::select(VERBS),
         subject in proptest::sample::select(SUBJECTS),
         arguments in proptest::collection::vec(proptest::sample::select(ARGUMENTS), 0..4),
@@ -679,14 +600,13 @@ proptest::proptest! {
             ),
             Err(error) => proptest::prop_assert!(
                 !error.diagnostics.is_empty(),
-                "a refusal must say why: {}",
+                "a rejection must include a diagnostic: {}",
                 statement
             ),
         }
     }
 }
 
-/// Warning-severity diagnostics from a catalog expected to compile.
 fn warnings(source: &str) -> Vec<String> {
     compile_catalog(
         PatternSource::named("t.lx", source),
@@ -700,7 +620,6 @@ fn warnings(source: &str) -> Vec<String> {
     .collect()
 }
 
-/// Whether a catalog warns that a statement can never affect a record.
 fn warns_inert(source: &str) -> bool {
     warnings(source)
         .iter()
@@ -716,10 +635,6 @@ fn a_group_holding_only_fragments_selects_nothing_and_warns() {
     assert!(warns_inert(source), "got {:?}", warnings(source));
 }
 
-/// One publishable member is enough, and the warning must not fire.
-///
-/// Without this the rule could warn unconditionally on every `%group` and every
-/// test above would still pass.
 #[test]
 fn a_group_with_one_publishable_member_does_not_warn() {
     let source = "groups: [\"helpers\"]\nfragment ONE := [text=あ].\n\
@@ -729,10 +644,6 @@ fn a_group_with_one_publishable_member_does_not_warn() {
     assert!(!warns_inert(source), "got {:?}", warnings(source));
 }
 
-/// The same defect spelled `@fragment`.
-///
-/// A rule that named only the group would leave this silent, and it is the
-/// spelling an author reaches for first.
 #[test]
 fn a_fragment_subject_warns_by_the_same_rule() {
     let source = "fragment N := [text=あ].\na := [text=う] @N.\n\
@@ -740,7 +651,6 @@ fn a_fragment_subject_warns_by_the_same_rule() {
     assert!(warns_inert(source), "got {:?}", warnings(source));
 }
 
-/// And spelled `all`, in a catalog that publishes nothing.
 #[test]
 fn all_warns_when_the_catalog_declares_no_publishable_pattern() {
     let source = "fragment N := [text=あ].\n\
@@ -757,12 +667,12 @@ fn an_inert_statement_still_compiles_and_still_lowers() {
     assert_eq!(output.matcher.catalog_policy().program().ops.len(), 1);
 }
 
-fn refusals(source: &str) -> Vec<String> {
+fn rejections(source: &str) -> Vec<String> {
     match compile_catalog(
         PatternSource::named("t.lx", source),
         CompileLimits::default(),
     ) {
-        Ok(_) => panic!("must be refused: {source}"),
+        Ok(_) => panic!("must be rejected: {source}"),
         Err(error) => error
             .diagnostics
             .into_iter()
@@ -771,28 +681,21 @@ fn refusals(source: &str) -> Vec<String> {
     }
 }
 
-/// Two malformed values in one statement report twice.
-///
-/// `Program::bind` already collects a statement's subject and operand together,
-/// so a lowerer that stopped at the first bad value made "how many mistakes a
-/// compile reports" depend on which phase caught them. An author fixing one
-/// should not be told about the next on the following compile.
 #[test]
 fn two_malformed_values_in_one_statement_are_reported_together() {
-    let messages = refusals(&format!(
+    let messages = rejections(&format!(
         "{DEFS}policy\n           exclude @a with: @N, relation: sideways, evidence: hearsay.\nend\n"
     ));
     assert!(
         messages.iter().any(|message| message.contains("sideways"))
             && messages.iter().any(|message| message.contains("hearsay")),
-        "both values are wrong and both must be named: {messages:?}"
+        "both invalid values must be reported: {messages:?}"
     );
 }
 
-/// The same, for two *missing* keys rather than two bad values.
 #[test]
 fn two_missing_keys_in_one_statement_are_reported_together() {
-    let messages = refusals(&format!("{DEFS}policy\n  exclude @a with: @N.\nend\n"));
+    let messages = rejections(&format!("{DEFS}policy\n  exclude @a with: @N.\nend\n"));
     assert!(
         messages
             .iter()
@@ -800,19 +703,13 @@ fn two_missing_keys_in_one_statement_are_reported_together() {
             && messages
                 .iter()
                 .any(|message| message.contains("`evidence:`")),
-        "the statement declares neither, and naming one at a time costs a \
-         compile per key: {messages:?}"
+        "both missing keys must be reported together: {messages:?}"
     );
 }
 
-/// The one surviving short-circuit, and it is deliberate.
-///
-/// An unrecognized key explains every other complaint the statement would draw.
-/// Told "this statement declares no `relation:`" beside it, an author who typed
-/// `realtion:` has to find the typo unaided — so the key is reported alone.
 #[test]
 fn an_unknown_argument_key_is_reported_without_its_consequences() {
-    let messages = refusals(&format!(
+    let messages = rejections(&format!(
         "{DEFS}policy\n           exclude @a with: @N, realtion: within, evidence: raw.\nend\n"
     ));
     assert!(
@@ -823,15 +720,13 @@ fn an_unknown_argument_key_is_reported_without_its_consequences() {
         !messages
             .iter()
             .any(|message| message.contains("declares no `relation:`")),
-        "the missing key is the consequence of the typo, not a second defect: \
-         {messages:?}"
+        "missing `relation:` must not be reported alongside unknown key `realtion`: {messages:?}"
     );
 }
 
-/// Statements keep reporting independently of each other.
 #[test]
 fn a_bad_value_in_one_statement_does_not_hide_the_next_statements() {
-    let messages = refusals(&format!(
+    let messages = rejections(&format!(
         "{DEFS}policy\n           exclude @a with: @N, relation: sideways, evidence: raw.\n           require @a with: @N, relation: backwards, evidence: raw.\nend\n"
     ));
     assert!(

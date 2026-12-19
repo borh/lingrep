@@ -7,7 +7,6 @@ use lingrep_core::fsm::{
 use lingrep_core::testing::tokenize_japanese;
 use lingrep_core::token_match::{TokenAttributeIndex, TokenInfo};
 
-/// A token carrying only `orth` and `kana`, for the `same_as` projection.
 fn token(orth: &str, kana: &str) -> TokenInfo {
     let mut token = TokenInfo::default();
     token.set(TokenAttributeIndex::Orth, orth.into());
@@ -24,11 +23,6 @@ fn compile(source: &str) -> CompiledCatalog {
     .matcher
 }
 
-/// A named set and the inline set it replaces compile to the same matcher.
-///
-/// Resolution must produce the
-/// literal vector the written-out form produces, so the migration in Tasks 9
-/// and 10 cannot change what a catalog matches.
 #[test]
 fn a_named_set_matches_exactly_where_its_inline_form_does() {
     let named =
@@ -43,15 +37,10 @@ fn a_named_set_matches_exactly_where_its_inline_form_does() {
     );
     assert!(
         !named.find_matches(&tokens).is_empty(),
-        "the fixture must actually match, or this test compares two empties"
+        "the fixture must match so the comparison is non-empty"
     );
 }
 
-/// One declaration serves both polarities.
-///
-/// Member validation is polarity-independent, so the negation belongs to the
-/// reference. A set referenced under `in` and `not in` yields complementary
-/// predicates from one list.
 #[test]
 fn one_set_serves_both_polarities() {
     let matcher = compile(
@@ -71,13 +60,6 @@ fn one_set_serves_both_polarities() {
     );
 }
 
-/// The `\u{3000}` escape survives inside a set declaration.
-///
-/// `double-wo.lx` spells U+3000 as an escape because the character is
-/// invisible in a diff and one was silently dropped from a predicate once.
-/// Members reuse `value_set`, so the escape decodes at a declaration exactly
-/// as it does inline — pinned, because "reuses the same node" is a claim
-/// about the grammar and this is a claim about the lowerer.
 #[test]
 fn an_escape_decodes_inside_a_set_declaration() {
     let named = compile("set SPACE := {\\u3000, x}.\npattern p := [text in @SPACE].\n");
@@ -86,22 +68,11 @@ fn an_escape_decodes_inside_a_set_declaration() {
     assert_eq!(named.find_matches(&tokens), inline.find_matches(&tokens));
 }
 
-/// A diagnostic about a set names the document the set is in.
-///
-/// `add_document` rewrites every span's `SourceId` as it accumulates, and the
-/// expression walk that does it skipped tokens because a token carried no
-/// span. A deferred set operand carries one. Without the remap this points at
-/// whichever document sorted first, which is worse than an error: it is a
-/// confident wrong answer.
 #[test]
 fn a_cross_document_set_diagnostic_names_the_right_document() {
     let mut builder = FsmBuilder::new();
-    // Three definitions, so `first.lx` is longer than the reference's byte
-    // offset in `second.lx`. Without the padding, dropping the remap makes
-    // the span run off the end of the first document and panic inside
-    // `SourceRegistry` before this test's own assertion is reached — so the
-    // mutation would be caught by an unrelated message rather than by the
-    // claim under test.
+    // Pad `first.lx` past the reference offset in `second.lx` so an unremapped
+    // span resolves inside `first.lx` instead of panicking in `SourceRegistry`.
     builder
         .add_document(PatternSource::named(
             "first.lx",
@@ -117,9 +88,6 @@ fn a_cross_document_set_diagnostic_names_the_right_document() {
     let Err(error) = builder.build() else {
         panic!("an undefined set is a compile error");
     };
-    // Asserted on the location rather than on `to_string()`, which renders
-    // messages only: the file a span resolves to is exactly what the remap
-    // decides, so it is what has to be read.
     let sources: Vec<&str> = error
         .diagnostics
         .iter()
@@ -128,18 +96,10 @@ fn a_cross_document_set_diagnostic_names_the_right_document() {
     assert_eq!(
         sources,
         vec!["second.lx"],
-        "the diagnostic names the document holding the reference, not the one \
-         that happens to be first: {error}"
+        "diagnostic must identify the document containing the reference: {error}"
     );
 }
 
-/// The one-referent rule holds across documents, and says where both are.
-///
-/// Asserted on both locations, not on `to_string()`. The message is identical
-/// whichever declaration the diagnostic points at, so a rendered-text check
-/// passes while the note names the wrong one — which is exactly what it did:
-/// the set loop runs after the symbol loop unconditionally, so every collision
-/// claimed the *definition* was first, on a catalog where the `set` is.
 #[test]
 fn a_name_cannot_be_a_set_here_and_a_definition_there() {
     let mut builder = FsmBuilder::new();
@@ -168,24 +128,18 @@ fn a_name_cannot_be_a_set_here_and_a_definition_there() {
     assert_eq!(
         duplicate.location().source_name(),
         "catalog.lx",
-        "the later declaration is the one the author just added: {rendered}"
+        "the later declaration must be the primary diagnostic location: {rendered}"
     );
     let [note] = duplicate.related_locations() else {
-        panic!("the collision names both declarations");
+        panic!("the collision must report both declarations");
     };
     assert_eq!(
         note.location().source_name(),
         "lexicons.lx",
-        "and the earlier one is what `first definition is here` points at: {rendered}"
+        "the earlier declaration must be the related location: {rendered}"
     );
 }
 
-/// The same rule with the kinds swapped, so the ordering cannot be hard-coded.
-///
-/// The pair discriminates: reporting the set as primary unconditionally passes
-/// the test above and fails this one, and reporting the definition as primary
-/// unconditionally does the reverse. Either alone would have been satisfied by
-/// the ordering defect this pair was written to catch.
 #[test]
 fn the_earlier_declaration_carries_the_note_whichever_kind_it_is() {
     let mut builder = FsmBuilder::new();
@@ -209,26 +163,18 @@ fn the_earlier_declaration_carries_the_note_whichever_kind_it_is() {
     assert_eq!(
         duplicate.location().source_name(),
         "lexicons.lx",
-        "the set is later this time, so it is primary: {error}"
+        "the later set declaration must be primary: {error}"
     );
     let [note] = duplicate.related_locations() else {
-        panic!("the collision names both declarations");
+        panic!("the collision must report both declarations");
     };
     assert_eq!(
         note.location().source_name(),
         "catalog.lx",
-        "and the definition carries the note: {error}"
+        "the earlier definition must be the related location: {error}"
     );
 }
 
-/// The set-vs-definition collision within one document, not just across two.
-///
-/// The cross-document pair above only ever exercises `duplicate_name`'s
-/// `(SourceId, start)` ordering through `SourceId`: two documents always
-/// differ there, so the `start` tiebreak never runs. Both declarations in one
-/// document are the only way to reach it for this branch (`bind.rs:139`,
-/// set-vs-definition) — the sibling set-vs-set branch (`bind.rs:151`) already
-/// has `a_set_declared_twice_is_refused_and_names_the_first` for that.
 #[test]
 fn a_set_and_a_fragment_share_a_document_and_the_later_one_is_primary() {
     let Err(error) = compile_catalog(
@@ -248,23 +194,18 @@ fn a_set_and_a_fragment_share_a_document_and_the_later_one_is_primary() {
     assert_eq!(
         duplicate.location().line(),
         2,
-        "the fragment is later, so it is primary: {error}"
+        "the later fragment must be primary: {error}"
     );
     let [note] = duplicate.related_locations() else {
-        panic!("the collision names both declarations");
+        panic!("the collision must report both declarations");
     };
     assert_eq!(
         note.location().line(),
         1,
-        "and the set carries the note: {error}"
+        "the earlier set must be the related location: {error}"
     );
 }
 
-/// The same pair, declarations swapped, within one document.
-///
-/// Discriminates the same way the cross-document pair does: reporting
-/// whichever kind unconditionally as primary passes one of these two tests
-/// and fails the other.
 #[test]
 fn the_same_pair_with_the_declarations_swapped_shares_a_document() {
     let Err(error) = compile_catalog(
@@ -284,20 +225,20 @@ fn the_same_pair_with_the_declarations_swapped_shares_a_document() {
     assert_eq!(
         duplicate.location().line(),
         3,
-        "the set is later this time, so it is primary: {error}"
+        "the later set must be primary: {error}"
     );
     let [note] = duplicate.related_locations() else {
-        panic!("the collision names both declarations");
+        panic!("the collision must report both declarations");
     };
     assert_eq!(
         note.location().line(),
         1,
-        "and the fragment carries the note: {error}"
+        "the earlier fragment must be the related location: {error}"
     );
 }
 
 #[test]
-fn a_set_declared_twice_is_refused_and_names_the_first() {
+fn a_set_declared_twice_is_rejected_and_reports_the_first() {
     let Err(error) = compile_catalog(
         PatternSource::named(
             "sets.lx",
@@ -315,20 +256,20 @@ fn a_set_declared_twice_is_refused_and_names_the_first() {
     assert_eq!(
         duplicate.location().line(),
         2,
-        "the second declaration is primary: {error}"
+        "the second declaration must be primary: {error}"
     );
     let [note] = duplicate.related_locations() else {
-        panic!("the collision names both declarations");
+        panic!("the collision must report both declarations");
     };
     assert_eq!(
         note.location().line(),
         1,
-        "and the first carries the note: {error}"
+        "the first declaration must be the related location: {error}"
     );
 }
 
 #[test]
-fn an_annotation_run_before_a_set_is_refused_and_does_not_drift() {
+fn an_annotation_run_before_a_set_is_rejected_and_does_not_drift() {
     let Err(error) = compile_catalog(
         PatternSource::named(
             "sets.lx",
@@ -341,24 +282,24 @@ fn an_annotation_run_before_a_set_is_refused_and_does_not_drift() {
     let rendered = error.to_string();
     assert!(
         rendered.contains("annotates no definition"),
-        "reuses the dangling-run message: {rendered}"
+        "expected dangling-run diagnostic: {rendered}"
     );
     assert_eq!(
         error.diagnostics[0].location().line(),
         1,
-        "and points at the key that carried the value: {rendered}"
+        "diagnostic must point at the annotation line: {rendered}"
     );
 
     let matcher = compile("set S := {あ}.\nlayer: \"S1\"\npattern p := [text in @S].\n");
     assert_eq!(
         matcher.patterns().len(),
         1,
-        "a run after the set still binds to the definition that follows it"
+        "an annotation run after the set must bind to the following definition"
     );
 }
 
 #[test]
-fn a_duplicate_set_member_is_refused() {
+fn a_duplicate_set_member_is_rejected() {
     let Err(error) = compile_catalog(
         PatternSource::named(
             "sets.lx",
@@ -370,12 +311,12 @@ fn a_duplicate_set_member_is_refused() {
     };
     assert!(
         error.to_string().contains("set members must be unique"),
-        "names the defect: {error}"
+        "expected duplicate-member diagnostic: {error}"
     );
 }
 
 #[test]
-fn a_regex_set_member_is_refused_without_naming_an_operator() {
+fn a_regex_set_member_is_rejected_without_naming_an_operator() {
     let Err(error) = compile_catalog(
         PatternSource::named("sets.lx", "set S := {/あ/}.\npattern p := [text in @S].\n"),
         CompileLimits::default(),
@@ -383,18 +324,16 @@ fn a_regex_set_member_is_refused_without_naming_an_operator() {
         panic!("a regex member is a compile error");
     };
     let rendered = error.to_string();
-    assert!(rendered.contains("regex"), "names the defect: {rendered}");
+    assert!(
+        rendered.contains("regex"),
+        "expected regex diagnostic: {rendered}"
+    );
     assert!(
         !rendered.contains("!~"),
-        "and does not recommend the complement of an operator the declaration \
-         never wrote: {rendered}"
+        "diagnostic must not suggest `!~` for a set declaration: {rendered}"
     );
 }
 
-/// An undefined set names the kind, not just a bare "not found".
-///
-/// Pins the diagnostic's exact distinction between an undefined set and a bare
-/// missing name.
 #[test]
 fn an_undefined_set_reference_names_the_kind() {
     let Err(error) = compile_catalog(
@@ -406,7 +345,7 @@ fn an_undefined_set_reference_names_the_kind() {
     let rendered = error.to_string();
     assert!(
         rendered.contains("undefined set") && rendered.contains("MISSING"),
-        "names the kind and the name: {rendered}"
+        "expected undefined-set diagnostic naming MISSING: {rendered}"
     );
 }
 
@@ -424,15 +363,10 @@ fn a_fragment_after_in_is_told_apart_from_a_typo() {
     let rendered = error.to_string();
     assert!(
         rendered.contains("is a fragment") && rendered.contains("only a set can follow"),
-        "names what was found and what was wanted: {rendered}"
+        "diagnostic must report the found fragment kind and expected set: {rendered}"
     );
 }
 
-/// And a pattern says "pattern", because it is not a fragment.
-///
-/// The two halves fail to different edits: hard-coding either visibility
-/// passes one of these tests and fails the other, which is the point of
-/// having both.
 #[test]
 fn a_pattern_after_in_names_its_own_visibility() {
     let Err(error) = compile_catalog(
@@ -447,12 +381,10 @@ fn a_pattern_after_in_names_its_own_visibility() {
     let rendered = error.to_string();
     assert!(
         rendered.contains("is a pattern") && rendered.contains("only a set can follow"),
-        "names the visibility that is there, not a guess: {rendered}"
+        "diagnostic must report the found pattern visibility: {rendered}"
     );
 }
 
-/// A set in pattern position is the mirror mistake and gets the mirror
-/// message.
 #[test]
 fn a_set_in_pattern_position_is_told_apart_from_a_typo() {
     let Err(error) = compile_catalog(
@@ -464,12 +396,12 @@ fn a_set_in_pattern_position_is_told_apart_from_a_typo() {
     let rendered = error.to_string();
     assert!(
         rendered.contains("is a set") && rendered.contains("not an expression"),
-        "names what was found and what was wanted: {rendered}"
+        "diagnostic must report the found set kind and expected expression: {rendered}"
     );
 }
 
 #[test]
-fn a_set_sigil_with_no_name_is_refused_by_recovery() {
+fn a_set_sigil_with_no_name_is_rejected_by_recovery() {
     for source in [
         "pattern p := [text in @].\n",
         "pattern p := [text in @ ].\n",
@@ -483,17 +415,11 @@ fn a_set_sigil_with_no_name_is_refused_by_recovery() {
         assert_eq!(error.diagnostics[0].code(), DiagnosticCode::Syntax);
         assert!(
             error.to_string().contains("missing `identifier`"),
-            "the parser's recovery names what is absent, and the lowerer's own \
-             fallback is never reached: {error}"
+            "expected parser recovery diagnostic for missing identifier: {error}"
         );
     }
 }
 
-/// A set referenced only by an unused fragment is reported in the same run.
-///
-/// Sets join the reference graph as leaves, so the reachability fixpoint covers them:
-/// the cascade surfaces on this run rather than the next.
-/// This is where a leaf-node mistake in the traversal would show.
 #[test]
 fn an_unused_set_and_the_unused_fragment_holding_it_report_together() {
     let output = compile_catalog(
@@ -511,15 +437,14 @@ fn an_unused_set_and_the_unused_fragment_holding_it_report_together() {
         .collect();
     assert!(
         codes.contains(&DiagnosticCode::UnusedFragment),
-        "the orphan fragment is reported: {codes:?}"
+        "expected UnusedFragment diagnostic: {codes:?}"
     );
     assert!(
         codes.contains(&DiagnosticCode::UnusedSet),
-        "and so is the set only it referenced, in the same run: {codes:?}"
+        "expected UnusedSet diagnostic in the same pass: {codes:?}"
     );
 }
 
-/// A set a reachable pattern references is not reported.
 #[test]
 fn a_referenced_set_is_not_reported_unused() {
     let output = compile_catalog(
@@ -532,18 +457,11 @@ fn a_referenced_set_is_not_reported_unused() {
             .diagnostics
             .iter()
             .any(|d| d.code() == DiagnosticCode::UnusedSet),
-        "a referenced set is used: {:?}",
+        "a referenced set must not trigger UnusedSet: {:?}",
         output.diagnostics
     );
 }
 
-/// A set declared in one document resolves from another.
-///
-/// This is what "catalog-scoped" means and the only test that can see it: a
-/// catalog is not a file, `add_document` accumulates, and binding happens
-/// once over everything. Were sets document-scoped instead, `@VERBS` here
-/// would be undefined and the language would carry two scoping units for one
-/// sigil.
 #[test]
 fn a_set_declared_in_one_document_resolves_from_another() {
     let mut builder = FsmBuilder::new();
@@ -564,15 +482,10 @@ fn a_set_declared_in_one_document_resolves_from_another() {
     let tokens = tokenize_japanese("猫が走る");
     assert!(
         !output.matcher.find_matches(&tokens).is_empty(),
-        "the reference resolved against the other document's set"
+        "the reference must resolve against the other document's set"
     );
 }
 
-/// The order of accumulation does not decide resolution.
-///
-/// Binding happens once, over the complete definition set, so a reference may
-/// precede the declaration it names — the same rule `add_document` already
-/// documents for fragment references.
 #[test]
 fn a_set_may_be_declared_after_the_document_referencing_it() {
     let mut builder = FsmBuilder::new();
@@ -594,14 +507,6 @@ fn a_set_may_be_declared_after_the_document_referencing_it() {
     assert!(!output.matcher.find_matches(&tokens).is_empty());
 }
 
-/// A set resolves inside lookaround exactly as it does in an ordinary token.
-///
-/// Lookaround is compiled by a separate path — a zero-width guard over its own
-/// sub-expression — so "a reference resolves" is a claim that has to be made
-/// about that path too, not inherited from the token-position tests above. It
-/// also reaches the projection rule: an attribute used *only* inside
-/// lookaround is included in cache projection automatically, and a set is how
-/// such an attribute is most easily written.
 #[test]
 fn a_set_resolves_inside_lookaround() {
     let named = compile(
@@ -615,20 +520,14 @@ fn a_set_resolves_inside_lookaround() {
     assert_eq!(
         matches,
         inline.find_matches(&tokens),
-        "the guard's sub-expression resolves the set like any other"
+        "the guard's sub-expression must resolve the set identically to the inline form"
     );
     assert!(
         !matches.is_empty(),
-        "the fixture must actually match, or this test compares two empties"
+        "the fixture must match so the comparison is non-empty"
     );
 }
 
-/// A quantifier repeating a set-bearing predicate resolves once per site.
-///
-/// A quantifier duplicates the expression it repeats, which is the shape that
-/// made set expansion cost M·N before the members were shared. Compiling one
-/// is therefore worth pinning: the repeat must see the same resolved list, and
-/// the bound must still be the quantifier's rather than the set's size.
 #[test]
 fn a_set_resolves_under_a_quantifier() {
     let named =
@@ -640,21 +539,14 @@ fn a_set_resolves_under_a_quantifier() {
     assert_eq!(
         matches,
         inline.find_matches(&tokens),
-        "a repeated set-bearing predicate matches where its inline form does"
+        "a repeated set-bearing predicate must match identically to its inline form"
     );
     assert!(
         !matches.is_empty(),
-        "the fixture must actually match, or this test compares two empties"
+        "the fixture must match so the comparison is non-empty"
     );
 }
 
-/// A set inside a named capture survives into `same_as`.
-///
-/// The capture is the observable half and `same_as` is the consuming half, and
-/// a set sits under both here. Synthetic tokens rather than the tokenizer: the
-/// claim is about an exact reduplication over a chosen `kana` projection, and
-/// pinning that to a dictionary's segmentation would make the test about the
-/// dictionary.
 #[test]
 fn a_set_resolves_inside_a_capture_consumed_by_same_as() {
     let named = compile(
@@ -668,29 +560,20 @@ fn a_set_resolves_inside_a_capture_consumed_by_same_as() {
     assert_eq!(
         matches,
         inline.find_matches(&tokens),
-        "the captured predicate resolves the set like its inline form"
+        "the captured predicate must resolve the set identically to its inline form"
     );
     let [single] = matches.as_slice() else {
-        panic!("exactly the one reduplication, not the trailing `c`: {matches:?}");
+        panic!("expected one reduplication match, got: {matches:?}");
     };
     assert_eq!((single.start, single.end), (0, 2));
     assert_eq!(
         single.captures[0].name, "unit",
-        "and the capture is still observable"
+        "the capture name must be preserved"
     );
 }
 
-/// A policy operand naming a declared set is told what is actually wrong.
-///
-/// `@` spans one name space, so `@S` is well-formed whichever kind `S` is, and
-/// only binding discovers that a policy operand resolves against definitions
-/// alone. The generic unresolved-name message claimed the catalog "does not
-/// declare `S`" one line below `set S := …`, which is false and sends the
-/// author hunting a typo that is not there. Rejecting the operand stays
-/// correct — a set emits no records — so this pins the explanation, not the
-/// outcome.
 #[test]
-fn a_policy_operand_naming_a_set_says_so_rather_than_calling_it_undeclared() {
+fn a_policy_operand_naming_a_set_reports_set_kind_instead_of_undeclared() {
     let Err(error) = compile_catalog(
         PatternSource::named(
             "sets.lx",
@@ -704,27 +587,27 @@ fn a_policy_operand_naming_a_set_says_so_rather_than_calling_it_undeclared() {
     let rendered = error.to_string();
     assert!(
         !rendered.contains("does not declare"),
-        "the catalog declares `S` on line 1; saying otherwise is false: {rendered}"
+        "diagnostic must not report S as undeclared: {rendered}"
     );
     assert!(
         rendered.contains("declares as a `set`"),
-        "the author is told which kind `@S` actually is: {rendered}"
+        "diagnostic must report that S is declared as a set: {rendered}"
     );
     let diagnostic = error
         .diagnostics
         .iter()
         .find(|diagnostic| diagnostic.code() == DiagnosticCode::UndefinedReference)
-        .expect("still an unresolved reference, so a consumer filtering that code sees it");
+        .expect("expected UndefinedReference diagnostic");
     let [note] = diagnostic.related_locations() else {
-        panic!("the message points at the declaration it is talking about: {rendered}");
+        panic!("diagnostic must link to the set declaration: {rendered}");
     };
-    assert_eq!(note.location().line(), 1, "which is line 1: {rendered}");
+    assert_eq!(
+        note.location().line(),
+        1,
+        "related location must point to line 1: {rendered}"
+    );
 }
 
-/// The set arm does not match an undeclared operand.
-///
-/// Discriminates against a fix that reports every unresolved policy name as a
-/// set: `@NOPE` is declared nowhere, and the original message is the right one.
 #[test]
 fn an_operand_naming_nothing_at_all_keeps_the_undeclared_message() {
     let Err(error) = compile_catalog(
@@ -735,11 +618,11 @@ fn an_operand_naming_nothing_at_all_keeps_the_undeclared_message() {
         ),
         CompileLimits::default(),
     ) else {
-        panic!("`@NOPE` names nothing");
+        panic!("`@NOPE` is undeclared");
     };
     let rendered = error.to_string();
     assert!(
         rendered.contains("does not declare") && rendered.contains("NOPE"),
-        "an operand naming nothing is still undeclared: {rendered}"
+        "expected undeclared diagnostic for NOPE: {rendered}"
     );
 }

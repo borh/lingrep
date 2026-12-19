@@ -321,7 +321,7 @@ pub fn render(campaign: &Campaign, adjudication: &Adjudication) -> String {
         let _ = writeln!(
             out,
             "`occupancy = mean(user) / (mean(wall) x {workers})` on arm A. It is average CPU \
-             occupancy relative to the declared worker count, and **not** a bound on what a CPU \
+             occupancy relative to the declared worker count, and not a bound on what a CPU \
              change can buy: `user` covers threads outside the pool, CPU and I/O overlap, \
              removed work need not be spread evenly, and relieving contention can move wall by \
              more than any linear projection.\n"
@@ -372,15 +372,8 @@ pub fn render(campaign: &Campaign, adjudication: &Adjudication) -> String {
         })
         .collect();
     if !escalate.is_empty() {
-        // The count, not only the name. "Escalate this catalog" without a
-        // number leaves the operator to rederive the ladder by hand, which is
-        // what the planner computes.
         let plan = crate::plan::rows(campaign, Some(adjudication));
         let row_for = |catalog: &str| plan.iter().find(|row| row.catalog == catalog);
-        // A catalog at the ladder's end requires no further blocks, and
-        // `Row::reason` already indicates this; without it this section would
-        // print "20 blocks owed, 20 complete" beside an instruction to
-        // escalate — advice no run can follow.
         let any_outstanding = escalate
             .iter()
             .any(|stream| row_for(&stream.catalog).is_some_and(crate::plan::Row::outstanding));
@@ -397,8 +390,7 @@ pub fn render(campaign: &Campaign, adjudication: &Adjudication) -> String {
                 out,
                 "Nothing here can be escalated: every blocking catalog has reached the ladder's \
                  last rung. More blocks cannot change this campaign's answer — it is a redesign, \
-                 a larger effect, or a fresh campaign whose ceilings were declared knowing \
-                 this.\n"
+                 a larger effect, or a fresh campaign with adjusted guardrail ceilings.\n"
             );
         }
         for stream in escalate {
@@ -466,10 +458,7 @@ mod tests {
     }
 
     #[test]
-    fn the_report_names_the_bound_the_rung_and_the_profile() {
-        // A results document that does not say what bound was named cannot be
-        // audited against its own outcome, which is how a misread profile
-        // survives.
+    fn report_includes_bound_rung_and_profile_evidence() {
         let campaign = crate::campaign::tests::campaign_with(0.90);
         let report = rendered(&campaign);
 
@@ -479,33 +468,26 @@ mod tests {
     }
 
     #[test]
-    fn a_catalog_at_the_ladders_end_is_not_told_to_escalate() {
-        // The renderer had the answer and threw it away: `plan` sets
-        // `Row::reason` to "ladder exhausted", and this section printed
-        // `required` and `complete` — "20 blocks owed, 20 complete" — beside a
-        // standing instruction to run `suite`. No run can follow that advice.
+    fn exhausted_catalog_omits_owed_block_count() {
         let campaign =
             crate::campaign::tests::campaign_with_a_stuck_catalog_beside_a_blocking_one();
         let report = rendered(&campaign);
 
         assert!(
             report.contains("20 blocks complete; ladder exhausted"),
-            "the exhausted catalog states why nothing is owed: {report}"
+            "exhausted catalog must report ladder exhaustion: {report}"
         );
         assert!(
             !report.contains("20 blocks owed"),
-            "and is not also billed for blocks it cannot run: {report}"
+            "exhausted catalog must not list blocks owed: {report}"
         );
-        // Something here *can* still be escalated, so the instruction stands.
         assert!(report.contains("just perf-campaign suite"), "{report}");
     }
 
     #[test]
-    fn a_campaign_with_nothing_left_to_escalate_says_so_instead_of_instructing() {
+    fn fully_exhausted_campaign_omits_suite_instruction() {
         let mut campaign =
             crate::campaign::tests::campaign_with_a_stuck_catalog_beside_a_blocking_one();
-        // Drop the one catalog that could still be promoted, leaving only the
-        // catalog whose ladder is spent.
         campaign
             .observations
             .retain(|observation| observation.catalog != "patterns/unaffected.lx");
@@ -519,7 +501,7 @@ mod tests {
         assert!(report.contains("Nothing here can be escalated"), "{report}");
         assert!(
             !report.contains("just perf-campaign suite"),
-            "an instruction no run can follow is worse than none: {report}"
+            "fully exhausted campaign must not instruct running suite: {report}"
         );
     }
 
@@ -545,7 +527,7 @@ mod tests {
     }
 
     #[test]
-    fn an_unresolved_guardrail_produces_an_escalation_section_naming_the_catalog() {
+    fn unresolved_guardrail_renders_escalation_section_for_catalog() {
         let campaign = crate::campaign::tests::campaign_with_escalating_screen();
         let adjudication = adjudicate(&campaign).expect("a valid campaign adjudicates");
         let report = render(&campaign, &adjudication);
@@ -571,26 +553,23 @@ mod tests {
     }
 
     #[test]
-    fn the_escalation_section_names_the_block_count_not_only_the_catalog() {
-        // "Escalate this catalog" without a number leaves the operator to
-        // rederive the ladder by hand, which is the knowledge the planner
-        // exists to hold — and it is what made `suite` a one-shot.
+    fn escalation_section_includes_required_block_count_and_catalog() {
         let campaign = crate::campaign::tests::campaign_with_escalating_screen();
         let report = rendered(&campaign);
 
         assert!(report.contains("## Escalation owed"), "{report}");
         assert!(
             report.contains("patterns/unaffected.lx"),
-            "the catalog by name: {report}"
+            "expected catalog path in escalation section: {report}"
         );
         assert!(
             report.contains("3 blocks owed"),
-            "a screen escalates to blocks at the ladder's first rung: {report}"
+            "screen promotion escalates to blocks at the first ladder rung: {report}"
         );
     }
 
     #[test]
-    fn a_win_unblocked_by_an_escalation_says_so_rather_than_reading_as_a_clean_win() {
+    fn win_pending_confirmation_reports_unblocking_guardrail() {
         let campaign = crate::campaign::tests::campaign_with(0.90);
         let adjudication = crate::campaign::Adjudication {
             verdict: crate::campaign::Verdict::WinPendingConfirmation {
@@ -636,24 +615,21 @@ mod tests {
         let report = rendered(&crate::campaign::tests::campaign_with(0.9));
         assert!(report.contains("## Saturation"), "{report}");
         assert!(
-            report.contains("**not** a bound"),
-            "the quantity was called a bound once and cost a campaign: {report}",
+            report.contains("not a bound"),
+            "saturation section must state that occupancy is not a bound: {report}",
         );
-        // The row, not the value: the fixture's occupancy lands on a float
-        // that rounds either side of a half-percent, and pinning that would
-        // be pinning the noise rather than the table.
         assert!(
             report.contains("| `patterns/primary.lx` | 3"),
             "every measured catalog gets a row: {report}",
         );
         assert!(
             report.contains("implies removing about"),
-            "the planning estimate belongs beside the table: {report}",
+            "planning estimate appears beside the saturation table: {report}",
         );
     }
 
     #[test]
-    fn a_campaign_without_a_sealed_pool_says_so_rather_than_guessing() {
+    fn saturation_reports_missing_worker_count_when_unsealed() {
         let mut campaign = crate::campaign::tests::campaign_with(0.9);
         campaign.manifest.workers = None;
         let campaign = crate::campaign::tests::seal(campaign);

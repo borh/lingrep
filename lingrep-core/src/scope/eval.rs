@@ -1,9 +1,7 @@
-//! Tri-state evaluation of a clause against one document's metadata.
+//! Tri-state scope-clause evaluation over document, sentence, and division metadata.
 //!
-//! `Unmet` is false in both polarities, so it cannot be modelled as a boolean.
-//! The *reason* is carried separately because combining reasons is not a
-//! boolean operation: a false clause may sit above both a missing field and a
-//! shape mismatch, and source order decides which is reported.
+//! `Unmet` predicates evaluate false in both polarities; evaluation records the
+//! first unmet [`ExclusionReason`] in source order independently of boolean folding.
 
 use crate::corpus::{Metadata, MetadataScalar, MetadataValue};
 
@@ -11,32 +9,32 @@ use super::labels::{ActiveLabels, NoLabels};
 use super::parse::Clause;
 use super::{Comparison, Membership, Predicate, ScopeClause};
 
-/// Why a document was not admitted.
+/// Reason a document or sentence was excluded by a scope clause.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExclusionReason {
-    /// Every predicate evaluated cleanly and the clause was false.
+    /// All predicates evaluated and the clause returned false.
     Predicate,
-    /// A predicate named a key the document does not carry.
+    /// A predicate referenced a metadata key or division kind absent from the target.
     MissingField,
-    /// A predicate named a key whose value has the wrong shape for it.
+    /// A predicate referenced a key whose value type is incompatible with the operator.
     ShapeMismatch,
 }
 
-/// A document's admission outcome.
+/// Admission outcome for a document or sentence.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Verdict {
-    /// The clause held; the document's sentences reach matching.
+    /// The clause evaluated to true.
     Admitted,
-    /// The clause did not hold, for this reason.
+    /// The clause evaluated to false or unmet.
     Excluded(ExclusionReason),
 }
 
-/// A document's outcome before any sentence has been looked at.
+/// Result of evaluating a clause against document metadata alone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DocumentOutcome {
-    /// Decided from document metadata alone; every sentence shares this.
+    /// Resolved from document metadata; applies to every sentence in the document.
     Decided(Verdict),
-    /// A section predicate can still change the answer per sentence.
+    /// Requires per-sentence metadata, active section labels, or covering divisions.
     RequiresSentences,
 }
 
@@ -45,8 +43,7 @@ enum Truth {
     True,
     False,
     Unmet(ExclusionReason),
-    /// A section leaf evaluated without labels. Not a third truth value of the
-    /// scope language — a statement that this pass cannot answer it yet.
+    /// Evaluation requires sentence-level data unavailable in the document pass.
     Indeterminate,
 }
 
@@ -63,31 +60,22 @@ impl Truth {
     }
 }
 
-/// Where a section leaf's answer comes from on this pass.
 enum Sections<'a, L: ?Sized> {
-    /// Pass one: no labels, so a section leaf is indeterminate.
     Unknown,
-    /// Pass two: these labels.
     Active(&'a L),
 }
 
-/// Where a metadata leaf's per-sentence half comes from on this pass.
 enum SentenceValues<'a> {
-    /// Pass one: no sentence in hand. A leaf over a key the corpus declares
-    /// at sentence grain is indeterminate, exactly as a section leaf is.
     Deferred,
-    /// Pass two: this sentence's own metadata, layered over the document's.
     Present(&'a Metadata, &'a crate::corpus::StructuralContext),
     Division,
 }
 
 impl ScopeClause {
-    /// Judges one document from its metadata alone.
+    /// Evaluates the clause from document metadata alone.
     ///
-    /// A clause naming no sections and no key the corpus carries per sentence
-    /// is always [`DocumentOutcome::Decided`], so such a run takes exactly the
-    /// path it took before section and sentence-metadata scope existed — the
-    /// same per-document skip, at the same cost.
+    /// Returns [`DocumentOutcome::Decided`] when the clause contains no `@section`,
+    /// `@sentence.*`, or `within(...)` predicates.
     #[must_use]
     pub fn evaluate_document(&self, metadata: &Metadata) -> DocumentOutcome {
         let mut first_unmet = None;
@@ -107,11 +95,10 @@ impl ScopeClause {
         }
     }
 
-    /// Judges one sentence, given its document's metadata, its own metadata,
-    /// and its labels.
+    /// Evaluates the clause for one sentence.
     ///
-    /// Each metadata predicate reads only its explicit owner. A structural
-    /// predicate evaluates all of its conditions against one covering division.
+    /// Metadata predicates read only their explicit owner (`@document.*` or `@sentence.*`).
+    /// Each `within(...)` predicate evaluates all of its body conditions against one covering division.
     #[must_use]
     pub fn evaluate_sentence<L: ActiveLabels + ?Sized>(
         &self,
@@ -135,24 +122,7 @@ impl ScopeClause {
     }
 }
 
-/// Evaluates in source order over the Kleene lattice, recording the first
-/// non-evaluable predicate.
-///
-/// Every branch is visited even once the answer is settled: the reason is a
-/// property of the clause as written, not of the shortest path to `false`, and
-/// short-circuiting would make the reported reason depend on evaluation order.
-///
-/// Concretely: `year >= 2020 & absent = 1` would report `Predicate` while
-/// `absent = 1 & year >= 2020` reported `MissingField`, for one clause with one
-/// answer. These are folds rather than `all`/`any` for that reason — and, since
-/// section scope, because `all` and `any` cannot express a three-valued
-/// accumulator at all. The Kleene lattice also makes clippy's ordinary
-/// `all`/`any` replacement inapplicable.
-///
-/// The `All` fold collapses a false conjunct to [`Truth::False`], discarding
-/// its *reason* — but `first_unmet` has already recorded it. Separating the two
-/// is what makes the reason independent of where in the tree the falsity was
-/// found.
+/// Evaluates all branches in source order without short-circuiting so `first_unmet` is independent of branch order.
 fn evaluate<L: ActiveLabels + ?Sized>(
     clause: &Clause,
     metadata: &Metadata,
@@ -270,11 +240,7 @@ fn judge(
         | Predicate::Order(key, _, _)
         | Predicate::Member(key, _, _)
         | Predicate::Contains(key, _, _) => key,
-        // Handled by `evaluate` before `judge` is called: a section predicate
-        // names no metadata key, so there is nothing to look up. `False` rather
-        // than a panic keeps the deny-floor satisfied, and
-        // `a_failing_section_predicate_reports_predicate_and_nothing_else`
-        // fails loudly if this arm ever becomes reachable.
+        // Unreachable: `evaluate` handles `Predicate::Section` before calling `judge`.
         Predicate::Section(_, _) => return Truth::False,
     };
     let value = match sentence_values {
@@ -311,10 +277,7 @@ fn judge(
                 Comparison::LessEqual => truth(actual <= *literal),
                 Comparison::Greater => truth(actual > *literal),
                 Comparison::GreaterEqual => truth(actual >= *literal),
-                // Unreachable by construction: the parser only builds `Order`
-                // for the four ordered spellings. Answering `False` rather
-                // than panicking keeps the deny-floor satisfied without an
-                // `unreachable!`.
+                // Unreachable: the parser constructs `Order` only for `<`, `<=`, `>`, and `>=`.
                 Comparison::Equal | Comparison::NotEqual => Truth::False,
             },
         ),
@@ -360,10 +323,7 @@ const fn scalar(value: &MetadataValue) -> Option<&MetadataScalar> {
     }
 }
 
-/// Parses under this language's own rule, whatever variant the value arrived
-/// as — the corpus stores every numeric-looking key as a string, so
-/// dispatching on the arrived variant would answer "no" to every ordered
-/// comparison.
+/// Parses both string and numeric scalars as `f64` because corpus metadata may store numbers as strings.
 fn decimal(scalar: &MetadataScalar) -> Option<f64> {
     match scalar {
         MetadataScalar::String(text) | MetadataScalar::Number(text) => text.parse().ok(),

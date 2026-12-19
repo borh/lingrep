@@ -185,8 +185,6 @@ fn install_license_notices(dictionary: PackagedDictionary, directory: &Path) -> 
     Ok(())
 }
 
-/// Decompresses the zstd stream `compressed` to `path`, replacing it only when
-/// the decompressed bytes have BLAKE3 `expected`. Returns their length.
 fn unpack_verified(compressed: impl Read, expected: &str, path: &Path) -> io::Result<u64> {
     let directory = path.parent().unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(directory).map_err(|error| io_error(directory, &error))?;
@@ -269,7 +267,6 @@ impl<W: Write> Write for HashingWriter<W> {
     }
 }
 
-/// Download progress on stderr, written only when stderr is a terminal.
 struct Progress {
     enabled: bool,
     label: &'static str,
@@ -440,7 +437,7 @@ mod tests {
     }
 
     #[test]
-    fn every_digest_is_the_one_the_flake_pins() {
+    fn every_digest_matches_the_flake_pin() {
         let flake = include_str!("../../flake.nix");
         for dictionary in DICTIONARIES {
             let line = format!("{}  {}", dictionary.blake3, dictionary.file_name);

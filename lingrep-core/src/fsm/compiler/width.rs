@@ -278,7 +278,7 @@ pub(crate) fn parsed_width(expr: &ParsedExpr) -> Result<Width, Overflow> {
 }
 
 /// The width of `expr` inside definition body `root`, which holds every
-/// capture a `same_as` in `expr` repeats.
+/// capture that a `same_as` in `expr` repeats.
 pub(crate) fn execution_width(
     expr: &ExecutionExpr,
     root: &ExecutionExpr,

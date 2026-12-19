@@ -2,15 +2,11 @@ use compact_str::CompactString;
 use serde::{Deserialize, Serialize};
 use std::{fmt, str::FromStr};
 
-/// A case-sensitive symbolic V1 attribute name.
-///
-/// Attribute keys are analyzer/schema data. Adding a provider key therefore
-/// does not require adding a Rust enum variant. The Vibrato adapter maps its
-/// fixed physical columns to these values at the storage boundary.
+/// Case-sensitive canonical V1 attribute name.
 #[derive(Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 pub struct AttributeKey(CompactString);
 
-/// Why a symbolic attribute key is not structurally valid.
+/// Validation error returned by [`AttributeKey::new`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum AttributeKeyError {
     #[error("attribute keys must not be empty")]
@@ -28,7 +24,7 @@ pub enum AttributeKeyError {
 impl AttributeKey {
     pub const MAX_BYTES: usize = u8::MAX as usize;
 
-    /// Validates and owns one canonical V1 key.
+    /// Validates and constructs a canonical V1 attribute key.
     pub fn new(value: impl AsRef<str>) -> Result<Self, AttributeKeyError> {
         let value = value.as_ref();
         if value.is_empty() {
@@ -59,7 +55,7 @@ impl AttributeKey {
         self.0.as_bytes()
     }
 
-    /// Returns the source spelling, the same string as [`Self::as_str`].
+    /// Returns the source spelling, identical to [`Self::as_str`].
     #[must_use]
     pub fn pattern_key(&self) -> &str {
         self.as_str()
@@ -100,8 +96,6 @@ impl FromStr for AttributeKey {
 
 const PORTABLE_KEYS: [&str; 6] = ["text", "surface", "lemma", "norm", "upos", "xpos"];
 
-/// A provider segment or a feature layer: a lowercase letter, then lowercase
-/// letters and digits.
 fn is_lowercase_name(name: &str) -> bool {
     let mut bytes = name.bytes();
     bytes.next().is_some_and(|byte| byte.is_ascii_lowercase())

@@ -2,7 +2,6 @@ use lingrep_core::testing::campaign_sentences::published_attribute_index;
 use lingrep_core::testing::helpers::compile_test_pattern;
 use lingrep_core::token_match::{AttributeKey, TokenAttributeIndex, TokenInfo};
 
-/// `(variant, physical name, canonical V1 key)` for every storage slot.
 const NAMES: [(TokenAttributeIndex, &str, &str); 33] = [
     (TokenAttributeIndex::Pos1, "pos1", "unidic.pos1"),
     (TokenAttributeIndex::Pos2, "pos2", "unidic.pos2"),

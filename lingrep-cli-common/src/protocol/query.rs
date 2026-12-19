@@ -950,11 +950,10 @@ pub struct EvidenceSpan {
     pub governor: Option<u64>,
 }
 
-/// One word of [`MatchEvidence`]. A value the token does not carry is `null`.
+/// One word of [`MatchEvidence`]. Attributes absent on the token serialize as `null`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct EvidenceWord {
-    /// Sentence-local word number: the token index plus one, the identity
-    /// CoNLL-U `ID` and `dep.head` use.
+    /// One-based sentence-local word number matching CoNLL-U `ID` and `dep.head`.
     pub word: u64,
     /// Binding names for this word, in name order. Edge bindings contribute
     /// `NAME.head` and `NAME.dependent` at the respective endpoints.
@@ -1060,7 +1059,7 @@ pub struct SectionPatternGroup {
 /// value. A document listing several values is counted under each of them.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct MetadataValueData {
-    /// The `@document.KEY` selector the run counts by.
+    /// The `@document.KEY` selector by which the run groups counts.
     pub key: String,
     /// Value in the form used by `--where`. A missing key or empty list
     /// is counted under `null`.
@@ -1162,7 +1161,7 @@ pub enum ScopeBasis {
 
 pub use lingrep_core::scope::{ScopeOverflow, ScopeUniverse};
 
-/// The scope clause a run applied, and the universe it observed.
+/// The scope clause applied by a run and the universe it observed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ScopeReport {
     /// The parsed scope clause.
@@ -1329,7 +1328,7 @@ mod run_variance_tests {
     }
 
     #[test]
-    fn the_list_is_the_three_fields_the_contract_names() {
+    fn run_variant_fields_matches_expected_list() {
         assert_eq!(
             RUN_VARIANT_FIELDS,
             ["run_id", "elapsed_millis", "temporary_storage_bytes"]

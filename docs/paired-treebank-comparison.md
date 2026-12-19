@@ -9,8 +9,8 @@ Python 3. [`examples/compare_paired_treebanks.py`](../examples/compare_paired_tr
 The comparison measures agreement between two queries on paired data.
 SUD_Japanese-GSD is generated from UD_Japanese-GSD by rule, so both queries
 can return the same occurrences because their inputs share a source.
-UD_Japanese-GSD also derives word dependencies from manually annotated
-bunsetsu dependencies. It assigns `obj` by rule to nominals marked with を.
+Word dependencies in UD_Japanese-GSD are also derived from manually annotated
+bunsetsu dependencies, with `obj` assigned by rule to nominals marked with を.
 [Asahara et al. 2018, section 3.4](https://aclanthology.org/L18-1287.pdf)
 
 ## Inputs
@@ -38,10 +38,10 @@ to MISC.
 
 ## The query on each side
 
-UD attaches を to the nominal as `case` and the nominal to the verb as `obj`.
-SUD 2.19 makes を the head of the nominal (`comp`) and the dependent of the
-verb (`comp:obj`). Each pattern binds the nominal `n`, the particle `w` and the
-verb `v`:
+In UD, を is a `case` dependent of the nominal and the nominal is an `obj`
+dependent of the verb. In SUD 2.19, を is the head of the nominal (`comp`) and
+a `comp:obj` dependent of the verb. Each pattern binds the nominal `n`, the
+particle `w` and the verb `v`:
 
 ```bash
 ling --json matches --evidence --limit all --source-metadata @sentence.sent_id --pattern \
@@ -53,8 +53,8 @@ ling --json matches --evidence --limit all --source-metadata @sentence.sent_id -
 ```
 
 A nominal that carries a second particle, as in 何かを, has both particles as
-`case` dependents in UD. SUD nests them in word order, so the nominal is two
-`comp` edges below を and a second pattern is required:
+`case` dependents in UD. In SUD, the particles are nested in word order, so the
+nominal is two `comp` edges below を and a second pattern is required:
 
 ```bash
 ling --json matches --evidence --limit all --source-metadata @sentence.sent_id --pattern \
@@ -90,7 +90,7 @@ the edges on the side without a match. The record counts, `source_identity`,
 The script exits with status 2 before writing TSV rows if any of these checks
 fails.
 
-- Each sentence has a `sent_id`. IDs are unique within each file and both
+- Each sentence has a `sent_id`; the IDs are unique within each file, and both
   files contain the same IDs.
 - For each sentence, the sequences of word IDs, FORM, and UPOS match.
 - Each run is complete and unsampled and supplies match evidence and sentence
@@ -103,7 +103,7 @@ Run each query over a single treebank file.
 
 ## Results
 
-`ling` 0.9.1, both SUD patterns pooled:
+Measured with `ling` 0.9.1 (both SUD patterns pooled):
 
 | Split | Sentences | を tokens | UD | SUD direct | SUD via particle | Shared | UD only | SUD only |
 |---|---|---|---|---|---|---|---|---|
@@ -130,8 +130,8 @@ shared  1  1  test-s81  n=9 w=11 v=12
   n=(9,comp→10) p=(10,comp→11) w=(11,comp:obj→12) v=(12,comp→13)
 ```
 
-The three test rows informed the second SUD pattern. The dev and train runs
-used the same patterns. On train, the UD pattern selected 22 occurrences that
+The second SUD pattern was written to cover those three test rows. The dev and
+train runs used the same patterns. On train, the UD pattern selected 22 occurrences that
 neither SUD pattern selected. In 18, the path between the nominal and を contains
 something other than a single `ADP`, such as a suffix tagged `PART`
 (`train-s1347`), a nominalizer tagged `SCONJ` (`train-s1857`), a copula, or two
@@ -172,7 +172,7 @@ key.
 
 ## Controls
 
-Comparing a run with itself returns every occurrence as shared:
+A comparison of a run with itself returns every occurrence as shared:
 
 ```bash
 python3 examples/compare_paired_treebanks.py \
@@ -182,8 +182,8 @@ python3 examples/compare_paired_treebanks.py \
 # shared 314, a_only 0, b_only 0
 ```
 
-Changing one FORM in a copy of the SUD file, here word 10 of `test-s81`, and
-querying the copy stops the comparison before any row is written:
+If one FORM changes in a copy of the SUD file (here word 10 of `test-s81`) and
+the copy is queried, the script stops the comparison before writing any row:
 
 ```text
 compare_paired_treebanks: Word ID, FORM or UPOS sequences differ. First differing sent_id is test-s81 (1 affected).

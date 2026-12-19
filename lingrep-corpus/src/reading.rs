@@ -1,11 +1,9 @@
-//! Reading sidecars: each document of a Markdown artifact rendered to HTML,
-//! with a map from every stored sentence to the rendered text it came from.
+//! Reading sidecars: HTML rendering of each document in a Markdown artifact,
+//! with mappings from stored sentences back to rendered text positions.
 //!
-//! A sidecar is a directory beside the artifact, not inside it. It is keyed
-//! by the artifact's analysis identity, its source identity and
-//! [`MARKDOWN_RENDERER_REVISION`], and [`ReadingSidecar::open`] rejects a
-//! sidecar whose key differs from the caller's. Its contents are a function
-//! of the key alone, so two builds write identical bytes.
+//! Each sidecar sits beside its artifact, keyed by the artifact's analysis
+//! identity, source identity, and [`MARKDOWN_RENDERER_REVISION`];
+//! [`ReadingSidecar::open`] rejects any key mismatch.
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -280,13 +278,9 @@ fn rendered_characters(document: &RenderedDocument, line: usize) -> Vec<Rendered
     characters
 }
 
-/// The rendered character each code point of `source` is drawn as, if any.
-///
-/// `source` is the admitted text of one sentence before normalization, so
-/// it is drawn verbatim unless the Markdown dialect removed markup the
-/// renderer keeps, such as a table's cell separators or a footnote
-/// reference. Only then are the two aligned by their longest common
-/// subsequence, over at most 4096 characters.
+/// Maps each code point of pre-normalization sentence `source` to its index in
+/// `rendered`, falling back to a Myers diff (bounded at 4096 characters) when
+/// Markdown rendering retains markup stripped by the dialect reader.
 fn rendered_positions(source: &str, rendered: &[RenderedCharacter]) -> Vec<Option<usize>> {
     let source_length = source.chars().count();
     let rendered_text: String = rendered.iter().map(|r| r.character).collect();
@@ -324,14 +318,8 @@ fn rendered_positions(source: &str, rendered: &[RenderedCharacter]) -> Vec<Optio
     positions
 }
 
-/// Maps the stored text of a sentence to the rendered characters of its
-/// source. `stored` is `source` after the normalization policy, aligned to it.
-///
-/// Each run of stored code points that the alignment maps to the same source
-/// code points is one unit: a code point NFC kept, or a composition such as
-/// か U+3099 → が. A unit whose source is drawn as consecutive characters of
-/// one element becomes a segment, or extends the previous one when both are
-/// one stored code point per UTF-16 unit; any other unit is left unmapped.
+/// Aligns normalized `stored` code points to consecutive `rendered` UTF-16
+/// spans within a single container, coalescing adjacent 1:1 runs.
 fn align(source: &str, stored: &AnalysisView, rendered: &[RenderedCharacter]) -> Vec<Segment> {
     let positions = rendered_positions(source, rendered);
     let map = stored.map();
@@ -459,8 +447,9 @@ pub struct ReadingSidecarWriter<'a> {
 }
 
 impl<'a> ReadingSidecarWriter<'a> {
-    /// Starts a sidecar at `destination`, which must not exist, and rejects
-    /// `reader` unless it is the reading the artifact records.
+    /// Starts a sidecar at `destination` (which must not already exist) and
+    /// rejects `reader` unless its identity matches the artifact's recorded
+    /// reader identity.
     pub fn new(
         artifact: &'a CorpusArtifact,
         reader: MarkdownReaderConfig,
@@ -511,9 +500,9 @@ impl<'a> ReadingSidecarWriter<'a> {
     ///
     /// `observed` must have the artifact's source identity. `read_source`
     /// returns source bytes for each logical document name; the bytes returned
-    /// across all calls must reproduce that identity. Once `cancellation` is raised
-    /// this fails with [`ReadingSidecarError::Cancelled`] and removes the
-    /// staging directory.
+    /// across all calls must reproduce that identity. If `cancellation` is
+    /// raised, `write` fails with [`ReadingSidecarError::Cancelled`] and
+    /// removes the staging directory.
     pub async fn write(
         self,
         observed: &ObservedSources,
@@ -1200,8 +1189,8 @@ impl ReadingSidecar {
         Ok((page, occurrence))
     }
 
-    /// The page `request` selects from the document `record`, and the
-    /// containers of its blocks in ascending order.
+    /// Builds the requested page from `record` along with its containers in
+    /// ascending order.
     fn page_of(
         &self,
         record: &DocumentRecord,
@@ -1324,7 +1313,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_header_has_a_fixed_json_spelling() {
+    fn a_header_has_a_fixed_json_format() {
         let header = Header {
             format: READING_SIDECAR_FORMAT.into(),
             version: READING_SIDECAR_VERSION,
@@ -1649,7 +1638,7 @@ mod tests {
     }
 
     #[test]
-    fn an_occurrence_opened_with_its_page_keeps_only_the_ranges_the_page_shows() {
+    fn an_occurrence_opened_with_its_page_retains_only_ranges_on_that_page() {
         let mut record = paged_record(3);
         record.sentences[1].segments = vec![Segment(0, 1, 1, 0, 1), Segment(1, 1, 2, 0, 1)];
         let frame =

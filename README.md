@@ -51,7 +51,7 @@ The script installs `ling` on Linux and macOS (on Windows, in WSL) into
 `~/.local/bin`, or `$XDG_BIN_HOME` when set. With Nix, run
 `nix run github:borh/lingrep#ling -- --help` instead.
 [Install ling](docs/installation.md) lists the installer options, manual
-download steps, and [update instructions](docs/installation.md#install-script).
+download steps, and [upgrade instructions](docs/installation.md#upgrade-ling).
 
 ## Quick start
 
@@ -156,14 +156,13 @@ print(Tokenizer().tokenize("猫が眠る。"))  # ['猫', 'が', '眠る', '。'
 ```
 
 On first use, `Tokenizer()` downloads UniDic CWJ if no dictionary is configured
-or installed. [Python guide](https://github.com/borh/lingrep/blob/main/docs/python-guide.md)
+or installed. See the [Python guide](docs/python-guide.md).
 
 ## Pattern catalogs
 
 Choose a research question under [patterns/](patterns). Each file is a
-standalone catalog. Paths use a topic directory and a lowercase filename
-with words separated by hyphens. For an existing script, update the path
-after moving from the flat catalog layout. Pattern names are unchanged.
+standalone catalog organized under a topic directory with a lowercase,
+hyphen-separated filename.
 
 | Topic | What to search for |
 | --- | --- |
@@ -193,10 +192,10 @@ ling matches --input-format conllu --patterns patterns/argument-structure/japane
   number contrast. These counts describe [environments for agreement
   attraction](https://doi.org/10.1016/j.jml.2009.04.002), not error rates.
 - **Relative clauses.** Compare *the book that I read* with *the book I
-  read*. The [English UD analysis](https://universaldependencies.org/en/dep/acl-relcl.html)
-  can attach *that* as the basic object and *book* as the enhanced object.
-  A single clause can count in both series. Compare the two series by
-  sentence and clause head. Missing DEPS cannot establish a gap.
+  read*. In [English UD](https://universaldependencies.org/en/dep/acl-relcl.html),
+  *that* can be annotated as the basic object and *book* as the enhanced
+  object. A single clause can count in both series. Compare the two series
+  by sentence and clause head. An empty `DEPS` column cannot establish a gap.
 - **Japanese word order.** Compare 彼が本を読む with 本を彼が読む.
   The catalog orders nominal heads that depend on the same verb and checks
   each [case particle](https://universaldependencies.org/ja/dep/case.html)

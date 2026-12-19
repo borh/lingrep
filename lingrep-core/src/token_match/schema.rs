@@ -15,9 +15,7 @@ pub enum AttributeKind {
 
 /// Physical provider for one logical token attribute.
 ///
-/// Provider identity is omitted from [`TokenSchemaDigest`]: the digest describes
-/// the logical values a source supplies, while this enum describes how one
-/// implementation obtains them.
+/// Excluded from [`TokenSchemaDigest`], which hashes only logical keys and value kinds.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum AttributeProvider {
     /// Values arrive already projected from a dynamic or prepared token row.
@@ -149,17 +147,10 @@ impl fmt::Display for TokenSchemaError {
 impl std::error::Error for TokenSchemaError {}
 
 impl TokenSchema {
-    /// The complete ordered schema a UniDic feature layout supplies.
+    /// Returns the ordered token schema for UniDic's positional CSV feature layout.
     ///
-    /// Named for the **dictionary**, not the analyzer. Vibrato is a tokenizer
-    /// and imposes no feature layout of its own: the entries here are UniDic's
-    /// CSV columns, read positionally by
-    /// [`featurize`](super::featurize), so the same code over an IPADic `.dic`
-    /// would fill `unidic.lform` from IPADic's 原形 column. Every dictionary
-    /// this workspace packages is UniDic 202512, which is what makes the
-    /// layout a constant rather than a runtime question; see
-    /// [`declared_token_schema`](crate::analysis::declared_token_schema),
-    /// which carries the same precondition.
+    /// Assumes the dictionary uses UniDic column positions read by [`featurize`](super::featurize);
+    /// see [`declared_token_schema`](crate::analysis::declared_token_schema).
     #[must_use]
     pub fn unidic_morphology() -> Self {
         Self::new(
@@ -244,16 +235,9 @@ impl TokenSchema {
         &self.keys
     }
 
-    /// Whether `text` is the folded match key of `surface`.
-    ///
-    /// A schema that carries `surface` declares it: its `text` is `surface`
-    /// with variation selectors removed, half-width katakana widened, U+FF5E
-    /// as U+301C, canonical composition, and full-width ASCII as ASCII. Such a
-    /// schema's [`digest`](Self::digest) includes the revision of that fold, so
-    /// an artifact whose `text` was folded by another revision fails its schema
-    /// identity check. A schema without `surface` carries `text` as its source
-    /// wrote it, which a catalog's folded `text` literals do not find where the
-    /// fold changes a spelling.
+    /// Returns `true` when the schema includes `surface`, indicating that `text` is folded
+    /// via [`text_key`](crate::analysis::text_key) and that [`Self::digest`] includes the
+    /// text-key fold revision.
     #[must_use]
     pub fn text_is_folded_key(&self) -> bool {
         self.keys.iter().any(|key| key.as_str() == "surface")
@@ -426,17 +410,13 @@ impl BoundProjection {
         self.kinds.contains(&AttributeKind::StringSet)
     }
 
-    /// Returns the physical Vibrato-column adapter projection.
-    ///
-    /// This is empty for a wholly dynamic projection.
+    /// Returns the physical Vibrato-column adapter projection; empty for wholly dynamic projections.
     #[must_use]
     pub fn attributes(&self) -> &[TokenAttributeIndex] {
         &self.attributes
     }
 
-    /// Returns current Vibrato physical attributes in projection order.
-    ///
-    /// `None` identifies a schema key without a corresponding Vibrato column.
+    /// Returns Vibrato physical attributes in projection order, with `None` for non-column keys.
     #[must_use]
     pub fn physical_attributes(&self) -> &[Option<TokenAttributeIndex>] {
         &self.physical_attributes
@@ -448,7 +428,7 @@ impl BoundProjection {
         self.ordinals[attribute as usize]
     }
 
-    /// Returns the dense ordinal of a symbolic scalar key.
+    /// Returns the dense ordinal for `key`, if projected.
     #[must_use]
     pub fn ordinal_key(&self, key: &str) -> Option<AttributeOrdinal> {
         self.ordinal_by_key

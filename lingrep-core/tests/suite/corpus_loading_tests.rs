@@ -1,6 +1,5 @@
-//! Tests for corpus loading functionality
+//! Tests for synthetic annotated-corpus loading.
 
-// Integration helpers are exposed only by the testing feature.
 #![cfg(feature = "testing")]
 
 use lingrep_core::testing::AnnotatedSentence;

@@ -1,43 +1,16 @@
-//! The sentence set a whole-catalog measurement or baseline runs over.
+//! Shared sentence inventories for whole-catalog baselines and `lingrep-perf` screens.
 //!
-//! Two input sets, assembled together because every consumer needs both. Each
-//! catalog's own `examples:` are committed beside the definitions they
-//! exercise and cover those definitions by construction. But an example is
-//! authored *for* its definition, so a defect that only shows on a sentence
-//! nobody wrote as an example would pass unseen; the committed fixtures are
-//! the sentences this repository has that nobody wrote for that purpose.
-//!
-//! **Two fixture shapes.** The `r7_*` fixtures are pre-tokenized transcripts:
-//! each `type: "sentence"` line carries the
-//! tokenizer's full output, and reading it is the point — the caller does not
-//! get to decide what a token carries. `synthetic.jsonl` is text with
-//! `"tokens": null` and must go through the tokenizer like a catalog example.
-//! Feeding the second through the first's reader yields an empty token array
-//! and a silently vacuous result, which is the failure this split prevents.
-//!
-//! This lives in `lingrep_core::testing` rather than under `fsm::compiler` because
-//! it has two consumers in different crates: the published-record baseline
-//! inside this crate, and the `lingrep-perf` counted-work screen outside it. A
-//! `#[cfg(test)]` module is invisible to the second, and a second assembly
-//! would be a second thing to forget to update — the same hazard
-//! [`catalogs`](super::catalogs) exists to prevent for the catalog set.
-//!
-//! The parsing logic is ported from `record_transformation_test.rs`'s private
-//! `sentence`, not shared with it: that function lives in the integration-test
-//! crate and cannot be called from `src`.
+//! Combines catalog `examples:` with pre-tokenized JSONL transcripts, raw-text
+//! fixtures tokenized on load, and CoNLL-U dependency fixtures.
 
 use crate::fsm::CompiledCatalog;
 use crate::token_match::{AttributeKey, TokenAttributeIndex, TokenInfo};
 
-/// A committed sentence and the label a diff should name it by.
+/// Pair of a stable diff label and its tokenized sentence.
 pub type LabelledSentence = (String, Vec<TokenInfo>);
 
-/// Committed sentences outside the catalogs' `examples:`, as of this baseline.
-///
-/// Twelve from `r7_natsume_tokens.jsonl`, two from `r7_aspect_tokens.jsonl`,
-/// three from `synthetic.jsonl`. Small, and stated so a claim resting on this
-/// set can be scoped honestly: it covers these plus the catalogs' own
-/// examples, and no more.
+/// Expected count of committed fixture sentences (12 in `r7_natsume_tokens.jsonl`,
+/// 2 in `r7_aspect_tokens.jsonl`, and 3 in `synthetic.jsonl`).
 pub const COMMITTED_FIXTURE_SENTENCES: usize = 17;
 
 const NATSUME: &str = include_str!("../../tests/fixtures/r7_natsume_tokens.jsonl");
@@ -78,11 +51,7 @@ pub fn baseline_sentences(matcher: &CompiledCatalog) -> Vec<LabelledSentence> {
     sentences
 }
 
-/// Every committed sentence, in a fixed order.
-///
-/// Ordered by file and then by position within it so a baseline is stable: a
-/// consumer keys on the label, but a reordering would still churn the diff for
-/// no reason.
+/// Returns committed fixture sentences in deterministic file and position order.
 pub fn committed_sentences() -> Vec<LabelledSentence> {
     let mut sentences = Vec::new();
     for (name, text) in [("r7_natsume", NATSUME), ("r7_aspect", ASPECT)] {
@@ -129,9 +98,6 @@ fn needs_tokenizing(name: &str, text: &str) -> Vec<LabelledSentence> {
         let Some(sentence) = value["text"].as_str() else {
             continue;
         };
-        // The guard that keeps this reader honest: a fixture that gained real
-        // tokens would be silently re-tokenized here, producing a different
-        // answer than the transcript it now carries.
         assert!(
             value["tokens"].is_null(),
             "{name}:{position} carries tokens; read it as a transcript instead"
@@ -148,25 +114,14 @@ fn needs_tokenizing(name: &str, text: &str) -> Vec<LabelledSentence> {
     sentences
 }
 
-/// Committed dependency-parsed sentences, as of this baseline.
-///
-/// Synthetic and stated as such: no committed corpus fixture in this crate
-/// carries basic dependencies, and a CoNLL-U-bound catalog's `examples:`
-/// cannot be tokenized into dependency structure by any packaged analyzer.
-/// Four hand-annotated sentences exercise every `patterns/dependency-structure/basic-dependencies.lx`
-/// pattern, including both argument orders, and a fifth carries a competing
-/// capture assignment for `patterns/argument-structure/double-wo-dependency.lx` — the shape the other
-/// four cannot express.
+/// Expected count of committed CoNLL-U dependency fixture sentences in `ud-dependency-witness.conllu`.
 pub const COMMITTED_CONLLU_SENTENCES: usize = 5;
 
 const CONLLU_WITNESSES: &str = include_str!("../../tests/fixtures/ud-dependency-witness.conllu");
 
-/// Every committed dependency-parsed sentence, in fixture order.
+/// Returns committed CoNLL-U fixture sentences in file order for [`ConlluSyntax`]-bound catalogs.
 ///
-/// The CoNLL-U counterpart of [`committed_sentences`]: what a whole-catalog
-/// measurement of a [`ConlluSyntax`]-bound catalog runs over. Returned as
-/// parsed sentences rather than projected tokens because projection needs the
-/// bound catalog's own attribute set.
+/// Sentences are returned unprojected so callers can project them against a specific catalog's attribute set.
 ///
 /// [`ConlluSyntax`]: super::catalogs::CampaignBinding::ConlluSyntax
 pub fn conllu_campaign_sentences() -> Vec<(String, crate::corpus::conllu::Sentence)> {
@@ -198,9 +153,6 @@ fn token_from_json(token: &serde_json::Value) -> TokenInfo {
         .as_object()
         .expect("a token carries an attribute map")
     {
-        // An unknown key is skipped rather than fatal: the fixture is the
-        // tokenizer's full output and may name attributes the matcher has no
-        // index for.
         if let Some(attribute) = published_attribute_index(key) {
             info.set(
                 attribute,
@@ -211,9 +163,8 @@ fn token_from_json(token: &serde_json::Value) -> TokenInfo {
     info
 }
 
-/// The storage slot a published attribute name loads into: a canonical key
-/// (`text`, `upos`, `unidic.pos1`), or a physical UniDic name, optionally
-/// `unidic.`-prefixed, as `r7_aspect_tokens.jsonl` writes them (`orth`, `pos`).
+/// Resolves a canonical attribute key (`text`, `upos`, `unidic.pos1`) or physical
+/// UniDic name (with optional `unidic.` prefix) to its [`TokenAttributeIndex`].
 pub fn published_attribute_index(key: &str) -> Option<TokenAttributeIndex> {
     AttributeKey::new(key)
         .ok()

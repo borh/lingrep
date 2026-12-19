@@ -86,6 +86,5 @@ fn text_orth_divergence_is_censused_with_bounded_memory() {
         println!("  text={text:?} orth={orth:?}");
     }
 
-    // The initial zero is intentional RED: replace it with the observed census.
     assert_eq!(divergent_count, 0, "divergent token count moved");
 }

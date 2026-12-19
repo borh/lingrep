@@ -32,14 +32,14 @@ pub struct RenderedBlock {
     pub html: String,
     /// The regions enclosing the block, outermost first.
     pub regions: Vec<u32>,
-    /// The 1-based source line the block starts on.
+    /// One-based source line on which the block starts.
     pub first_line: usize,
 }
 
 /// Source text written into one `data-c` element.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TextRun {
-    /// The 1-based source line the text came from.
+    /// One-based source line from which the text originated.
     pub line: usize,
     pub container: u32,
     /// UTF-16 offset of the text in the element's text content.

@@ -11,13 +11,13 @@ test allowances and thresholds. Test, benchmark and example files outside inline
 The `deny` entries in [Cargo.toml](../Cargo.toml) fail a bare `cargo clippy`,
 independently of CI's `-D warnings`.
 
-A production site that must trip one of them carries a reasoned `#[expect]`
-stating the invariant.
+A production site that triggers a denied lint carries an `#[expect]` attribute
+with a `reason` stating the invariant.
 
-Panics remain possible from indexing and slicing (`indexing_slicing`),
+Production code can still panic on indexing and slicing (`indexing_slicing`),
 arithmetic overflow and division by zero (`arithmetic_side_effects`),
-`.expect()` (`expect_used`), and macros outside the workspace. None of these is
-denied.
+`.expect()` (`expect_used`), and macros outside the workspace, because none of
+these is denied.
 
 Default-on Clippy lints are not listed in `Cargo.toml`: they keep Clippy's
 level, and CI's `-D warnings` turns their warnings into errors. Do not add
@@ -28,11 +28,11 @@ level, and CI's `-D warnings` turns their warnings into errors. Do not add
 | Lint | Reason for `allow` |
 |---|---|
 | `expect_used` | Production `.expect("msg")` states an invariant in constructors and accessors that do not return `Result`, so `?` does not apply. Denying it would require an `#[expect(reason = "X")]` beside every `.expect("X")`. |
-| `get_unwrap` | Every `.get(i).unwrap()` already trips `unwrap_used`, and the suggested fix, indexing, still panics. |
+| `get_unwrap` | Every `.get(i).unwrap()` already triggers `unwrap_used`, and the suggested fix, indexing, still panics. |
 | `unwrap_in_result` | Also fires on `.expect()`, which conflicts with `expect_used = "allow"`; the `.unwrap()` case is covered by `unwrap_used`. |
 
-These are default-off `restriction` lints; the entries record the decision
-where the rule is configured.
+These three lints are default-off `restriction` lints; the entries record the
+decision where the rule is configured.
 
 `.unwrap()` is denied and `.expect("msg")` is allowed, although both panic. Do
 not convert `.unwrap()` to `.expect("msg")` only to satisfy `unwrap_used`.
@@ -49,11 +49,11 @@ in `Cargo.toml`:
   `iter_not_returning_iterator`, `expl_impl_clone_on_copy`;
 - lints with existing findings that have not been fixed.
 
-Removing an entry makes `pedantic = deny` fail on every existing site. To move a
-lint from the allow-list to `deny`, fix every site (`cargo clippy --fix` for
+If you remove an entry, `pedantic = deny` fails on every existing site. To move
+a lint from the allow-list to `deny`, fix every site (`cargo clippy --fix` for
 machine-applicable suggestions, then `cargo fmt` and the affected tests) and
 delete its `allow` line in the same commit. Do not delete a policy override
-because it measures clean.
+simply because it has zero findings.
 
 Lints are checked on the toolchain pinned in `rust-toolchain.toml`. An entry for
 a lint that this toolchain does not recognize fails as `unknown_lints`.
@@ -61,8 +61,9 @@ a lint that this toolchain does not recognize fails as `unknown_lints`.
 ## No `warn` level in `Cargo.toml`
 
 With CI's `-D warnings`, a `warn` entry behaves as `deny` in CI but not locally.
-`Cargo.toml` therefore lists each lint as `deny` or `allow` only. To change a lint
-to `deny`, fix its sites and change its level in the same commit.
+`[workspace.lints.clippy]` in `Cargo.toml` therefore lists each lint as `deny`
+or `allow` only. To change a lint to `deny`, fix its sites and change its level
+in the same commit.
 
 ## Test-target exemption
 
@@ -70,12 +71,13 @@ The `allow-*-in-tests` keys in `clippy.toml` exempt inline `#[cfg(test)]`
 modules in `src/`. They do not exempt integration tests (`tests/`), benchmarks
 (`benches/`), or examples (`examples/`).
 
-Each file there that trips a deny lint starts with a combined
-`#![allow(clippy::string_slice, clippy::panic, …, clippy::unwrap_used)]`. Only
-files that trip a lint carry it. If a change adds a bare `.unwrap()`, `panic!`,
-`unreachable!` or `&s[a..b]` to a test, benchmark or example file without the
-header, CI fails. Add allowances for the triggered lints to the file header, or
-use a non-panicking form. `.expect("msg")` requires no header.
+Each file in those directories that triggers a denied lint starts with a
+combined `#![allow(clippy::string_slice, clippy::panic, …, clippy::unwrap_used)]`.
+Only files that trigger a denied lint carry the header. If a change adds a bare
+`.unwrap()`, `panic!`, `unreachable!`, or `&s[a..b]` to a test, benchmark, or
+example file without the header, CI fails. Add allowances for the triggered
+lints to the file header, or use a non-panicking form. `.expect("msg")`
+requires no header.
 
 ## Lints absent from `Cargo.toml`
 
@@ -86,12 +88,13 @@ commit that updates the pin fixes them or adds their `allow` lines.
 A default-off `restriction` lint is listed as `deny` only when it has no
 findings. Lints left out because they have findings include
 `indexing_slicing`, `arithmetic_side_effects`, `as_conversions`,
-`allow_attributes` and `allow_attributes_without_reason`. Adding one requires
-fixing its findings first.
+`allow_attributes`, and `allow_attributes_without_reason`. Fix all findings for
+a restriction lint before adding it as `deny`.
 
-`undocumented_unsafe_blocks` requires safety comments on unsafe blocks and
-implementations in production and test targets. For mapped files, identify the contract that keeps the backing bytes
-immutable for the lifetime of the mapping.
+The `undocumented_unsafe_blocks` lint requires safety comments on unsafe blocks
+and implementations in production and test targets. For mapped files, identify
+the contract that keeps the backing bytes immutable for the lifetime of the
+mapping.
 
 `[workspace.lints.rust]` denies the default-allow rustc lints that have no
 findings. `[workspace.lints.cargo]` denies unused package and workspace

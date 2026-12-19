@@ -28,17 +28,12 @@ use crate::fsm::policy_program::{
 use crate::fsm::types::{AttrValueType, PositionAssertion};
 use crate::token_match::AttributeKey;
 
-/// The operation names `transform:` accepts, for the diagnostics that list
-/// them.
 const TRANSFORM_OPS: &[&str] = &["drop_edge", "truncate_before", "substitute", "join"];
 
-/// The closed field set for `anchor:` mappings.
 const ANCHOR_FIELDS: &[&str] = &["name", "exclude"];
 
-/// Domain-separation prefix for [`anchor_set_digest`].
-///
-/// Prevents collisions with other unkeyed BLAKE3 uses in the workspace. The
-/// version identifies the encoded walk if the digest becomes persistent.
+/// Domain-separation prefix for [`anchor_set_digest`] to prevent collisions with
+/// other unkeyed BLAKE3 hashes.
 const DIGEST_DOMAIN: &[u8] = b"lingrep.anchor-set.v1";
 
 pub(super) fn quoted_list(names: &[&str]) -> String {
@@ -49,19 +44,8 @@ pub(super) fn quoted_list(names: &[&str]) -> String {
         .join(", ")
 }
 
-/// The explicit key-component names, rendered for a diagnostic.
-/// Metadata keys that are documented prose, not policy, and must never be
-/// measured by the typo detector.
-///
-/// Without this a correct `counterexamples:` would be reported as a near-miss
-/// of some policy key the moment one is added within an edit of it. The list is
-/// every other key the engine recognizes: the claim keys (`CLAIM_KEYS`) and the
-/// two catalog-level ones. Any key outside it is free-form researcher
-/// annotation, which the detector already leaves alone unless it is one edit
-/// from a recognized key.
-///
-/// A key added to [`suggest_policy_key`]'s search must be added here too, or
-/// its own correct spelling reports as a typo of itself.
+/// Engine-recognized metadata keys excluded from policy-key typo detection.
+/// Any key added to [`suggest_policy_key`] must be listed here or in `POLICY_KEYS`.
 const NON_POLICY_KEYS: &[&str] = &["examples", "counterexamples", ANCHOR_KEY, MAX_NESTING_KEY];
 
 /// Pre-finalization policy declarations extracted from a [`ParsedProgram`].
@@ -110,22 +94,16 @@ impl CatalogPolicyDraft {
     }
 }
 
-/// Reads every declared policy decision, reporting what cannot be honored.
+/// Extracts declared policy entries and authored group memberships from `program`.
 ///
-/// Returned diagnostics carry their own severity: an unusable value or an
-/// unresolved reference is an error (the catalog claims something the engine
-/// cannot do), a suspected typo or a policy on a non-emitting definition is a
-/// warning (the catalog compiles and matches correctly; what is broken is the
-/// declaration). Splitting them is the caller's job.
+/// Returned diagnostics carry both errors (invalid values or unresolved references)
+/// and warnings (near-miss keys or policy on fragments).
 pub(crate) fn extract_policy(
     program: &ParsedProgram,
 ) -> (CatalogPolicyDraft, Vec<Vec<CompactString>>, Vec<Diagnostic>) {
     let mut policy = CatalogPolicyDraft::default();
     let mut diagnostics = Vec::new();
-    // One entry per authored definition, in definition order, so the slice
-    // index is the `DefId`. It is returned rather than turned into a
-    // `GroupIndex` here because synthesis has not run yet: it appends
-    // definitions, and the index has to span the complete list.
+    // Parallel to `program.definitions`; resized after synthesis when building `GroupIndex`.
     let mut authored_groups: Vec<Vec<CompactString>> =
         Vec::with_capacity(program.definitions.len());
 
@@ -141,13 +119,8 @@ pub(crate) fn extract_policy(
         };
         let read = reader.read();
         let mut groups = read.groups;
-        // Derived membership joins the literal list here, at the one site
-        // membership is read, so everything downstream — evidence synthesis,
-        // the `GroupIndex`, subject expansion — sees one union and cannot
-        // disagree about it. Emitting definitions only: a fragment joins a
-        // group by literal list, which is how a `%group` operand names one,
-        // but a predicate derives the set a statement adjudicates, and a
-        // fragment has no records to adjudicate.
+        // Only emitting definitions take derived group membership; fragments join
+        // groups only via literal `groups:` entries.
         if definition.is_emitting() {
             for declaration in &program.groups {
                 if derived_member(declaration, definition) && !groups.contains(&declaration.name) {
@@ -155,8 +128,6 @@ pub(crate) fn extract_policy(
                 }
             }
         }
-        // Definition order is `DefId` order, so this must push once per
-        // definition whether or not either field is present.
         authored_groups.push(groups);
         if let Some(declared) = read.policy {
             policy.entries.insert(definition.name.clone(), declared);
@@ -168,14 +139,6 @@ pub(crate) fn extract_policy(
     (policy, authored_groups, diagnostics)
 }
 
-/// Two `group` declarations with one name, reported at the second and naming
-/// the first.
-///
-/// The check is over the accumulated catalog — the scope a `%name` resolves
-/// against — for the reason the set and test tables check there: two documents
-/// each legal on their own can still collide. Only group-versus-group is a
-/// collision at all, because `%` is its own namespace: a group named like a
-/// fragment, a set, or a test is legal.
 fn check_duplicate_group_declarations(program: &ParsedProgram, diagnostics: &mut Vec<Diagnostic>) {
     let mut declared: BTreeMap<&str, SourceSpan> = BTreeMap::new();
     for declaration in &program.groups {
@@ -206,14 +169,7 @@ fn check_duplicate_group_declarations(program: &ParsedProgram, diagnostics: &mut
     }
 }
 
-/// Whether a `group` declaration's predicate selects this definition.
-///
-/// Existential and two-valued over presence: every form requires the key to be
-/// present and string-valued, and `!=`/`not in` then require the value to
-/// differ. A definition lacking the key, or carrying a non-string value, is a
-/// member of **no** form — the presence rule `resolve … partition:` applies to
-/// its classes, not the `[…]` complement rule, because metadata that says
-/// nothing about a key has declared nothing a predicate could hold of.
+/// Matches only when the metadata key is present with a string value.
 fn derived_member(declaration: &ParsedGroupDecl, definition: &ParsedDefinition) -> bool {
     let Some(entry) = definition.metadata.get(declaration.key.as_str()) else {
         return false;
@@ -228,24 +184,8 @@ fn derived_member(declaration: &ParsedGroupDecl, definition: &ParsedDefinition) 
     }
 }
 
-/// Checks every anchor reference against the declared anchors, and every
-/// declared anchor against the references to it.
-///
-/// The only statement that references an anchor is `admit`. It is
-/// checked here rather than with the other policy-program rules because an
-/// anchor name is a string the parser already has — binding resolves
-/// definitions and groups, and does not process anchors. Leaving it out made
-/// a catalog whose only reference was an `admit` report its anchor as
-/// unreferenced *and* left the reference itself unchecked, so the runtime
-/// `AnchorError::Unknown` that
-/// [`AnchorPositions`](crate::fsm::policy::AnchorPositions) documents as
-/// unreachable was reachable.
-///
-/// Both directions are pure questions over [`CatalogPolicy::anchors`] and the
-/// parsed program, complete the moment the loop above ends. Neither needs a
-/// bound body, so neither waits for binding — the same reason `compile_program`
-/// reads policy before `bind` at all: an `admit` that names nothing should not
-/// have to queue behind an unrelated body error to be seen.
+/// Checks that every `admit` anchor is declared and every declared anchor is
+/// referenced by an `admit` statement.
 fn resolve_anchor_references(
     program: &ParsedProgram,
     policy: &CatalogPolicyDraft,
@@ -258,9 +198,6 @@ fn resolve_anchor_references(
         let Op::Admit { anchor, span, .. } = op else {
             continue;
         };
-        // The reserved anchor is neither an unresolved reference nor a use of
-        // a declared one: it is compiler-owned, so it resolves without a
-        // declaration and cannot be what keeps a declared anchor referenced.
         if anchor == crate::fsm::policy::SENTENCE_END_ANCHOR {
             continue;
         }
@@ -274,7 +211,7 @@ fn resolve_anchor_references(
             DiagnosticCode::InvalidPolicyValue,
             format!(
                 "this `admit` measures against the anchor `{anchor}`, which this catalog never \
-                 declares; add `anchor: {{name: {anchor}, exclude: \"…\"}}` to a metadata block, \
+                 declares; add `anchor: {{name: \"{anchor}\", exclude: \"…\"}}` to a metadata block, \
                  naming the fragment that recognizes the trailing material it strips"
             ),
             DiagnosticSeverity::Error,
@@ -285,9 +222,6 @@ fn resolve_anchor_references(
         if referenced.contains(anchor.as_str()) {
             continue;
         }
-        // The *declaring* block's span, not the `exclude` fragment's: two
-        // anchors may share one `exclude`, and pointing at the fragment would
-        // report an unreferenced anchor against a definition that is used.
         let span = *declaration_spans
             .get(anchor)
             .expect("a recorded anchor and its declaring span are written together");
@@ -369,17 +303,12 @@ fn read_anchor_declarations(
     declaration_spans
 }
 
-/// Everything one `{name: …, exclude: …}` mapping is read against.
-///
-/// A struct rather than nine parameters, which is what the argument list had
-/// grown to.
 struct AnchorDeclarationSite<'a> {
     program: &'a ParsedProgram,
     definition: &'a ParsedDefinition,
     declaration: &'a Value,
     fragments: &'a BTreeMap<&'a str, &'a ParsedDefinition>,
     patterns: &'a BTreeSet<&'a str>,
-    /// The names this definition's own `anchor:` value has already declared.
     declared_here: &'a mut BTreeSet<CompactString>,
     declaration_spans: &'a mut BTreeMap<CompactString, SourceSpan>,
     policy: &'a mut CatalogPolicyDraft,
@@ -434,16 +363,13 @@ fn read_anchor_declaration(site: AnchorDeclarationSite<'_>) {
             program,
             definition,
             format!(
-                "`{ANCHOR_KEY}:` on `{}` declares {declaration}; an anchor needs both a `name` \
-                 to be referred to by and an `exclude` fragment to strip, each a string",
+                "`{ANCHOR_KEY}:` on `{}` declares {declaration}; an anchor requires both a string \
+                 `name` and a string `exclude` fragment",
                 definition.name
             ),
         ));
         return;
     };
-    // Trimmed for the same reason `terminal:`'s `anchor:` is: a padded spelling
-    // must resolve against an unpadded one rather than be reported downstream as
-    // an anchor nobody declared.
     let (name, exclude) = (name.trim(), exclude.trim());
     for (field, value, names) in [
         ("name", name, "what a `terminal:` refers to the anchor by"),
@@ -513,12 +439,6 @@ fn read_anchor_declaration(site: AnchorDeclarationSite<'_>) {
         return;
     }
 
-    // Whether the name repeats *within this one value* and whether it disagrees
-    // with an existing declaration are independent questions, and the answer to
-    // the second decides the message either way. Deciding on the first alone
-    // told an author that a second entry excluding a different fragment "says
-    // nothing the first does not" — advice that silently changes which fragment
-    // the anchor strips.
     let repeated_here = !declared_here.insert(CompactString::new(name));
     match policy.anchors.get(name) {
         Some(previous) if previous == exclude => {
@@ -528,13 +448,11 @@ fn read_anchor_declaration(site: AnchorDeclarationSite<'_>) {
                     definition,
                     format!(
                         "anchor `{name}` is declared twice in one `{ANCHOR_KEY}:` value, \
-                         excluding `{exclude}` both times; the second entry says nothing the \
-                         first does not, so delete it"
+                         excluding `{exclude}` both times; the second entry duplicates the \
+                         first; delete it"
                     ),
                 ));
             }
-            // Otherwise the same claim, replicated across declarations. Nothing
-            // to record and nothing to complain about.
         }
         Some(previous) => diagnostics.push(anchor_error(
             program,
@@ -554,11 +472,6 @@ fn read_anchor_declaration(site: AnchorDeclarationSite<'_>) {
     }
 }
 
-/// Reports at the `anchor:` key, which is the line an author edits.
-///
-/// Falls back to the definition only if the key is somehow absent, which
-/// cannot happen on the paths that call this — every one of them reached here
-/// by reading that key's value.
 fn anchor_error(
     program: &ParsedProgram,
     definition: &ParsedDefinition,
@@ -573,7 +486,6 @@ fn anchor_error(
     )
 }
 
-/// The span of one metadata key on a definition, or the definition's own.
 fn key_span(definition: &ParsedDefinition, key: &str) -> SourceSpan {
     definition
         .metadata
@@ -581,16 +493,7 @@ fn key_span(definition: &ParsedDefinition, key: &str) -> SourceSpan {
         .map_or(definition.span, |entry| entry.span)
 }
 
-/// A diagnostic pointing at a definition-level span.
-///
-/// Shared by the anchor readers on both sides of binding, which have a
-/// [`SourceRegistry`] and a span but no [`PolicyReader`] to borrow the
-/// definition from.
-/// One diagnostic anchored at a [`SourceSpan`], with its line and column.
-///
-/// `pub(super)` because `policy_program` reports against the same spans and a
-/// second construction path would let the two drift on how a position is
-/// resolved.
+/// Builds a diagnostic anchored at `span` with computed line and column.
 pub(super) fn diagnostic_at(
     sources: &SourceRegistry,
     span: SourceSpan,
@@ -601,37 +504,20 @@ pub(super) fn diagnostic_at(
     sources.diagnostic(span, code, message, severity)
 }
 
-/// One definition's metadata, being read into a [`PatternPolicy`].
 struct PolicyReader<'a> {
     definition: &'a ParsedDefinition,
     diagnostics: &'a mut Vec<Diagnostic>,
     program: &'a ParsedProgram,
-    /// The key currently being read, if any.
-    ///
-    /// Every diagnostic about a metadata *value* is about the key that carried
-    /// it, so it is reported there. `None` while the reader is judging the
-    /// definition as a whole — a fragment declaring policy, say — where the
-    /// definition's own span is the right place.
+    /// Span of the metadata key being read, or `None` for definition-level diagnostics.
     key_span: Option<SourceSpan>,
 }
 
-/// What [`PolicyReader::read`] yields for one definition.
-///
-/// Two fields rather than one because they have different lifetimes in the
-/// pipeline: publication policy is discarded on a fragment, while group
-/// membership survives on every definition and is what `%name` resolves
-/// against.
 struct ReadPolicy {
     policy: Option<PatternPolicy>,
     groups: Vec<CompactString>,
 }
 
 impl PolicyReader<'_> {
-    /// Returns the declared policy and this definition's group membership.
-    ///
-    /// `policy` is `None` when the definition declares none *or* declares one
-    /// that can never apply. `group` survives either way: it is not a
-    /// publication decision.
     fn read(&mut self) -> ReadPolicy {
         let mut declared = PatternPolicy::default();
         if let Some(key) = &self.definition.key {
@@ -657,7 +543,7 @@ impl PolicyReader<'_> {
                     format!(
                         "`{key}:` on `{}` is not a recognized result-policy key, but is one \
                          edit from `{suggestion}:` — rename it, or leave it if it is a \
-                         deliberate annotation",
+                         custom annotation",
                         self.definition.name
                     ),
                 );
@@ -666,22 +552,10 @@ impl PolicyReader<'_> {
 
         self.key_span = None;
 
-        // Group membership is lifted out here, before the fragment discard,
-        // and it is the *same* parse: `read_key` put it in `declared` and this
-        // takes it back out. A second reader over the metadata could disagree
-        // with the first, which is the failure this ordering avoids.
-        //
-        // It is lifted because grouping is not a publication decision. An
-        // operand group must be able to contain a fragment — a fragment is
-        // exactly what an association looks for, through its synthesized
-        // evidence emitter — so discarding it with the publication keys would
-        // make `%group` unable to name the thing it exists to name.
         let groups = declared.groups.clone();
 
-        // Grouping is excluded from this emptiness test on purpose: a
-        // definition whose only policy key is `groups` has declared no
-        // *publication* policy, so a fragment carrying it must not reach the
-        // warning below.
+        // Fragments may carry `groups:` without triggering `IneffectivePolicy`, so
+        // exclude `groups` from the publication check.
         let mut publication = declared.clone();
         publication.groups = Vec::new();
         if publication.is_empty() {
@@ -695,8 +569,6 @@ impl PolicyReader<'_> {
             };
         }
 
-        // A fragment never emits, so publication policy on it cannot run and
-        // would be indistinguishable from policy that happened to keep nothing.
         if self.definition.visibility() == Some(DefinitionVisibility::Fragment) {
             self.warn(
                 DiagnosticCode::IneffectivePolicy,
@@ -718,10 +590,6 @@ impl PolicyReader<'_> {
         }
     }
 
-    /// Parses one recognized key, reporting an unusable value.
-    ///
-    /// Recognized keys contain no definition references. Policy-statement
-    /// operands are resolved later against the bound catalog.
     fn read_key(&mut self, key: &str, value: &Value, declared: &mut PatternPolicy) {
         match key {
             "output_name" => match value.as_str() {
@@ -746,8 +614,6 @@ impl PolicyReader<'_> {
                             );
                         }
                         if groups.iter().any(|seen| seen == name) {
-                            // Reject duplicates rather than silently normalizing
-                            // malformed metadata.
                             return self.invalid(
                                 key,
                                 value,
@@ -760,10 +626,6 @@ impl PolicyReader<'_> {
                             .iter()
                             .any(|declaration| declaration.name == *name)
                         {
-                            // Derivation and restatement must not coexist: a
-                            // literal entry restating a predicate holds the
-                            // same answer in two places, right until an edit
-                            // moves one and not the other, silently.
                             return self.error(
                                 DiagnosticCode::LiteralEntryForDerivedGroup,
                                 format!(
@@ -827,14 +689,6 @@ impl PolicyReader<'_> {
         declared.publish = attributes;
     }
 
-    /// `transform:` is an ordered list of operations, each applied once.
-    ///
-    /// A list, not a map, and that is load-bearing: order is the whole meaning
-    /// of a transform declaration, and a YAML map's iteration order in this
-    /// workspace depends on the build graph (see the note on
-    /// [`PatternPolicy::key`]). A repeated op kind is legal — the list is a
-    /// sequence, and execution applies entries rather than unique operation
-    /// kinds.
     fn read_transform(&mut self, key: &str, value: &Value, declared: &mut PatternPolicy) {
         let Some(entries) = value.as_array().filter(|entries| !entries.is_empty()) else {
             self.invalid(key, value, "a non-empty list of operations");
@@ -877,7 +731,6 @@ impl PolicyReader<'_> {
         declared.transform = steps;
     }
 
-    /// One `{op: …}` flow map.
     fn read_transform_op(&mut self, key: &str, value: &Value) -> Option<TransformStep> {
         let Some(fields) = value.as_object() else {
             self.invalid(key, value, "a list of `{op: \"…\"}` maps");
@@ -888,8 +741,8 @@ impl PolicyReader<'_> {
             self.error(
                 DiagnosticCode::InvalidPolicyValue,
                 format!(
-                    "`{key}:` on `{}` has an entry with no `op:`; every operation names itself, \
-                     one of {}",
+                    "`{key}:` on `{}` has an entry with no `op:`; every operation requires an \
+                     `op` field, one of {}",
                     self.definition.name,
                     quoted_list(TRANSFORM_OPS)
                 ),
@@ -905,8 +758,8 @@ impl PolicyReader<'_> {
                         self.error(
                             DiagnosticCode::InvalidPolicyValue,
                             format!(
-                                "`{key}:` on `{}` declares `drop_edge` without `edge: leading` or \
-                                 `edge: \"trailing`; which edge is removed has no default\"",
+                                "`{key}:` on `{}` declares `drop_edge` without `edge: \"leading\"` \
+                                 or `edge: \"trailing\"`; which edge is removed has no default",
                                 self.definition.name
                             ),
                         );
@@ -978,12 +831,6 @@ impl PolicyReader<'_> {
         .map(|op| TransformStep { scope, op })
     }
 
-    /// `scope: "$name"` confines one operation to a named capture.
-    ///
-    /// Only the shape is checked here — a `$` reference to a non-empty name.
-    /// Whether the capture exists, is unambiguous, and covers a token needs
-    /// the materialized expression, so it is checked in
-    /// [`super::capture_key`] alongside `key:` and `tags:` references.
     fn read_transform_scope(
         &mut self,
         key: &str,
@@ -1076,8 +923,8 @@ impl PolicyReader<'_> {
                 self.error(
                     DiagnosticCode::InvalidPolicyValue,
                     format!(
-                        "`{key}:` on `{}` declares `substitute` without `component: first` or \
-                         `component: \"last`; which token is rewritten has no default\"",
+                        "`{key}:` on `{}` declares `substitute` without `component: \"first\"` or \
+                         `component: \"last\"`; which token is rewritten has no default",
                         self.definition.name
                     ),
                 );
@@ -1086,8 +933,7 @@ impl PolicyReader<'_> {
         }
     }
 
-    /// The `table:` rewrites, sorted so the stored policy does not depend on
-    /// the build graph's map implementation.
+    /// Sorts `table:` entries for deterministic policy order regardless of map iteration order.
     fn read_substitute_table(&mut self, key: &str, value: &Value) -> Option<Vec<(String, String)>> {
         let Some(entries) = value.as_object() else {
             self.invalid(key, value, "a map of attribute value to replacement");
@@ -1105,11 +951,7 @@ impl PolicyReader<'_> {
         Some(table)
     }
 
-    /// Reads `tags:` as a map from tag name to value source.
-    ///
-    /// Sorted by tag name for the reason [`PatternPolicy::key`] records: a
-    /// map-valued metadata key has no stable iteration order, while record
-    /// annotations must be deterministic across builds.
+    /// Reads `tags:` and sorts entries by tag name for deterministic output.
     fn read_tags(&mut self, key: &str, value: &Value, declared: &mut PatternPolicy) {
         let Some(entries) = value.as_object().filter(|entries| !entries.is_empty()) else {
             self.invalid(key, value, "a non-empty map of tag name to source");
@@ -1166,7 +1008,6 @@ impl PolicyReader<'_> {
         }
     }
 
-    /// Form (c): exactly one `$capture` projected onto an attribute.
     fn read_tag_projection(
         &mut self,
         key: &str,
@@ -1210,10 +1051,6 @@ impl PolicyReader<'_> {
         })
     }
 
-    /// `render:` names an entry of the renderer registry.
-    ///
-    /// The registry is empty in v1, so every use is an error. Future renderers
-    /// must be registered explicitly; unknown names fail `check`.
     fn read_render(&mut self, key: &str, value: &Value, declared: &mut PatternPolicy) {
         let Some(name) = value.as_str() else {
             self.invalid(key, value, "a renderer name");
@@ -1260,15 +1097,6 @@ impl PolicyReader<'_> {
         self.report(code, message, DiagnosticSeverity::Warning);
     }
 
-    /// Reports at the key the author wrote, falling back to the definition.
-    ///
-    /// A diagnostic about a metadata value belongs on that value's key: the
-    /// author fixes it by editing the key's line, not by reading the whole
-    /// definition. `key_span` is `None` only where the subject really is the
-    /// definition — a fragment that declares policy at all, for instance —
-    /// and then the definition's span is correct rather than a fallback.
-    ///
-    /// Delegates to [`diagnostic_at`], which the anchor readers also use.
     fn report(&mut self, code: DiagnosticCode, message: String, severity: DiagnosticSeverity) {
         self.diagnostics.push(diagnostic_at(
             &self.program.sources,
@@ -1312,8 +1140,7 @@ pub(crate) fn build_definition_domain(program: &ParsedProgram) -> DefinitionDoma
     }))
 }
 
-/// Lexicons preserve authored member identity, so span/unit rewrites are not a
-/// coherent operation on them in the first lexical slice.
+/// Rejects `transform:` and `render:` metadata on lexicon definitions.
 pub(crate) fn lexicon_definition_policy_errors(program: &ParsedProgram) -> Vec<Diagnostic> {
     program
         .definitions
@@ -1348,10 +1175,6 @@ pub(crate) fn bind_policy_program(
         .iter()
         .map(|definition| definition.name.clone())
         .collect();
-    // Built only to explain a failure, so it is assembled on the error path.
-    // `program.sets` is the accumulated catalog's table by the time policy
-    // binds, not just this document's, which is what lets the note point into
-    // the lexicon file a set was declared in.
     let mut bound = authored.bind(&names, group_index).map_err(|errors| {
         let sets: BTreeMap<CompactString, SourceSpan> = program
             .sets
@@ -1415,8 +1238,6 @@ pub(crate) fn bind_policy_program(
         return Err(lexical_policy_errors);
     }
 
-    // After binding, because both rules need a resolved operand: whether it
-    // reaches a fragment, and whether a `%group` expands to one.
     let (errors, check_warnings): (Vec<_>, Vec<_>) = super::policy_program::check_policy_program(
         &bound,
         &program.definitions,
@@ -1588,8 +1409,6 @@ fn resolve_partitions(
     diagnostics
 }
 
-/// How a metadata value reads in a diagnostic, so a message can name what
-/// arrived rather than only what was wanted.
 fn metadata_value_shape(value: &Value) -> &'static str {
     match value {
         Value::String(_) => "a string",
@@ -1601,16 +1420,6 @@ fn metadata_value_shape(value: &Value) -> &'static str {
     }
 }
 
-/// One unresolved policy name, reported at the statement that named it.
-///
-/// `sets` is the catalog's declared set table, consulted only to tell an
-/// author who wrote `@S` for a declared `set S` what is actually wrong. `@`
-/// spans one name space, so the parser cannot tell the two apart, and binding
-/// resolves policy operands against definitions alone — a set carries no
-/// records for a statement to act on. Without this arm the operand fell to the
-/// generic message and reported that the catalog does not declare `S` when it
-/// declares it on the line above, sending the author to look for a typo that
-/// is not there.
 fn bind_diagnostic(
     sources: &SourceRegistry,
     sets: &BTreeMap<CompactString, SourceSpan>,
@@ -1665,17 +1474,7 @@ pub(crate) fn synthesize_hidden_emitters(
         .map(|definition| (definition.name.clone(), definition.span))
         .collect();
 
-    // A `BTreeSet` keyed by name: synthesis order must not depend on which
-    // statement happened to reference the fragment first.
-    //
-    // A fragment never emits, so a policy operand needs a synthesized observer
-    // or an association would find no raw evidence.
-    //
-    // This walks the AUTHORED program by name. Binding cannot have happened
-    // yet — it assigns a `DefId` over the complete definition list, and this
-    // function is what appends to that list. `authored_groups` is that same
-    // pre-synthesis list's membership, which is why a `%group` operand can be
-    // expanded here without a `GroupIndex` existing.
+    // Sort by fragment name so synthesis order does not depend on statement order.
     let mut referenced: BTreeSet<CompactString> = BTreeSet::new();
     if let Some(authored) = program.policy.as_ref() {
         for op in &authored.ops {
@@ -1743,8 +1542,6 @@ pub(crate) fn resolve_anchors(
     anchors: &BTreeMap<CompactString, CompactString>,
     bound: &BoundProgram,
 ) -> Result<BTreeMap<CompactString, DefinitionId>, Vec<Diagnostic>> {
-    // Declaring nothing costs nothing: the nullability table is a walk over
-    // every definition, and a catalog with no anchors has no question for it.
     if anchors.is_empty() {
         return Ok(BTreeMap::new());
     }
@@ -1822,24 +1619,12 @@ pub(crate) fn read_nesting_claims(
         .iter()
         .filter(|definition| definition.metadata.contains_key(MAX_NESTING_KEY))
         .collect();
-    // With neither anchors nor claims, neither validation loop has work.
     if anchors.is_empty() && carriers.is_empty() {
         return Ok(BTreeMap::new());
     }
 
     let mut diagnostics = Vec::new();
-    // Parsed once per `exclude` fragment rather than once per anchor: two
-    // anchors may share one, and a malformed claim written once must be
-    // reported once.
     let mut parsed: BTreeMap<&str, NestingClaim> = BTreeMap::new();
-    // Every carrier is judged independently: a `max_nesting:` annotation binds
-    // to the definition it precedes, so a claim no anchor uses is unexecuted.
-    //
-    // Anchor *declarations* still dedupe by value (`read_anchor_declarations`'
-    // `already_read`), and the asymmetry is deliberate: a declaration names its
-    // own subject, so two identical `{name: "a", exclude: "F"}` values say the
-    // same thing wherever they are written, while a claim's subject is the
-    // definition carrying it.
 
     let excludes: BTreeSet<&str> = anchors.values().map(CompactString::as_str).collect();
     for exclude in excludes.iter().copied() {
@@ -1862,7 +1647,7 @@ pub(crate) fn read_nesting_claims(
                     "anchor `{anchor}` excludes `{exclude}`, which carries no \
                      `{MAX_NESTING_KEY}:`; it recognizes nesting to a fixed depth where the \
                      scanner it approximates counts without limit — add `{MAX_NESTING_KEY}: \
-                     {{depth: \"N\", witness: [\"…|…\"], divergence: [\"…|…\"]}}` beside the \
+                     {{depth: N, witness: [\"…|…\"], divergence: [\"…|…\"]}}` beside the \
                      `{ANCHOR_KEY}:` declaration"
                 ),
             ));
@@ -1886,7 +1671,7 @@ pub(crate) fn read_nesting_claims(
             format!(
                 "`{MAX_NESTING_KEY}:` on `{name}` is no anchor's `exclude`, so nothing executes \
                  it and an unexecuted bound is as inert as an unchecked number — declare \
-                 `{ANCHOR_KEY}: {{name: \"…\", exclude: {name}}}`, or delete the claim",
+                 `{ANCHOR_KEY}: {{name: \"…\", exclude: \"{name}\"}}`, or delete the claim",
                 name = definition.name
             ),
         ));
@@ -1905,12 +1690,6 @@ pub(crate) fn read_nesting_claims(
         .collect())
 }
 
-/// The wire shape of a `max_nesting:` value.
-///
-/// All three fields required and no others accepted, which is the load-bearing
-/// choice in the encoding: a depth without witnesses is unrepresentable, so it
-/// is a parse error rather than a lint someone can suppress. `serde` states
-/// that rather than a hand-written reader restating it per field.
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct NestingClaimSource {
@@ -1919,15 +1698,12 @@ struct NestingClaimSource {
     divergence: Vec<String>,
 }
 
-/// Reads one `max_nesting:` value carried by the fragment named `name`.
 fn read_nesting_claim(name: &str, value: &Value) -> Result<NestingClaim, String> {
-    // The shape is checked before `serde` sees it, so that a scalar draws a
-    // message written for a researcher rather than one naming this file's
-    // private deserialization struct.
+    // Check object shape before serde deserialization so scalar values report a catalog-level error.
     if !value.is_object() {
         return Err(format!(
             "`{MAX_NESTING_KEY}:` on `{name}` is {value}; a nesting claim is a mapping \
-             `{{depth: \"N\", witness: [\"…|…\"], divergence: [\"…|…\"]}}`, and all three fields are \
+             `{{depth: N, witness: [\"…|…\"], divergence: [\"…|…\"]}}`, and all three fields are \
              required so that a depth no sentence exercises is unrepresentable rather than \
              merely discouraged"
         ));
@@ -1935,7 +1711,7 @@ fn read_nesting_claim(name: &str, value: &Value) -> Result<NestingClaim, String>
     let source: NestingClaimSource = serde_json::from_value(value.clone()).map_err(|error| {
         format!(
             "`{MAX_NESTING_KEY}:` on `{name}` is not a nesting claim: {error}; the shape is \
-             `{{depth: \"N\", witness: [\"…|…\"], divergence: [\"…|…\"]}}`"
+             `{{depth: N, witness: [\"…|…\"], divergence: [\"…|…\"]}}`"
         )
     })?;
     Ok(NestingClaim {
@@ -1950,10 +1726,8 @@ fn read_nesting_claim(name: &str, value: &Value) -> Result<NestingClaim, String>
     })
 }
 
-/// Splits every entry of one `witness:`/`divergence:` list on its sentinel.
-///
-/// `nests_to` is prose only — the depth the field's entries must reach — and is
-/// checked against tokens by [`crate::fsm::verify_anchor_claims`], not here.
+/// Splits `witness:`/`divergence:` entries on `|`; `nests_to` is used only in
+/// diagnostics because depth is verified by [`crate::fsm::verify_anchor_claims`].
 fn read_nesting_entries(
     name: &str,
     field: &str,
@@ -1992,7 +1766,6 @@ fn nesting_error(bound: &BoundProgram, span: SourceSpan, message: String) -> Dia
     )
 }
 
-/// The bound definition `name` refers to, if the catalog declares one.
 fn find_definition<'a>(bound: &'a BoundProgram, name: &str) -> Option<&'a BoundDefinition> {
     bound
         .definitions
@@ -2000,12 +1773,6 @@ fn find_definition<'a>(bound: &'a BoundProgram, name: &str) -> Option<&'a BoundD
         .find(|definition| definition.name == name)
 }
 
-/// Whether this expression, or anything it transitively references, names a
-/// capture or asserts span equality.
-///
-/// Transitive because a reference expands: an `exclude` whose body is `@HELPER`
-/// carries whatever `HELPER` declares, and a capture is exactly as unobservable
-/// one level down as it is at the root.
 fn find_capture_or_same_as(
     expr: &BoundExpr,
     bound: &BoundProgram,
@@ -2018,7 +1785,7 @@ fn find_capture_or_same_as(
                 && find_capture_or_same_as(
                     bound.definitions[id.index()]
                         .expr()
-                        .expect("lexicon references are refused"),
+                        .expect("lexicon references are rejected during binding"),
                     bound,
                     visited,
                 )
@@ -2045,17 +1812,12 @@ pub(crate) fn anchor_set_digest(
     anchors: &BTreeMap<CompactString, DefinitionId>,
     bound: &BoundProgram,
 ) -> AnchorSetDigest {
-    // No anchors use the type's canonical empty identity.
     if anchors.is_empty() {
         return AnchorSetDigest::default();
     }
     let mut hasher = blake3::Hasher::new();
-    // Domain separation gives changes to the encoded walk an explicit version.
     hasher.update(DIGEST_DOMAIN);
     for (anchor, exclude) in anchors {
-        // Two names and a body for every anchor, with no arm that can contribute
-        // fewer — the one hole an otherwise injective encoding could have.
-        // `resolve_anchors` cannot return an anchor without its body.
         let definition = &bound.definitions[exclude.index()];
         hash_name(&mut hasher, anchor);
         hash_name(&mut hasher, &definition.name);
@@ -2078,12 +1840,7 @@ fn hash_name(hasher: &mut blake3::Hasher, name: &str) {
     hasher.update(name.as_bytes());
 }
 
-/// Exhaustive over [`BoundExpr`], with **no `_` arm**.
-///
-/// That is the whole reason the digest can be trusted as the language grows: a
-/// new variant is a compile error here rather than a silently unhashed one, and
-/// a silently unhashed variant would make two catalogs that differ only in it
-/// compare interchangeable.
+/// Exhaustively hashes `BoundExpr` with no wildcard arm so new variants must be assigned a tag.
 fn hash_bound_expr(
     expr: &BoundExpr,
     bound: &BoundProgram,
@@ -2130,11 +1887,7 @@ fn hash_bound_expr(
             hasher.update(&[5]);
             hash_children(children, bound, visited, hasher);
         }
-        // A fresh tag appended after the existing nine, not inserted among
-        // them: the tags are the digest, so renumbering an existing variant
-        // would move every catalog's anchor digest to record that the language
-        // grew a construct the catalog does not use. The span is not hashed —
-        // it is where the text sits, not what the text means.
+        // Append new variant tags rather than renumbering existing tags so unchanged catalogs keep their anchor digest.
         BoundExpr::Intersection { operands, .. } => {
             hasher.update(&[10]);
             hash_children(operands, bound, visited, hasher);
@@ -2166,17 +1919,16 @@ fn hash_bound_expr(
             hasher.update(&[8]);
             hash_name(hasher, projection.attribute().as_str());
         }
-        // The reference contributes its target's *name* every time, and its
-        // target's body only on first visit: repeating the body would be work
-        // without information, and omitting the name would let two distinct
-        // helpers with equal bodies look like one.
+        // Hash the target name on every reference and its body only on first visit.
         BoundExpr::Definition { id, .. } => {
             hasher.update(&[9]);
             let definition = &bound.definitions[id.index()];
             hash_name(hasher, &definition.name);
             if visited.insert(*id) {
                 hash_bound_expr(
-                    definition.expr().expect("lexicon references are refused"),
+                    definition
+                        .expr()
+                        .expect("lexicon references are rejected during binding"),
                     bound,
                     visited,
                     hasher,
@@ -2198,8 +1950,6 @@ fn hash_children(
     }
 }
 
-/// Exhaustive over [`PositionAssertion`], for the same reason as
-/// [`hash_bound_expr`].
 fn hash_assertion(hasher: &mut blake3::Hasher, assertion: &PositionAssertion) {
     match assertion {
         PositionAssertion::SentenceStart => hasher.update(&[1]),
@@ -2209,10 +1959,7 @@ fn hash_assertion(hasher: &mut blake3::Hasher, assertion: &PositionAssertion) {
             hash_predicate(hasher, predicate);
             hasher
         }
-        // Occurrence ids are assigned by the assertion compiler, which runs
-        // after binding, so a `BoundExpr` never carries one. Hashed anyway
-        // rather than skipped: an unreachable arm that discards information is
-        // one refactor away from a reachable one that does.
+        // Occurrence IDs are assigned after binding, but hashed here to keep the encoding exhaustive.
         PositionAssertion::Lookaround(occurrence) => {
             hasher.update(&[4]);
             hasher.update(&(occurrence.index() as u64).to_le_bytes())
@@ -2227,12 +1974,7 @@ fn hash_predicate(hasher: &mut blake3::Hasher, predicate: &TokenPredicate) {
     }
 }
 
-/// Exhaustive over [`AttrValueType`], for the same reason as
-/// [`hash_bound_expr`].
-///
-/// The attribute is hashed by its lingrep patterns spelling rather than by its position in
-/// a physical analyzer column list, so changing one adapter's storage order —
-/// which changes no catalog's meaning — does not change any digest.
+/// Hashes attributes by canonical spelling rather than physical analyzer column order.
 fn hash_attr_value(hasher: &mut blake3::Hasher, attribute: &crate::fsm::SymbolicAttrValue) {
     hash_name(hasher, attribute.attr.as_str());
     let (tag, values): (u8, Vec<&str>) = match &attribute.value {
@@ -2255,18 +1997,13 @@ fn hash_attr_value(hasher: &mut blake3::Hasher, attribute: &crate::fsm::Symbolic
     for value in values {
         hash_name(hasher, value);
     }
-    // Appended, and only when true — same discipline as `AttrValue`'s
-    // `Hash` impl, so that no tracked catalog's digest moves to record a
-    // property it does not use.
+    // Append a byte only when `complement` is true, matching `AttrValue`'s `Hash` impl.
     if attribute.complement {
         hasher.update(&[1]);
     }
 }
 
-/// Rejects a source-authored name in the reserved synthesis namespace.
-///
-/// Synthesis mints `__policy__<fragment>` emitters, so source-authored names in
-/// that namespace could collide with generated records.
+/// Rejects definitions using the compiler-reserved `__policy__` prefix.
 pub(crate) fn reserved_name_errors(program: &ParsedProgram) -> Vec<Diagnostic> {
     program
         .definitions
@@ -2333,10 +2070,6 @@ mod tests {
         lower_document(&source, &CompileLimits::default()).expect("document lowers")
     }
 
-    /// Drops the authored group membership, which these tests do not assert
-    /// on: `%name` resolution is covered end to end in
-    /// `lingrep-core/tests/suite/policy_group_test.rs`, where the index is built
-    /// over the complete post-synthesis definition list.
     fn extract(text: &str) -> (CatalogPolicy, Vec<Diagnostic>) {
         let (draft, _groups, diagnostics) = extract_policy(&parse(text));
         let policy = CatalogPolicy::from_parts(CatalogPolicyParts {
@@ -2372,8 +2105,6 @@ near := [text=b].
 
         let near = policy.get("near").expect("near declares policy");
         assert_eq!(near.priority_order, Some(-2));
-        // Entry order is declaration order, so diagnostics and any downstream
-        // rendering are stable across runs.
         assert_eq!(
             policy
                 .entries()
@@ -2413,7 +2144,7 @@ bad := [text=a].
         let (policy, diagnostics) = extract(
             r#"
 output_namme: "x"
-mapping_note: "deliberate free-form annotation"
+mapping_note: "custom free-form annotation"
 typo := [text=a].
 "#,
         );
@@ -2429,8 +2160,6 @@ typo := [text=a].
             "{}",
             diagnostics[0].message
         );
-        // The misspelled key is not silently honored — the catalog declares
-        // nothing, which is what makes the warning worth reading.
         assert!(!policy.declared(), "{policy:#?}");
     }
 
@@ -2449,8 +2178,6 @@ plain := [text=あ].
 
     #[test]
     fn policy_on_a_fragment_warns_and_is_not_stored() {
-        // A fragment never emits, so `output_name` on one is prose that looks
-        // executable. Same failure mode `UnverifiableExamples` exists to close.
         let (policy, diagnostics) = extract(
             r#"
 output_name: "never"

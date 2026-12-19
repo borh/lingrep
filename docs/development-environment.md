@@ -12,11 +12,11 @@ nix develop
 ```
 
 The default shell uses the Rust toolchain that `rust-toolchain.toml` pins,
-which is also the toolchain CI, release and Nix package builds use; rustup
-reads the same file outside Nix. The workspace `rust-version` is the pin's
-minor version. A commit that updates the pin also raises `rust-version` and
-fixes the new compiler and Clippy warnings the updated toolchain reports.
-Choose the shell for the work you are doing:
+which is also the toolchain that CI, release, and Nix package builds use;
+rustup reads the same file outside Nix. The workspace `rust-version` is the
+pin's minor version. A commit that updates the pin also raises `rust-version`
+and fixes any new compiler or Clippy warnings that the updated toolchain
+reports. Choose the shell for your task:
 
 | Shell | Purpose |
 | --- | --- |
@@ -24,7 +24,7 @@ Choose the shell for the work you are doing:
 | `nix develop .#nightly` | Sanitizer fuzzing (`LINGREP_FUZZ_SANITIZER=address`) |
 | `nix develop .#stable` | The newest stable in the locked `rust-overlay` |
 | `nix develop .#ci` | Pinned toolchain and dependencies for `./ci.sh --fast` |
-| `nix develop .#ci-browser` | Linux CI adds Chromium and ChromeDriver to the fast shell |
+| `nix develop .#ci-browser` | `.#ci` plus Chromium and ChromeDriver on Linux (used by Linux CI) |
 | `nix develop .#packaged` | User workflows: the default shell plus the packaged `ling` and `lingrep-web` on `PATH` |
 | `nix develop .#verification` | Opt-in Kani and Verus proofs on x86-64 Linux |
 
@@ -195,7 +195,7 @@ archive and add its `bin` directory to `PATH`. Run `rewind doctor` to check the
 setup. [RewindVM v0.18.0 release](https://github.com/fzakaria/rewindvm/releases/tag/v0.18.0)
 
 From the development shell, pass a package, a Cargo test target (`--lib` or
-`--test TARGET`), and the full test name. This example explores a cancellation
+`--test TARGET`), and the full test name. This example runs a cancellation
 test whose child process is a Python script.
 
 ```bash
@@ -204,13 +204,14 @@ scripts/rewind-test.py -p lingrep-web --lib --python "$test_name"
 ```
 
 The script builds the test and copies its runtime into a VM image. Use
-`--python` for fixtures that invoke Python. Pass `--include PATH` for each fixture
-file or directory and `--env KEY=VALUE` for each environment variable the guest
-test needs. The guest sees fixtures at their original absolute paths.
+`--python` for fixtures that invoke Python. Pass `--include PATH` for each
+fixture file or directory, and pass `--env KEY=VALUE` for each environment
+variable that the guest test requires. Included fixtures are copied into the
+guest at their original absolute paths.
 
 If a schedule fails, pass the reported run ID to `rewind replay RUN_ID` to
 reproduce the recorded execution or to `rewind events RUN_ID` to inspect its
-trace. Use `--schedules` to adjust how many schedules the script tries.
+trace. Use `--schedules` to set the number of schedules that the script runs.
 
 ## Web development
 
@@ -223,7 +224,7 @@ scripts/refresh-pattern-web-assets.sh
 ```
 
 Write browser modules in strict TypeScript under `lingrep-web/browser/`.
-The default `ling` build includes the web server and requires `tsc` on PATH.
+The default `ling` build includes the web server and requires `tsc` on `PATH`.
 The Nix shell supplies TypeScript. Cargo compiles the modules into its build
 directory and embeds them in the binary. The vendored CodeMirror bundle has
 its own [build procedure](../lingrep-web/editor/README.md).
@@ -243,7 +244,7 @@ If the shell's ChromeDriver is incompatible with the installed Chrome, set
 `CHROMEDRIVER` to the path of a compatible driver.
 [ChromeDriver version selection](https://developer.chrome.com/docs/chromedriver/downloads/version-selection)
 
-Cargo marks tests that require WebDriver as ignored by default. The layout
+Tests that require WebDriver are marked `#[ignore]` by default. The layout
 runner starts ChromeDriver and runs those tests.
 The runner uses four browser test threads on Linux when at least four CPUs are
 available, two on smaller Linux hosts, and one on macOS. Set

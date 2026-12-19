@@ -1,16 +1,7 @@
-//! The BCCWJ `DOC/` metadata join table.
+//! BCCWJ `DOC/` metadata join table over `Joined_info.txt`, `BCCWJ-NDC.txt`, and `CopyRight_Annotation.txt`.
 //!
-//! `BccwjMetadata` joins the three context tables — `Joined_info.txt`
-//! (20 columns), `BCCWJ-NDC.txt` (21 columns) and
-//! `CopyRight_Annotation.txt` — into one map keyed by sample ID (basename).
-//! The derivation is a faithful port of `corpus-utils.bccwj/parse-metadata`:
-//! the same column bindings, the same NDC9 splicing and top-level fallback,
-//! the same `なし`/`分類なし` filters, the same adjacent-duplicate removal,
-//! and the same subcorpus-name prefix on `category`.
-//!
-//! A basename with no `Joined_info` row is an *error*, not a note: the
-//! prepared build has no advisory channel, and publishing a metadata-less
-//! document would make every later cached run silently degraded.
+//! Looking up a basename absent from `Joined_info.txt` returns [`MissingBasename`] rather than
+//! emitting a document without metadata.
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -21,9 +12,7 @@ use serde_json::json;
 
 use super::NDC9;
 
-/// The thirteen BCCWJ subcorpora. The code is the tree/zip spelling
-/// (`LB`, `OY`, …); the display name is the Japanese `corpusName` value the
-/// `DOC/` tables carry.
+/// The thirteen BCCWJ subcorpora, mapping two-letter directory codes to `DOC/` `corpusName` values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Subcorpus {
     /// 書籍 (fixed window)
@@ -75,7 +64,7 @@ impl Subcorpus {
         }
     }
 
-    /// The Japanese `corpusName` value the `DOC/` tables carry.
+    /// Returns the Japanese `corpusName` value used in the `DOC/` tables.
     #[must_use]
     pub const fn display_name(self) -> &'static str {
         match self {
@@ -121,7 +110,7 @@ impl Subcorpus {
     }
 }
 
-/// Author gender, after the reference's `/`-split rule.
+/// Author gender derived from the `/`-delimited `Joined_info` gender column.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Gender {
     Male,
@@ -129,9 +118,7 @@ pub enum Gender {
     Mixed,
 }
 
-/// Which sampling tree a document entry came from (D3): the FIXED window or
-/// the VARIABLE window. Both are imported; the field makes the dual-subcorpus
-/// overlap visible and filterable.
+/// Sampling tree (`FIXED` or `VARIABLE`) from which a document entry was discovered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Sampling {
     Fixed,
@@ -176,9 +163,8 @@ pub struct DocMetadata {
 }
 
 impl DocMetadata {
-    /// The document-metadata JSON object the single typing rule
-    /// (`metadata_from_json`) shapes into `Metadata`. Sparse fields are
-    /// omitted, matching the reference's nil-drop.
+    /// Serializes document metadata to JSON for [`crate::corpus::metadata_from_json`],
+    /// omitting absent optional fields.
     #[must_use]
     pub fn to_json(&self, sampling: Sampling) -> serde_json::Value {
         let mut object = serde_json::Map::new();
@@ -222,44 +208,39 @@ impl DocMetadata {
     }
 }
 
-/// A sample ID the `Joined_info` table has no row for.
+/// Error returned when `Joined_info.txt` has no row for a sample basename.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("bccwj metadata has no Joined_info row for basename {basename}")]
 pub struct MissingBasename {
     pub basename: String,
 }
 
-/// Recoverable build counts: facts about the join that never fail it.
-///
-/// The differential harness (`lingrep-core/examples/bccwj-diff.rs`) prints these
-/// beside the row count. Production run reports do not expose them.
+/// Non-fatal counts recorded while building [`BccwjMetadata`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct BccwjBuildNotes {
-    /// Category values dropped by the reference's unknown-notation rule
-    /// (digits-only values with no NDC9 entry).
+    /// Digits-only category values dropped because they have no NDC9 entry.
     pub dropped_category_values: u64,
 }
 
-/// The built join table.
 #[derive(Debug, Clone, Default)]
 pub struct BccwjMetadata {
     by_basename: BTreeMap<String, DocMetadata>,
 }
 
 impl BccwjMetadata {
-    /// Builds the table from a distribution root's `DOC/` directory.
+    /// Builds the join table from a distribution root's `DOC/` directory.
     ///
     /// # Errors
     ///
-    /// A malformed table (wrong column count, unknown `corpusName`, or an
-    /// unparseable publication year) is an error naming the file and line.
+    /// Returns an error reporting the file and line number for a wrong column count,
+    /// unknown `corpusName`, or unparseable publication year.
     pub fn build(root: &Path) -> io::Result<(Self, BccwjBuildNotes)> {
         let doc = root.join("DOC");
         let joined = read_tsv(&doc.join("Joined_info.txt"))?;
         let ndc = read_tsv(&doc.join("BCCWJ-NDC.txt"))?;
         let copyright = read_tsv(&doc.join("CopyRight_Annotation.txt"))?;
 
-        // The NDC patch table: basename -> [genre-1, ndc, genre-3, genre-4].
+        // Maps basename -> [genre-1, ndc, genre-3, genre-4].
         let mut ndc_patches: BTreeMap<String, [&str; 4]> = BTreeMap::new();
         for (line, row) in ndc.iter().enumerate() {
             if row.len() != 21 {
@@ -309,9 +290,7 @@ impl BccwjMetadata {
                 corpus_name,
             ] = row.as_slice()
             else {
-                // The length check above makes this branch unreachable, but
-                // the lint floor denies `unreachable!`; a typed error keeps
-                // the function total without a panic construct.
+                // Satisfies the slice pattern without `unreachable!`, which lint policy denies.
                 return Err(column_error("Joined_info.txt", line + 2, row.len(), 20));
             };
             let subcorpus = Subcorpus::from_code(corpus_name).ok_or_else(|| {
@@ -347,8 +326,6 @@ impl BccwjMetadata {
                     ),
                 )
             })?;
-            // The book branch's single four-digit key lookup, computed once
-            // for the three fields that share it.
             let c_code = subcorpus
                 .is_book()
                 .then(|| c_code_lookup(tuple[2]))
@@ -387,7 +364,6 @@ impl BccwjMetadata {
         Ok((Self { by_basename }, notes))
     }
 
-    /// The metadata for a basename, or [`MissingBasename`].
     pub fn lookup(&self, basename: &str) -> Result<&DocMetadata, MissingBasename> {
         self.by_basename
             .get(basename)
@@ -396,13 +372,11 @@ impl BccwjMetadata {
             })
     }
 
-    /// The number of joined rows.
     #[must_use]
     pub fn len(&self) -> usize {
         self.by_basename.len()
     }
 
-    /// Whether the table is empty.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.by_basename.is_empty()
@@ -424,19 +398,12 @@ fn pad_code(code: &str, width: usize) -> Cow<'_, str> {
     }
 }
 
-/// Plain tab-split with the header dropped. No CSV quoting: the reference
-/// reads with `:quote 0`.
-///
-/// `str::lines` strips a trailing `\r`, so a CRLF-terminated table reads
-/// identically to an LF one and the last column never carries a stray `\r`.
+/// Reads a header-prefixed TSV without CSV quoting (matching `:quote 0`).
 fn read_tsv(path: &Path) -> io::Result<Vec<Vec<String>>> {
     let text = std::fs::read_to_string(path)?;
     let mut rows = Vec::new();
     for (i, line) in text.lines().enumerate() {
-        if i == 0 {
-            continue; // header
-        }
-        if line.is_empty() {
+        if i == 0 || line.is_empty() {
             continue;
         }
         rows.push(line.split('\t').map(String::from).collect());
@@ -444,10 +411,8 @@ fn read_tsv(path: &Path) -> io::Result<Vec<Vec<String>>> {
     Ok(rows)
 }
 
-/// The reference's gender rule: all `/`-split parts equal decides the
-/// single value; any disagreement is `Mixed`. Clojure's `string/split`
-/// drops a single trailing empty part, so a trailing slash is not a
-/// disagreement; the split below replicates that.
+/// Parses `/`-delimited gender values, ignoring one trailing empty segment and
+/// returning [`Gender::Mixed`] when parts differ.
 fn derive_gender(value: &str) -> Option<Gender> {
     let mut parts: Vec<&str> = value.split('/').collect();
     if parts.len() > 1 && parts.last().is_some_and(|part| part.is_empty()) {
@@ -463,14 +428,9 @@ fn derive_gender(value: &str) -> Option<Gender> {
     }
 }
 
-/// One book-branch label through the reference's pipeline: the anchored
-/// notation strip, the top-level fallback for `digits.digits` values, the
-/// digits-only drop, and the keep.
 fn book_label(label: &str, out: &mut Vec<String>, dropped: &mut usize) {
     let stripped = STRIP_LEADING_NOTATION.replace_all(label, "");
     if let Some(top) = decimal_top_level(&stripped) {
-        // The reference falls back to the top-level NDC concept; a missing
-        // top entry contributes nothing.
         if let Some(labels) = NDC9.get(&top) {
             out.extend(labels.iter().cloned());
         }
@@ -483,9 +443,6 @@ fn book_label(label: &str, out: &mut Vec<String>, dropped: &mut usize) {
     }
 }
 
-/// The reference's category derivation, per subcorpus. Returns the derived
-/// list (subcorpus display name first) and the count of dropped
-/// unknown-notation values (the books branch's digits-only rule).
 fn derive_category(subcorpus: Subcorpus, tuple: [&str; 4]) -> (Vec<String>, usize) {
     let (values, dropped) = if subcorpus.is_book() {
         let mut out = Vec::new();
@@ -494,8 +451,6 @@ fn derive_category(subcorpus: Subcorpus, tuple: [&str; 4]) -> (Vec<String>, usiz
             if *value == "なし" || *value == "分類なし" {
                 continue;
             }
-            // `ndc-map % [%]`: expand through the NDC9 table, falling back
-            // to the value itself.
             match NDC9.get(*value) {
                 Some(labels) => {
                     for label in labels {
@@ -526,8 +481,6 @@ fn derive_category(subcorpus: Subcorpus, tuple: [&str; 4]) -> (Vec<String>, usiz
         (tuple.iter().copied().map(String::from).collect(), 0)
     };
 
-    // The branches outside the reference's `condp`: drop empties, remove
-    // adjacent duplicates, prefix the subcorpus display name.
     let mut deduped: Vec<String> = Vec::new();
     for value in values.into_iter().filter(|value| !value.is_empty()) {
         if deduped.last().is_some_and(|last| last == &value) {
@@ -540,15 +493,11 @@ fn derive_category(subcorpus: Subcorpus, tuple: [&str; 4]) -> (Vec<String>, usiz
     (category, dropped)
 }
 
-/// The reference's strip patterns (Clojure `string/replace`, Java regex
-/// semantics): anchored one-digit notation for the books branch, unanchored
-/// all-occurrences two-digit notation for OL.
 static STRIP_LEADING_NOTATION: std::sync::LazyLock<regex::Regex> =
     std::sync::LazyLock::new(|| regex::Regex::new(r"^\d\s").expect("fixed pattern"));
 static STRIP_TWO_DIGIT_NOTATIONS: std::sync::LazyLock<regex::Regex> =
     std::sync::LazyLock::new(|| regex::Regex::new(r"\d\d\s").expect("fixed pattern"));
 
-/// `91.1` → `91` when the value is exactly `digits.digits`; otherwise `None`.
 fn decimal_top_level(value: &str) -> Option<String> {
     let (top, rest) = value.split_once('.')?;
     if top.is_empty()
@@ -561,7 +510,6 @@ fn decimal_top_level(value: &str) -> Option<String> {
     Some(top.to_owned())
 }
 
-/// The reference's `^[\d\s]+$` test.
 fn is_digits_and_spaces(value: &str) -> bool {
     !value.is_empty()
         && value
@@ -569,10 +517,8 @@ fn is_digits_and_spaces(value: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || byte == b' ')
 }
 
-/// OT grade: 小 → `G{number}`, 中 → `G{number+6}`, 高 → `G10`. `None` means
-/// the reference's `case` would have fallen through (a non-grade marker or an
-/// unparseable number); the port then uses the raw tuple rather than the
-/// reference's `"Gnil"` artifact.
+/// Maps OT textbook markers (`小`, `中`, `高`) and grade numbers to `G<n>`,
+/// returning `None` when the marker or number is unrecognized.
 fn ot_grade(marker: &str, number: &str) -> Option<String> {
     let value: i64 = match marker {
         "小" => number.parse().ok()?,
@@ -691,9 +637,8 @@ fn c_code_34(digits: &str) -> Option<&'static str> {
     }
 }
 
-/// The reference builds one flat map keyed by the four-digit C-code
-/// (`str k1 k2 k3`) and does a single lookup; a shorter or missing `genre-3`
-/// misses entirely. Returns the three labels only for a full four-digit code.
+/// Resolves a complete four-digit Japanese Book Classification C-code into
+/// `(audience, media, topic)`.
 fn c_code_lookup(code: &str) -> Option<(&'static str, &'static str, &'static str)> {
     let k1 = code.get(..1)?;
     let k2 = code.get(1..2)?;
@@ -705,8 +650,6 @@ fn c_code_lookup(code: &str) -> Option<(&'static str, &'static str, &'static str
 mod tests {
     use super::*;
 
-    /// Writes a synthetic distribution `DOC/` directory (all text
-    /// self-authored, §2) and returns the root.
     fn dist(joined: &str, ndc: &str, copyright: &str) -> tempfile::TempDir {
         let dir = tempfile::tempdir().expect("tempdir");
         let doc = dir.path().join("DOC");
@@ -721,7 +664,6 @@ mod tests {
     const NDC_HEADER: &str = "a\tb\tc\td\te\tf\tg\th\ti\tj\tk\tl\tm\tn\to\tp\tq\tr\ts\tu\tv\n";
     const COPYRIGHT_HEADER: &str = "Sample_ID\tAnnotation\n";
 
-    /// Builds one Joined_info row (20 columns).
     fn joined_row(
         basename: &str,
         title: &str,
@@ -753,9 +695,6 @@ mod tests {
         BccwjMetadata::build(dir.path()).expect("build")
     }
 
-    /// The code ↔ display-name table, pinned as data — the direction the
-    /// production paths use (the code directory resolves the subcorpus;
-    /// `display_name` emits the Japanese value the `DOC/` tables carry).
     #[test]
     fn subcorpus_code_and_display_name_are_pinned() {
         let pinned: [(&str, &str); 13] = [
@@ -782,15 +721,12 @@ mod tests {
                 books += 1;
             }
         }
-        // The book branch is exactly the (L|O|P)B trio.
         assert_eq!(books, 3);
         assert!(Subcorpus::from_code("ZZ").is_none());
     }
 
     #[test]
     fn books_category_splices_ndc9_and_strips_the_top_notation() {
-        // Fictional: top heading label + a notation that expands to three
-        // labels.
         let joined = JOINED_HEADER.to_owned()
             + &joined_row(
                 "t1",
@@ -811,7 +747,6 @@ mod tests {
         let doc = meta.lookup("t1").expect("t1");
         assert_eq!(doc.category, ["書籍", "文学", "日本文学", "小説", "物語"]);
         assert_eq!(notes.dropped_category_values, 0);
-        // The C-code (0004) resolves audience/media/topic for books.
         assert_eq!(doc.audience.as_deref(), Some("一般"));
         assert_eq!(doc.media.as_deref(), Some("単行本"));
         assert_eq!(doc.topic.as_deref(), Some("情報科学"));
@@ -820,9 +755,6 @@ mod tests {
 
     #[test]
     fn ndc_patch_replaces_the_entire_genre_tuple() {
-        // The NDC table's tuple [g1, ndc, g3, g4] replaces Joined_info's
-        // genre pair for the books derivation; genre-2 of Joined_info is
-        // never used when the patch is present.
         let joined = JOINED_HEADER.to_owned()
             + &joined_row(
                 "t2",
@@ -843,8 +775,6 @@ mod tests {
             NDC_HEADER.to_owned() + &ndc_row("913", "t2", "91 日本文学", "旧ジャンル", "0004", "");
         let (meta, _) = build(&joined, &ndc, COPYRIGHT_HEADER);
         let doc = meta.lookup("t2").expect("t2");
-        // Patch tuple [91 日本文学, 913, …]: "91 日本文学" is two digits, so
-        // the anchored one-digit strip leaves it untouched; 913 expands.
         assert_eq!(
             doc.category,
             ["書籍", "91 日本文学", "日本文学", "小説", "物語"]
@@ -909,8 +839,6 @@ mod tests {
 
     #[test]
     fn decimal_notation_falls_back_to_the_top_level() {
-        // "91.1" is not a direct NDC9 key, so the reference falls back to
-        // the top level "91".
         let joined = JOINED_HEADER.to_owned()
             + &joined_row(
                 "t3",
@@ -1002,7 +930,6 @@ mod tests {
 
     #[test]
     fn ol_strips_two_digit_notations_everywhere() {
-        // Unanchored, all occurrences — the Clojure string/replace rule.
         let joined = JOINED_HEADER.to_owned()
             + &joined_row(
                 "t7",
@@ -1049,8 +976,6 @@ mod tests {
             let doc = meta.lookup("t8").expect("t8");
             assert_eq!(doc.category, ["検定教科書", "9 文学", grade]);
         }
-        // A non-grade marker falls back to the raw tuple (the reference
-        // would have emitted the "Gnil" artifact).
         let joined = JOINED_HEADER.to_owned()
             + &joined_row(
                 "t8b",
@@ -1106,7 +1031,6 @@ mod tests {
             ("", None),
             ("男/女", Some(Gender::Mixed)),
             ("男/男", Some(Gender::Male)),
-            // Clojure `string/split` drops a single trailing empty part.
             ("男/", Some(Gender::Male)),
             ("女/", Some(Gender::Female)),
             ("男/女/", Some(Gender::Mixed)),
@@ -1261,9 +1185,7 @@ mod tests {
         );
         assert_eq!(object.get("genre"), object.get("category"));
         assert_eq!(object.get("audience"), Some(&serde_json::json!("一般")));
-        // Sparse fields are omitted, not null.
         assert!(object.get("copyright").is_none());
-        // The single typing rule accepts the object.
         assert!(
             crate::corpus::metadata_from_json(value, "t14").is_ok(),
             "metadata_from_json must accept the emitted object"

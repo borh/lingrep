@@ -1,45 +1,31 @@
-//! A bounded reader over newline-delimited physical input records.
+//! Bounded reader for newline-delimited physical input records (JSONL, plaintext, or Markdown lines).
 //!
-//! One *record* is one line of a corpus source: a JSONL document, a plaintext
-//! line, or a Markdown line. Its size is a property of the corpus a researcher
-//! was given, and is independent of
-//! [`ExecutionLimits::max_stage_input_bytes`](super::ExecutionLimits::max_stage_input_bytes),
-//! which budgets how many raw bytes of *already admitted sentences* one
-//! physical execution batch retains. A document larger than one batch is
-//! ordinary; it simply feeds several batches. The two bounds are therefore
-//! carried separately, and the record bound defaults to
-//! [`DEFAULT_MAX_INPUT_RECORD_BYTES`](super::DEFAULT_MAX_INPUT_RECORD_BYTES).
+//! Rejects records exceeding the configured byte limit while retaining at most `limit + 1` bytes.
 
 use std::io::{self, BufRead, Read};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-/// A physical input record proved larger than its configured bound.
+/// Returned when a newline-delimited input record exceeds its configured byte limit.
 ///
-/// The reader stops as soon as the bound is exceeded, so `actual_at_least` is a
-/// proved lower bound rather than the record's true length: reading further to
-/// report an exact size is precisely the unbounded allocation the limit exists
-/// to prevent.
+/// Reading stops immediately on overflow, so `actual_at_least` is a proved lower bound (`limit + 1`).
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error(
     "input record {record_ordinal} from {source_name} is at least {actual_at_least} bytes; \
      limit is {limit}"
 )]
 pub struct BoundedRecordError {
-    /// Logical name of the source document the record came from.
+    /// Logical name of the source document.
     pub source_name: String,
     /// Zero-based ordinal of the rejected record within that document.
     pub record_ordinal: u64,
-    /// Smallest byte length the reader proved before stopping.
+    /// Smallest byte length proved before stopping.
     pub actual_at_least: usize,
-    /// The configured upper bound.
+    /// Configured upper bound.
     pub limit: usize,
 }
 
-/// The high-water mark of bytes one [`BoundedRecordReader`] retained.
-///
-/// Shared with the reader's owner so a run can report observed residency
-/// without borrowing the reader itself.
+/// Shared high-water mark of bytes retained by a [`BoundedRecordReader`].
 #[derive(Clone, Default)]
 pub struct BoundedRecordStats {
     max_retained_bytes: Arc<AtomicUsize>,
@@ -53,7 +39,7 @@ impl BoundedRecordStats {
     }
 }
 
-/// A newline-record buffer that proves oversize with at most `limit + 1`
+/// Newline-record buffer that rejects oversized records with at most `limit + 1`
 /// retained bytes before any part of that record reaches [`BufRead::lines`].
 pub struct BoundedRecordReader<R> {
     reader: R,
@@ -68,10 +54,8 @@ pub struct BoundedRecordReader<R> {
 }
 
 impl<R: BufRead> BoundedRecordReader<R> {
-    /// Wraps `reader`, bounding each newline-delimited record at `limit` bytes.
-    ///
-    /// `source_name` is the logical document name a rejection names, so a
-    /// failure identifies the file as well as the record within it.
+    /// Wraps `reader`, rejecting newline-delimited records longer than `limit` bytes
+    /// and tagging errors with `source_name`.
     pub fn new(
         reader: R,
         limit: usize,
@@ -241,7 +225,7 @@ mod tests {
     }
 
     #[test]
-    fn names_the_ordinal_of_the_oversized_record_not_the_first() {
+    fn reports_the_ordinal_of_the_oversized_record_not_the_first() {
         let input = "ok\nok\nxxxxxxxxxxxx\n";
         let reader = BufReader::with_capacity(4, Cursor::new(input.as_bytes()));
         let (mut bounded, _) = BoundedRecordReader::new(reader, 8, "documents.jsonl");
@@ -256,10 +240,6 @@ mod tests {
 
     #[test]
     fn admits_a_record_larger_than_a_stage_batch_budget() {
-        // The bound a record is measured against is its own, not the batch
-        // budget: a document may exceed one execution batch and simply feed
-        // several. `limit` here is larger than DEFAULT_MAX_STAGE_INPUT_BYTES
-        // would be, relative to the record.
         let record = "あ".repeat(4096);
         let input = format!("{record}\n");
         let reader = BufReader::with_capacity(64, Cursor::new(input.clone().into_bytes()));

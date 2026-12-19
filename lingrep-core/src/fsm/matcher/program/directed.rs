@@ -354,8 +354,8 @@ impl<S: TokenSequence + ?Sized> Search<'_, S> {
                 place(minimum, false)?;
                 continue;
             }
-            // Unrestricted gaps try later positions first. Publication keeps
-            // the first assignment when two candidates have the same end.
+            // For unrestricted gaps, evaluate later positions first; publication
+            // keeps the first assignment when two candidates share an end.
             match self.positions::<DERIVE>(operand.capture, &partial) {
                 Positions::Any => (minimum..self.tokens.len())
                     .rev()

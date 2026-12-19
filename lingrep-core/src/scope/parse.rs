@@ -93,7 +93,7 @@ fn validate_owners(clause: &Clause, division: bool) -> Result<(), String> {
             {
                 return Ok(());
             }
-            Err("metadata must name its owner: @document.KEY, @sentence.KEY, or a bare key inside within(KIND, ...)".into())
+            Err("metadata keys must specify an owner: @document.KEY, @sentence.KEY, or a bare key inside within(KIND, ...)".into())
         }
     }
 }
@@ -191,11 +191,6 @@ impl Parser<'_> {
         })
     }
 
-    /// `@section` takes membership operators only.
-    ///
-    /// `=` and `!=` are normalised into single-member `In` and `NotIn`. They
-    /// are exact complements here — a label set is total, so unlike a metadata
-    /// value there is no third answer to preserve.
     fn section_predicate(&mut self) -> Result<Predicate, ScopeError> {
         let sigil = self.span_here();
         self.cursor += 1;
@@ -236,13 +231,13 @@ impl Parser<'_> {
         Err(self.error_here("expected a value"))
     }
 
-    /// An ordered comparison's literal is authored text, so it is checked here
-    /// rather than becoming a per-document shape mismatch.
     fn decimal(&mut self) -> Result<f64, ScopeError> {
         let span = self.span_here();
         let value = self.value()?;
         value.parse::<f64>().map_err(|_| ScopeError {
-            message: format!("`{value}` is not a decimal; an ordered comparison needs one"),
+            message: format!(
+                "`{value}` is not a decimal; an ordered comparison requires a decimal value"
+            ),
             byte_range: span,
         })
     }

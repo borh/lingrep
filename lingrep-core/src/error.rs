@@ -21,13 +21,9 @@ pub enum PipelineError {
     InvalidData(String),
 }
 
-/// Bridge `PipelineError` into `io::Error` so that `io::Result`-returning entry points
-/// (e.g. `fn main() -> io::Result<()>` in the CLI crates) can propagate a
-/// dictionary-load failure with `?` instead of mapping by hand at each call.
+/// Lossy conversion into `io::ErrorKind::Other` for `io::Result` entry points.
 ///
-/// This is a lossy conversion (the structured `PipelineError` is rendered as a string
-/// and wrapped in `io::ErrorKind::Other`); use `PipelineError` directly when the
-/// structured type is available.
+/// Use `PipelineError` directly when structured error variants are required.
 impl From<PipelineError> for io::Error {
     fn from(e: PipelineError) -> Self {
         io::Error::other(e)

@@ -2,11 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-/// The workspace root.
-///
-/// `CARGO_MANIFEST_DIR` is lingrep-core's directory whichever crate's test calls
-/// this, because the constant is baked in where this file is compiled — so the
-/// answer does not depend on the caller.
+/// Returns the workspace root directory.
 pub fn repository_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -17,11 +13,9 @@ pub fn repository_root() -> PathBuf {
 pub const CATALOG_PIN_HINT: &str = "A per-catalog pin. After a reviewed change to a catalog under \
      patterns/ or to the matcher, regenerate every such pin with `just repin-catalogs`.";
 
-/// Every `.lx` file the repository ships, found rather than listed.
+/// Returns sorted paths to all `.lx` files in the workspace, excluding dot-directories, `target`, and `node_modules`.
 ///
-/// Walks the filesystem rather than running `git ls-files`, so the inventory
-/// works in a source archive with no git directory. An untracked catalog under
-/// `patterns/` is therefore included and must pass the catalog pins.
+/// Walks the filesystem without requiring `.git`, so untracked `.lx` files are included.
 pub fn tracked_catalogs() -> Vec<PathBuf> {
     let root = repository_root();
     let mut catalogs = Vec::new();
@@ -42,11 +36,7 @@ pub fn tracked_catalogs() -> Vec<PathBuf> {
             let name = entry.file_name();
             let name = name.to_string_lossy();
             if path.is_dir() {
-                // Dot-directories hold other revisions of this repository, whose
-                // catalogs may target an older compiler: `.direnv` caches a
-                // pinned flake input with a snapshot of the repository, and
-                // `.git` and `.worktrees` hold other checkouts. `target` and
-                // `node_modules` hold build output and third-party packages.
+                // Skip dot-directories (`.direnv`, `.git`, `.worktrees`), build output, and third-party packages.
                 let skipped =
                     name.starts_with('.') || matches!(name.as_ref(), "target" | "node_modules");
                 if !skipped {
@@ -88,104 +78,77 @@ pub fn tracked_catalog_sources() -> Vec<(String, String)> {
         .collect()
 }
 
-/// What a tracked catalog contributes to a performance campaign.
+/// Role of a catalog in the performance campaign suite.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GuardrailRole {
-    /// Carries paired blocks under the tier rules and enters the equal-weight
-    /// aggregate.
+    /// Measured with paired blocks under tier rules and included in the equal-weight aggregate.
     Substantive,
-    /// A decode and publication floor and a correctness smoke case. Measured,
-    /// but never evidence that an optimization is broadly effective.
+    /// Decode and publication floor and smoke case; excluded from broad-effectiveness claims.
     Floor,
 }
 
-/// A runtime mechanism a campaign can be scoped by.
+/// Runtime mechanism tag used by performance campaigns to select affected catalogs.
 ///
-/// Machine tags distinct from the prose in [`CatalogDescriptor::description`].
-/// A campaign declares the regimes its
-/// change can affect and the adjudicator selects catalogs by set membership;
-/// prose descriptions are unique per catalog, so selecting on them would mean
-/// substring matching against sentences nobody guaranteed to be stable.
-///
-/// The set is closed and grows only when a campaign needs a distinction it
-/// cannot express. Tags are authored, but the ones with a reliable source
-/// oracle are cross-checked by
+/// Tags with static source indicators are cross-checked by
 /// `every_pattern_catalog_has_a_pinned_guardrail_role`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum RuntimeRegime {
-    /// Compiles `preceded_by`/`followed_by` or their negations, so it drives
-    /// the assertion evaluator. Exactly five catalogs do.
+    /// Uses `preceded_by`, `followed_by`, or their negations.
     Lookaround,
-    /// Declares named groups, so capture extraction runs.
+    /// Declares named capture groups.
     Capture,
-    /// Projects `key:` through a capture, the costlier publication path.
+    /// Projects `key:` through a capture.
     CaptureKeyedPublication,
     /// Projects `key:` from bare attributes on a statically width-one match.
     AttributeKeyedPublication,
-    /// Uses `same_as`, so it is recognized by the tree evaluator.
+    /// Uses `same_as` capture equality.
     SameAs,
-    /// Declares a `where` clause, so the tree evaluator edge-filters every
-    /// candidate match.
+    /// Declares a dependency `where` clause.
     Relations,
     /// Enumerates enhanced dependency graph-node and named-edge assignments.
     EnhancedRelations,
-    /// Uses expression-level `&`, so it leaves the dense machine.
+    /// Uses expression-level `&` intersection.
     Intersection,
-    /// Uses bounded repetition `{n,m}`, which expands the NFA.
+    /// Uses bounded repetition `{n,m}`.
     BoundedRepeat,
-    /// Uses `~` or `!~` with a regex operand.
+    /// Uses `~` or `!~` regex predicates.
     RegexPredicate,
-    /// Emits a record on nearly every token: the record-stream amplifier.
+    /// Emits matches on nearly every token.
     PublicationVolume,
-    /// Declares a `policy … end` block, so publication runs a program.
+    /// Declares a `policy ... end` block.
     PolicyProgram,
-    /// Declares a `transform:` list, so publication rewrites record spans.
-    ///
-    /// A distinct seam from [`RuntimeRegime::PolicyProgram`]: a policy block
-    /// adjudicates *between* records and a transform rewrites *inside* one,
-    /// and the two run in different passes. The tag exists because the
-    /// mechanism had no tracked user at all until `npv-collocation.lx`, so a
-    /// campaign touching `apply_transforms` selected nothing and looked
-    /// cheaper rather than unmeasured.
+    /// Declares a `transform:` list that rewrites matched record spans.
     RecordTransform,
-    /// Exercises decode and publication with almost no matching, so it is the
-    /// floor a campaign measures against rather than evidence of effect.
+    /// Exercises decode and publication with minimal matching.
     DecodeFloor,
 }
 
-/// The token schema used to bind a catalog during a campaign.
+/// Token schema bound to a catalog during a performance campaign.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CampaignBinding {
-    /// `TokenSchema::unidic_morphology()`, the default.
+    /// `TokenSchema::unidic_morphology()`.
     UnidicMorphology,
-    /// The CoNLL-U reader's schema, for a catalog that predicates on
-    /// dependency structure.
+    /// CoNLL-U schema for catalogs with dependency predicates.
     ConlluSyntax,
 }
 
-/// A tracked catalog's standing in the stratified performance suite.
+/// Stratified performance-suite entry for a tracked catalog.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CatalogDescriptor {
-    /// Repository-relative path — the key every per-catalog pin carries.
+    /// Workspace-relative path used as the key for per-catalog pins.
     pub path: &'static str,
-    /// Whether the catalog is evidence of broad effectiveness or only a floor.
+    /// Campaign role (`Substantive` or `Floor`).
     pub role: GuardrailRole,
-    /// The schema family a measurement binds this catalog against.
+    /// Schema family bound to this catalog in campaigns.
     pub binding: CampaignBinding,
-    /// The runtime mechanisms this catalog exercises. The tier rules give a
-    /// catalog paired blocks when a change can affect one of its regimes and
-    /// a single screen pair otherwise, so this is what a campaign selects on.
+    /// Runtime mechanisms exercised by this catalog; campaigns select catalogs by set intersection.
     pub regimes: &'static [RuntimeRegime],
-    /// Why this catalog is in the suite, for a human scoping a campaign.
-    /// Never a selector: see [`RuntimeRegime`].
+    /// Human-readable summary for campaign scoping; not a machine selector (see [`RuntimeRegime`]).
     pub description: &'static str,
 }
 
 impl CatalogDescriptor {
-    /// Whether a change affecting `regimes` reaches this catalog.
-    ///
-    /// Set intersection, so a catalog exercising several mechanisms is
-    /// selected by a campaign naming any one of them.
+    /// Returns `true` if `self.regimes` intersects `regimes`.
     #[must_use]
     pub fn affected_by(&self, regimes: &[RuntimeRegime]) -> bool {
         self.regimes.iter().any(|regime| regimes.contains(regime))
@@ -426,8 +389,6 @@ pub fn catalog_campaign_descriptors() -> Vec<CatalogDescriptor> {
             &[PublicationVolume, AttributeKeyedPublication][..],
             "any-token publication volume: the record-stream amplifier",
         ),
-        // `-` sorts before `.`, so the successor precedes its ancestor in the
-        // discovered order this list mirrors.
         (
             "patterns/lexicon/sketch-grammar.lx",
             Substantive,
@@ -457,10 +418,6 @@ pub fn catalog_campaign_descriptors() -> Vec<CatalogDescriptor> {
     .map(|(path, role, regimes, description)| CatalogDescriptor {
         path,
         role,
-        // Derived, not restated: a catalog exercising the relation filter
-        // predicates on dependency structure, and the CoNLL-U schema is the
-        // schema that carries it. A second dependency-bearing schema family
-        // would make this a per-entry decision again.
         binding: if regimes.contains(&RuntimeRegime::Relations) {
             CampaignBinding::ConlluSyntax
         } else {

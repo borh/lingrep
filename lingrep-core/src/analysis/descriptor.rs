@@ -31,7 +31,7 @@ pub enum SegmentationMode {
 }
 
 impl SegmentationMode {
-    /// The kind of text unit an analyzer under this mode accepts.
+    /// Returns the text-unit kind required by this segmentation mode.
     pub(crate) const fn input_kind(self) -> TextUnitKind {
         match self {
             Self::Input => TextUnitKind::Sentence,
@@ -43,7 +43,7 @@ impl SegmentationMode {
 /// Returns the built-in schema for `family` and `profile` when one is defined.
 ///
 /// Adapter-hosted analyzers declare their schema during the handshake, so this
-/// function returns `None` for them. Vibrato morphology assumes UniDic 202512
+/// function returns `None` for them. Vibrato morphology requires UniDic 202512
 /// because `featurize` reads the dictionary's features by column position.
 #[must_use]
 pub fn declared_token_schema(
@@ -80,11 +80,10 @@ pub fn declared_token_schema(
 pub struct SemanticAnalysisIdentity([u8; 32]);
 
 impl SemanticAnalysisIdentity {
-    /// Reconstructs an identity from bytes a producer already recorded.
+    /// Reconstructs an identity from bytes recorded in a manifest.
     ///
-    /// The only supported caller is a reader restoring what a manifest stored.
-    /// Deriving one is [`AnalyzerDescriptor::semantic_identity`]'s job, and
-    /// this constructor is not a way around it.
+    /// Use [`AnalyzerDescriptor::semantic_identity`] to derive a new identity;
+    /// call this constructor only when restoring a stored manifest value.
     #[must_use]
     pub const fn from_bytes(bytes: [u8; 32]) -> Self {
         Self(bytes)

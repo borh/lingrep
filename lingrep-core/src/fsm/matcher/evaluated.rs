@@ -5,23 +5,9 @@ use super::resource::{MatchBudget, MatchResourceError, OutputBudget, compact_hea
 use crate::fsm::Match;
 use crate::token_match::TokenSequence;
 
-/// A definition the dense machine cannot recognize, recognized instead by the
-/// tree evaluator.
-///
-/// Named for how it runs rather than for `same_as`, the construct that selects
-/// it. Span equality compares two spans, which
-/// a set-based simulation carrying no per-thread state cannot do. What selects
-/// this plan is a property of the definition, not the name of a feature, so a
-/// second construct needing the same treatment joins it here rather than
-/// arriving as a parallel plan kind.
-///
-/// Distinct from [`CapturePlan`], which is not an alternative recognizer at all:
-/// there the dense machine accepts the span and the program replays it to
-/// recover bindings. Here the program *is* the recognizer, so the definition is
-/// routed around the recognition NFA in `compiler::nfa` and contributes no
-/// states to it.
-///
-/// [`CapturePlan`]: super::capture::CapturePlan
+/// Recognizer for definitions that require the tree evaluator rather than the
+/// dense NFA (such as `same_as` span equality). These definitions are excluded
+/// from the recognition NFA in `compiler::nfa`.
 #[derive(Clone)]
 pub(crate) struct EvaluatedPlan(pub(crate) Program);
 

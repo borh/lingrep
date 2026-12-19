@@ -8,7 +8,6 @@ use proptest::prelude::*;
 
 use crate::policy_helpers::{matcher_for, no_anchors, tokens_with_orth};
 
-/// `bb` carries no `layer`, so a `partition: layer` resolve does not select it.
 const DEFINITIONS: &str = "layer: \"x\"\npriority_order: 2\na := [text=a].\n\
      layer: \"y\"\npriority_order: 1\na_again := [text=a].\n\
      layer: \"x\"\nab := [text=a] [text=b].\n\
@@ -17,9 +16,7 @@ const DEFINITIONS: &str = "layer: \"x\"\npriority_order: 2\na := [text=a].\n\
      layer: \"y\"\nrun := [text=a]+.\n\
      bb := [text=b] [text=b].\n";
 
-/// With `evidence: current`, a `resolve` placed first can drop the `@ab`
-/// operand, and the block then publishes an `a` record that the block without
-/// the `resolve` excludes.
+/// Uses `evidence: raw` so removing `resolve` cannot drop `@ab` and break monotonicity.
 const EXCLUDE: &str = "exclude @a with: @ab, relation: at_start, evidence: raw.";
 
 fn words() -> impl Strategy<Value = Vec<&'static str>> {
@@ -128,7 +125,7 @@ fn ranked_winners(raw: &[Match], rank: &str, partitioned: bool, excluding: bool)
 
 proptest! {
     #[test]
-    fn stable_predecessors_agree_with_exhaustive_snapshot_pruning(
+    fn stable_predecessors_match_exhaustive_snapshot_pruning(
         words in words(),
     ) {
         let definitions = concat!(

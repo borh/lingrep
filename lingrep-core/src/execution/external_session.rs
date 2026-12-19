@@ -21,14 +21,13 @@ use crate::token_match::{
 
 const SURFACE_PROJECTION_REVISION: &[u8] = b"lingrep.external-surface-projection/v1";
 
-/// The token schema lingrep publishes for an adapter whose schema is
-/// `adapter`: the same attributes, plus `surface` when the adapter produces
-/// `text`.
+/// Returns the token schema published for an external adapter: `adapter`'s
+/// attributes plus `surface` when `adapter` produces `text`.
 ///
 /// # Errors
 ///
 /// Returns [`TokenSchemaError::DuplicateKey`] or
-/// [`TokenSchemaError::ConflictingKind`] when the adapter itself declares
+/// [`TokenSchemaError::ConflictingKind`] when `adapter` already declares
 /// `surface` alongside `text`.
 pub fn published_schema(adapter: &TokenSchema) -> Result<TokenSchema, TokenSchemaError> {
     if !adapter.keys().iter().any(|key| key.as_str() == "text") {
@@ -39,8 +38,8 @@ pub fn published_schema(adapter: &TokenSchema) -> Result<TokenSchema, TokenSchem
     ]))
 }
 
-/// The identity of analysis through [`ExternalAnalyzerSession`] by an adapter
-/// run under `adapter`, publishing `schema` from [`published_schema`].
+/// Returns the [`AnalyzerDescriptor`] for an [`ExternalAnalyzerSession`]
+/// wrapping `adapter` and publishing `schema` from [`published_schema`].
 #[must_use]
 pub fn published_descriptor(
     adapter: &AnalyzerDescriptor,
@@ -241,8 +240,7 @@ impl ExternalAnalyzerSession {
     }
 }
 
-/// `words` in the adapter's projection, as `projection` publishes them over
-/// `surfaces`, which address `input`.
+/// Projects adapter `words` onto `projection`, deriving `surface` from `input` and `surfaces` and folding `text`.
 fn publish_words(
     words: &BoundTokenSentence,
     surfaces: &[SurfaceToken],

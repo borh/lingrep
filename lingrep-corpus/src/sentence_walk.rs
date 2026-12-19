@@ -5,12 +5,11 @@ use roaring::RoaringTreemap;
 
 use crate::CorpusError;
 
-/// A lookup failure and the corpus sentence ordinal it was made for.
+/// Corpus sentence ordinal paired with its lookup error.
 pub(crate) type OrdinalError = (u64, CorpusError);
 
-/// Cursor over the corpus sentence ordinals a source visits: a half-open
-/// range, optionally restricted to ascending listed ordinals and to the
-/// token blocks a sample admits.
+/// Cursor over a half-open range of corpus sentence ordinals, optionally
+/// filtered to ascending listed ordinals and sampled token blocks.
 #[derive(Debug)]
 pub(crate) struct OrdinalWalk {
     next: u64,
@@ -54,18 +53,14 @@ impl OrdinalWalk {
         self.next >= self.end
     }
 
-    /// Moves the cursor back to an ordinal it already returned, so the next
-    /// call returns it again.
     pub(crate) fn rewind(&mut self, ordinal: u64) {
         self.next = ordinal;
     }
 
-    /// Returns the next ordinal in the range that the listing and the block
-    /// sample admit, and moves the cursor past it.
+    /// Returns the next admitted ordinal and advances past it.
     ///
-    /// `block_of` returns the first sentence ordinal and the sentence count
-    /// of the token block that contains the ordinal. The cursor calls
-    /// `block_of` only when sampling by block.
+    /// When block sampling is active, `block_of` maps an ordinal to its block's
+    /// `(first_sentence_ordinal, sentence_count)`.
     pub(crate) fn next_sampled(
         &mut self,
         mut block_of: impl FnMut(u64) -> Result<(u64, u64), CorpusError>,
@@ -98,10 +93,6 @@ impl OrdinalWalk {
     }
 }
 
-/// Whether a sentence survives the exclusion set and the admission.
-///
-/// `location` is called only when the admission is restricted and the
-/// ordinal is not excluded.
 pub(crate) fn admits(
     ordinal: u64,
     excluded: Option<&RoaringTreemap>,
@@ -117,17 +108,15 @@ pub(crate) fn admits(
     Ok(admission.admits(&location(ordinal)?))
 }
 
-/// Ordinals packed into one batch, and the first selected ordinal that did
-/// not fit.
+/// Ordinals packed into one batch, plus the first overflow ordinal if any.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Packed {
     pub(crate) ordinals: Vec<u64>,
     pub(crate) deferred: Option<u64>,
 }
 
-/// Takes selected ordinals while the batch holds fewer than `max_sentences`
-/// and their resident sizes sum to at most `max_bytes`. The first ordinal is
-/// taken whatever its size, so every batch makes progress.
+/// Packs up to `max_sentences` ordinals whose summed `resident` bytes do not
+/// exceed `max_bytes`, always admitting at least the first ordinal.
 pub(crate) fn pack(
     selected: impl Iterator<Item = Result<u64, OrdinalError>>,
     mut resident: impl FnMut(u64) -> Result<usize, CorpusError>,
@@ -161,8 +150,6 @@ pub(crate) fn pack(
     })
 }
 
-/// Keeps ordinals that the postings may contain or whose resident size
-/// exceeds `max_bytes`. Appends the remaining ordinals to `absent`.
 pub(crate) fn retain_candidates(
     ordinals: Vec<u64>,
     mut resident: impl FnMut(u64) -> Result<usize, CorpusError>,
@@ -250,7 +237,7 @@ mod tests {
     }
 
     #[test]
-    fn a_block_lookup_failure_names_its_ordinal() {
+    fn a_block_lookup_failure_reports_its_ordinal() {
         let mut walk = OrdinalWalk::new(10)
             .with_range(4..10, 10)
             .with_sample(CorpusSample::new(1, 0));

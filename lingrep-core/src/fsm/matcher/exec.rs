@@ -30,8 +30,7 @@ pub(crate) struct ExecScratch {
     visited: Vec<u32>,
     visit_generation: u32,
     closure_work: Vec<u32>,
-    /// The two frontier buffers the position loop swaps between, held here so
-    /// that each sentence reuses their allocations.
+    /// Frontier buffers swapped across token positions and reused across sentences.
     frontier: Vec<ActiveState>,
     frontier_next: Vec<ActiveState>,
     /// Per-position spawn candidate bitset, reused across positions so the
@@ -107,7 +106,6 @@ pub(crate) fn clear_exec_scratch() {
 }
 
 impl ExecScratch {
-    /// Take the thread's scratch, prepared for a fresh `find_matches` call.
     fn take_for_call(dense: &DenseMachine) -> Self {
         let mut scratch = EXEC_SCRATCH.with(|cell| std::mem::take(&mut *cell.borrow_mut()));
 
@@ -117,12 +115,10 @@ impl ExecScratch {
         scratch
     }
 
-    /// Return the scratch to the thread-local for the next call.
     fn recycle(self) {
         EXEC_SCRATCH.with(|cell| *cell.borrow_mut() = self);
     }
 
-    /// Bump the generation so previous visited marks expire.
     #[inline(always)]
     fn begin_generation(&mut self) {
         self.visit_generation = self.visit_generation.wrapping_add(1);
@@ -255,7 +251,6 @@ where
     };
     let start_time = log::log_enabled!(log::Level::Debug).then(std::time::Instant::now);
 
-    // Skip empty token sets
     if tokens.is_empty() {
         return Ok(Vec::new());
     }

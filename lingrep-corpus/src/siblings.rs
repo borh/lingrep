@@ -1,13 +1,8 @@
-//! Discovery of every prepared realization sitting beside a source.
+//! Bounded, non-recursive discovery and lifecycle management for prepared
+//! artifacts beside a source.
 //!
-//! `corpus build` reuses matching current artifacts, and `corpus variants`
-//! reports the current artifacts present beside a source. Old product formats
-//! are excluded from discovery and require rebuilding from source.
-//!
-//! The scan is bounded. It reads immediate directory entries and each
-//! candidate's manifest under the existing manifest size bound; it opens no
-//! token component and hashes nothing. Complete component verification stays
-//! `corpus inspect --verify`, and a reuse decision does not imply it.
+//! Scans read only immediate directory entries and each candidate's bounded
+//! manifest; full component verification remains `corpus inspect --verify`.
 
 use std::{
     collections::BTreeSet,
@@ -23,12 +18,11 @@ use crate::{
 
 const MANIFEST_NAME: &str = "manifest.json";
 
-/// One prepared realization found beside a source.
+/// Prepared realization read from a sibling artifact's manifest without
+/// recomputing digests or re-running the analyzer.
 ///
-/// Every field is read from the manifest, never recomputed. The recorded
-/// [`AnalyzerRecord`] is what makes a reuse decision honest: it is the exact
-/// semantic description the build sealed, so comparing it against a request
-/// answers "same analysis?" without re-running an analyzer.
+/// The recorded [`AnalyzerRecord`] carries the semantic identity sealed during
+/// the build for exact reuse comparisons.
 #[derive(Clone, Debug)]
 pub struct SiblingRealization {
     pub path: PathBuf,
@@ -45,17 +39,14 @@ pub struct SiblingRealization {
     pub document_count: u64,
     pub sentence_count: u64,
     pub token_count: u64,
-    /// What this artifact truncated, if anything.
-    ///
-    /// Carried here so a build can decline to reuse a corpus that was shortened
-    /// under a different sentence limit. `None` is the ordinary case and the
-    /// value every artifact written before truncation existed reports.
+    /// Sentence truncation count and byte limit recorded in the manifest, or
+    /// `None` when no sentences were truncated.
     pub sentence_truncation: Option<crate::SentenceTruncation>,
 }
 
 impl SiblingRealization {
-    /// Whether the path's file name is the canonical artifact name for the
-    /// analysis identity and trust class the manifest records.
+    /// Returns whether the directory's file name matches the canonical artifact
+    /// name for the analysis identity and trust class recorded in its manifest.
     #[must_use]
     pub fn is_canonically_named(&self) -> bool {
         self.path
@@ -68,7 +59,7 @@ impl SiblingRealization {
     }
 
     /// Reads the realization whose manifest is at `path/manifest.json`,
-    /// whatever `path` is named, under the same manifest bound as
+    /// regardless of the directory name, under the same manifest size bound as
     /// [`SiblingScan::scan`].
     pub fn read(path: &Path) -> Result<Self, CorpusError> {
         realization(
@@ -78,12 +69,10 @@ impl SiblingRealization {
     }
 }
 
-/// Realizations found, and the candidates that could not be read.
+/// Readable realizations and per-candidate diagnostics from a directory scan.
 ///
-/// Successes and failures travel together on purpose. A single truncated or
-/// half-written sibling must not blind the scan to every other realization
-/// beside it — that would turn one damaged directory entry into a silent
-/// rebuild of a corpus that is present and fine.
+/// Unreadable candidates are collected in `diagnostics` rather than failing the
+/// scan, so one damaged entry does not hide readable siblings.
 #[derive(Debug, Default)]
 pub struct SiblingReport {
     /// Readable realizations, in bytewise path order.
@@ -93,7 +82,7 @@ pub struct SiblingReport {
 }
 
 impl SiblingReport {
-    /// Returns the realizations whose recorded source identity matches.
+    /// Returns the realizations whose recorded source identity matches `source`.
     #[must_use]
     pub fn for_source(&self, source: &SourceIdentity) -> Vec<&SiblingRealization> {
         self.realizations
@@ -103,12 +92,9 @@ impl SiblingReport {
     }
 }
 
-/// Returns the directory a path sits in, as a scannable path.
-///
-/// [`Path::parent`] returns `Some("")` for a bare relative name such as
-/// `corpus.jsonl`, not `None`, so a plain `unwrap_or` fallback never fires and
-/// the scan is handed an empty path that cannot be opened. Both callers hit
-/// this the first time anyone ran the command from the corpus's own directory.
+/// Returns the parent directory of `path`, substituting `"."` when
+/// [`Path::parent`] returns `None` or an empty path (such as for a bare
+/// relative file name).
 #[must_use]
 pub fn containing_directory(path: &Path) -> &Path {
     match path.parent() {
@@ -123,18 +109,14 @@ pub struct SiblingScan;
 impl SiblingScan {
     /// Reads every canonical artifact directory sitting immediately in `dir`.
     ///
-    /// A whole-scan failure — an unreadable directory, or a symlinked one — is
-    /// an error, because it means the answer is unknown rather than empty. A
-    /// per-candidate failure is a diagnostic.
-    ///
-    /// A directory entry whose name is not a canonical artifact name is
-    /// skipped silently and does not appear in either list: it was never a
-    /// candidate.
+    /// Fails if `dir` is unreadable, not a directory, or a symbolic link.
+    /// Entries without canonical artifact names are skipped; per-candidate
+    /// manifest failures are recorded in [`SiblingReport::diagnostics`].
     pub fn scan(dir: &Path) -> Result<SiblingReport, CorpusError> {
         let metadata = fs::symlink_metadata(dir)?;
         if metadata.file_type().is_symlink() {
             return Err(crate::artifact::invalid_artifact(
-                "sibling scan refuses a symlinked directory",
+                "sibling scan rejects a symlinked directory",
             ));
         }
         if !metadata.file_type().is_dir() {
@@ -142,9 +124,6 @@ impl SiblingScan {
                 path: dir.to_path_buf(),
             });
         }
-        // Collected into an ordered set first: readdir order is a filesystem
-        // detail, and a warning or a machine record that changes between runs
-        // over unchanged bytes is not reproducible.
         let mut candidates = BTreeSet::new();
         for entry in fs::read_dir(dir)? {
             let entry = entry?;
@@ -175,12 +154,8 @@ impl SiblingScan {
     }
 }
 
-/// Whether a scan diagnostic records an artifact written in an earlier format
-/// than this build reads: an earlier artifact generation, manifest schema or
-/// provenance schema.
-///
-/// Such an artifact can only be rebuilt from source. A newer format, which a
-/// newer build reads, and a damaged manifest are not older formats.
+/// Returns whether `error` indicates an artifact written in an older format
+/// generation, manifest schema, or provenance schema than the current build.
 #[must_use]
 pub fn is_older_format(error: &CorpusError) -> bool {
     match error {
@@ -198,9 +173,8 @@ pub fn is_older_format(error: &CorpusError) -> bool {
     }
 }
 
-/// Whether a scan diagnostic records an artifact written in a later format
-/// than this build reads: a later artifact generation, manifest schema or
-/// provenance schema, or a manifest field this build does not read.
+/// Returns whether `error` indicates an artifact written in a newer format
+/// generation, manifest schema, provenance schema, or unknown manifest field.
 #[must_use]
 pub fn is_newer_format(error: &CorpusError) -> bool {
     match error {
@@ -219,14 +193,13 @@ pub fn is_newer_format(error: &CorpusError) -> bool {
     }
 }
 
-/// The source identity recorded in the manifest of the artifact at `path`,
-/// read without the format checks [`SiblingScan::scan`] applies, or `None`
-/// when the manifest records none in the 64-hex-digit form this build writes.
+/// Reads the `source_identity` field from `path/manifest.json` without running
+/// the schema validation of [`SiblingScan::scan`], returning `None` if absent
+/// or not a 64-hex-digit digest.
 ///
-/// For an older-format artifact, equality with the current source identity
-/// shows that it analyzed the current source content; inequality does not
-/// show the opposite, because an earlier build may have derived the identity
-/// differently.
+/// For older-format artifacts, a match with the current source identity confirms
+/// matching source content, whereas inequality may reflect an earlier identity
+/// derivation.
 #[must_use]
 pub fn recorded_source_identity(path: &Path) -> Option<SourceIdentity> {
     let manifest = Manifest::read_untyped(&path.join(MANIFEST_NAME)).ok()?;
@@ -248,15 +221,13 @@ pub fn artifact_bytes(path: &Path) -> std::io::Result<u64> {
     Ok(total)
 }
 
-/// Deletes the older-format artifact of `source_name` at `path` and returns
-/// its apparent size in bytes.
+/// Deletes an older-format artifact of `source_name` at `path` and returns its
+/// apparent size in bytes.
 ///
-/// Fails without deleting anything unless `path` is a directory rather than a
-/// symbolic link, its name is a canonical artifact name for exactly
-/// `source_name`, and it holds a regular `manifest.json` that fails to open
-/// with an error [`is_older_format`] accepts, and it has no
-/// [`foreign_entries`]. The deletion follows
-/// [`remove_realization`]'s two steps.
+/// Requires `path` to be a real directory (not a symbolic link) with a
+/// canonical artifact name for `source_name`, a regular `manifest.json` whose
+/// open error satisfies [`is_older_format`], and no [`foreign_entries`]. Uses
+/// the two-step rename-and-delete protocol documented on [`remove_realization`].
 pub fn remove_older_format(path: &Path, source_name: &str) -> Result<u64, CorpusError> {
     let name = path.file_name().and_then(|name| name.to_str());
     if name
@@ -283,20 +254,17 @@ pub fn remove_older_format(path: &Path, source_name: &str) -> Result<u64, Corpus
     })
 }
 
-/// Deletes the readable realization of `source_name` at `path` and returns
-/// its apparent size in bytes.
+/// Deletes a readable realization of `source_name` at `path` and returns its
+/// apparent size in bytes.
 ///
-/// Fails without deleting anything unless `path` is a directory rather than a
-/// symbolic link, its name is a canonical artifact name for exactly
-/// `source_name` and `expected`, it passes [`CorpusArtifact::open`], and it
-/// records `expected`, and it has no [`foreign_entries`]. Choosing which
-/// realization is superseded is the caller's; this checks only that `path` is
-/// still the one it chose.
+/// Requires `path` to be a real directory (not a symbolic link) with a
+/// canonical artifact name for `source_name` and `expected`, to pass
+/// [`CorpusArtifact::open`] with matching `expected` analysis identity, and to
+/// contain no [`foreign_entries`].
 ///
-/// A successful rename moves the directory to a hidden sibling before any
-/// component is removed. The function rechecks the hidden directory before
-/// deleting its components. If removal is interrupted, [`prune_leftovers`]
-/// can find the hidden directory and [`finish_prune_leftover`] can remove it.
+/// Moves the directory to a hidden sibling name and re-verifies it before
+/// removing components. Interrupted removals can be discovered with
+/// [`prune_leftovers`] and completed with [`finish_prune_leftover`].
 pub fn remove_realization(
     path: &Path,
     source_name: &str,
@@ -326,8 +294,8 @@ pub fn remove_realization(
 }
 
 impl CorpusArtifact {
-    /// Removes a corrupt local cache only while its canonical path still
-    /// names this opened directory and its component inventory is intact.
+    /// Removes a corrupt local cache only if its canonical path still refers to
+    /// this opened directory and its component inventory is unchanged.
     pub fn discard_corrupt_cache(&self) -> Result<(), CorpusError> {
         #[cfg(not(unix))]
         return Err(std::io::Error::from(std::io::ErrorKind::Unsupported).into());
@@ -362,26 +330,20 @@ impl CorpusArtifact {
     }
 }
 
-/// The entries of the directory at `path` that are not components of the
-/// artifact its `manifest.json` describes, by file name, with a trailing `/`
-/// for a directory.
+/// Returns sorted names of entries in `path` that are not regular-file
+/// components listed in `manifest.json`, with a trailing `/` for directories.
 ///
-/// The components are `manifest.json` and the names the manifest's
-/// `components` table lists, whatever its format generation; each must be a
-/// regular file. Without a readable manifest, every entry is foreign. On Unix,
-/// an entry on another device than `path` is foreign, and so is `path`
-/// itself, reported as `.`, when it is on another device than its parent.
+/// If `manifest.json` is unreadable, every entry is reported as foreign. On
+/// Unix, entries on a different device than `path` are foreign, and `path`
+/// itself is reported as `"."` if it resides on a different device than its
+/// parent.
 pub fn foreign_entries(path: &Path) -> Result<Vec<String>, CorpusError> {
     foreign_entries_in(path, ARTIFACT_LAYOUT)
 }
 
-/// The files of one kind of prepared directory.
 #[derive(Clone, Copy)]
 pub(crate) struct Layout {
-    /// The file that describes the directory, deleted last.
     pub(crate) descriptor: &'static str,
-    /// The names of the other components of the directory at a path, read
-    /// from its descriptor, or `None` without a readable descriptor.
     pub(crate) components: fn(&Path) -> Option<BTreeSet<String>>,
 }
 
@@ -390,7 +352,6 @@ const ARTIFACT_LAYOUT: Layout = Layout {
     components: listed_components,
 };
 
-/// [`foreign_entries`] for the components `layout` lists.
 pub(crate) fn foreign_entries_in(path: &Path, layout: Layout) -> Result<Vec<String>, CorpusError> {
     let metadata = fs::symlink_metadata(path)?;
     if !metadata.is_dir() {
@@ -423,9 +384,6 @@ pub(crate) fn foreign_entries_in(path: &Path, layout: Layout) -> Result<Vec<Stri
     Ok(foreign)
 }
 
-/// The plain file names the manifest's `components` table lists, or `None`
-/// without a readable manifest. A listed name with a separator, `.` or `..`
-/// names nothing in the directory and is dropped.
 fn listed_components(path: &Path) -> Option<BTreeSet<String>> {
     let manifest = Manifest::read_untyped(&path.join(MANIFEST_NAME)).ok()?;
     manifest["components"].as_object().map(|components| {
@@ -454,30 +412,29 @@ fn same_device(_left: &fs::Metadata, _right: &fs::Metadata) -> bool {
 
 const PRUNE_MARKER: &str = ".pruning-";
 
-/// A directory that a removal renamed for deletion and did not finish
-/// deleting.
+/// Hidden directory left behind by an interrupted two-step removal.
 #[derive(Clone, Debug)]
 pub struct PruneLeftover {
     pub path: PathBuf,
-    /// The name the directory had before the rename.
+    /// Original directory name before the hidden rename.
     pub published_name: String,
     pub kind: PruneLeftoverKind,
 }
 
-/// What a [`PruneLeftover`] was before the rename, read from its name.
+/// Artifact kind inferred from a [`PruneLeftover`]'s published name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PruneLeftoverKind {
-    /// A prepared artifact: the published name is a canonical artifact name.
+    /// Prepared artifact with a canonical artifact name.
     Realization,
-    /// A count table: any other published name.
+    /// Count table with any non-canonical published name.
     CountTable,
 }
 
 impl PruneLeftover {
-    /// The entries that are not components of what it was: for a
-    /// [`PruneLeftoverKind::Realization`], [`foreign_entries`]; for a
-    /// [`PruneLeftoverKind::CountTable`],
-    /// [`crate::CountTable::foreign_entries`].
+    /// Returns foreign entries under this directory, delegating to
+    /// [`foreign_entries`] for [`PruneLeftoverKind::Realization`] and to
+    /// [`crate::CountTable::foreign_entries`] for
+    /// [`PruneLeftoverKind::CountTable`].
     pub fn foreign_entries(&self) -> Result<Vec<String>, CorpusError> {
         foreign_entries_in(&self.path, self.kind.layout())
     }
@@ -492,16 +449,17 @@ impl PruneLeftoverKind {
     }
 }
 
-/// The name a removal renamed a directory from, when `name` is the hidden
-/// name `.<published name>.pruning-<suffix>` it gives.
 pub(crate) fn pruned_name(name: &str) -> Option<&str> {
     let (published, _) = name.strip_prefix('.')?.rsplit_once(PRUNE_MARKER)?;
     (!published.is_empty() && !published.starts_with('.')).then_some(published)
 }
 
-/// Lists the [`PruneLeftover`]s immediately in `dir`, in bytewise path order:
-/// directories, not symbolic links, named `.<published name>.pruning-<suffix>`
-/// for a published name that does not start with `.`.
+/// Lists [`PruneLeftover`] directories immediately in `dir`, sorted bytewise by
+/// path.
+///
+/// Matches real directories (not symbolic links) named
+/// `.<published_name>.pruning-<suffix>` where `published_name` does not start
+/// with `.`.
 pub fn prune_leftovers(dir: &Path) -> std::io::Result<Vec<PruneLeftover>> {
     let mut found = Vec::new();
     for entry in fs::read_dir(dir)? {
@@ -527,11 +485,11 @@ pub fn prune_leftovers(dir: &Path) -> std::io::Result<Vec<PruneLeftover>> {
     Ok(found)
 }
 
-/// Deletes the [`PruneLeftover`] at `path` and returns its apparent size in bytes.
+/// Deletes the [`PruneLeftover`] directory at `path` and returns its apparent
+/// size in bytes.
 ///
-/// Fails without deleting anything unless `path` is a directory rather than a
-/// symbolic link with a name [`prune_leftovers`] reports, and it has no
-/// [`PruneLeftover::foreign_entries`].
+/// Fails without deleting anything unless `path` is reported by
+/// [`prune_leftovers`] and has no [`PruneLeftover::foreign_entries`].
 pub fn finish_prune_leftover(path: &Path) -> Result<u64, CorpusError> {
     let leftover = prune_leftovers(containing_directory(path))
         .ok()
@@ -546,9 +504,6 @@ pub(crate) fn cannot_delete(path: &Path, reason: &str) -> CorpusError {
     crate::artifact::invalid_artifact(format!("cannot delete {}: {reason}", path.display()))
 }
 
-/// Checks `path` with `verify` and for entries `layout` does not list,
-/// renames it to a hidden name beside it, checks it again under that name,
-/// and deletes it.
 pub(crate) fn remove_in_two_steps(
     path: &Path,
     layout: Layout,
@@ -606,9 +561,6 @@ fn closed(path: &Path, layout: Layout) -> Result<(), CorpusError> {
     }
 }
 
-/// Deletes the components `layout` lists for the directory at `path`, its
-/// descriptor last, and then the directory, which therefore fails to delete
-/// if anything else appeared in it.
 fn delete_renamed(path: &Path, layout: Layout) -> Result<u64, CorpusError> {
     closed(path, layout)?;
     let listed = (layout.components)(path).unwrap_or_default();
@@ -653,51 +605,40 @@ fn realization(path: PathBuf, manifest: &Manifest) -> Result<SiblingRealization,
     })
 }
 
-/// What a build asks the scan about.
+/// Target realization parameters compared against a completed [`SiblingReport`].
 pub struct RealizationRequest<'a> {
     pub source_identity: SourceIdentity,
     pub analysis: &'a AnalysisInputs,
     pub analyzer: &'a AnalyzerRecord,
     pub trust: TrustClass,
-    /// The canonical destination this request would publish to.
+    /// Canonical destination path for publishing this request.
     pub destination: &'a Path,
 }
 
-/// The four closed outcomes of comparing a request against what is present.
+/// Classification of a [`RealizationRequest`] against discovered sibling artifacts.
 #[derive(Debug)]
 pub enum BuildOutcome {
-    /// A realization already answers this exact request; reuse its path.
-    ///
-    /// Reuse names what exists rather than what
-    /// this package would have written.
+    /// Existing realization matching the request; contains the path on disk.
     ExactReuse(PathBuf),
     /// Realizations of the same source under a different analysis.
     SiblingOf(Vec<SiblingRealization>),
     /// No reusable artifact or same-source sibling is present.
     Fresh,
-    /// The canonical destination exists and records a contradictory identity.
+    /// The canonical destination exists with a non-matching or unreadable artifact.
     ContradictoryDestination(PathBuf),
 }
 
-/// Classification of a request against a completed scan.
+/// Classifier for build reuse decisions against a completed scan.
 pub struct Realization;
 
 impl Realization {
-    /// Decides what a build should do, given everything present beside the
-    /// source.
+    /// Classifies `request` against `report`.
     ///
-    /// Reuse requires source, reader, admission, recorded analyzer semantics,
-    /// token schema and trust to all match, the candidate's name to be the
-    /// canonical name of what its manifest records, **and** the candidate to pass
-    /// [`CorpusArtifact::open`] structural admission. A manifest read alone
-    /// would hand back an artifact whose token or location component is
-    /// missing or truncated: the manifest is the part that parsed, not the
-    /// part that has to be there. `open` is run on the single candidate about
-    /// to be called reuse, not on every sibling, so a large directory costs one
-    /// admission rather than N.
-    ///
-    /// It does not hash components. "Verifies" here means structurally
-    /// admissible, and complete verification stays `corpus inspect --verify`.
+    /// Returns [`BuildOutcome::ExactReuse`] only when a sibling matches source,
+    /// reader, admission, analyzer semantic identity, token schema, and trust
+    /// class, has a canonical name, and passes [`CorpusArtifact::open`]
+    /// structural admission (without hashing components; full verification
+    /// remains `corpus inspect --verify`).
     pub fn classify(request: &RealizationRequest<'_>, report: &SiblingReport) -> BuildOutcome {
         let same_source = report.for_source(&request.source_identity);
         let exact = same_source.iter().copied().find(|realization| {
@@ -714,10 +655,6 @@ impl Realization {
             return BuildOutcome::ExactReuse(realization.path.clone());
         }
 
-        // The destination is only contradictory if something is actually
-        // there. A readable realization at that path would have been the exact
-        // match above, so reaching here with it present means it records
-        // something this request did not ask for.
         if request.destination.exists() {
             return BuildOutcome::ContradictoryDestination(request.destination.to_path_buf());
         }

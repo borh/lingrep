@@ -1,19 +1,6 @@
-//! What each catalog still owes.
+//! Computes per-catalog measurement progress and remaining blocks from a campaign file.
 //!
-//! Two questions, and the second is the one an earlier version answered wrong
-//! by not asking it:
-//!
-//! 1. Has this catalog reached the coverage its tier requires?
-//! 2. Given what the campaign currently adjudicates to, does it need to
-//!    advance to the next ladder rung?
-//!
-//! Answering only the first makes `suite` a one-shot: once a Tier 2 catalog
-//! has its three blocks nothing is ever reported outstanding again, even when
-//! the verdict is `unresolved-guardrail` and says in so many words that the
-//! catalog must escalate. The advertised 3 → 8 → 20 escalation then has to be
-//! driven by hand, which is exactly the knowledge this module exists to hold.
-//!
-//! Pure, like the adjudicator: `plan` is a function of a campaign file.
+//! Combines tier minimum coverage with per-catalog escalation from the current adjudication.
 
 use std::collections::BTreeSet;
 
@@ -22,47 +9,45 @@ use crate::campaign::{
     calibration_effect, progress, required_coverage,
 };
 
-/// One catalog's standing.
+/// Per-catalog measurement progress and remaining work.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
     pub catalog: String,
-    /// `blocks` or `screen`.
+    /// `"blocks"` or `"screen"`.
     pub kind: &'static str,
-    /// Complete units owed in total, including any escalation.
+    /// Total complete units required, including any active escalation.
     pub required: usize,
-    /// Units with every run recorded.
+    /// Complete units with all runs recorded.
     pub complete: usize,
-    /// Runs recorded in the unit currently in progress. Non-zero means an
-    /// interrupted block that must be *resumed*, not skipped.
+    /// Runs recorded in the current incomplete unit; nonzero indicates a block to resume.
     pub partial_runs: usize,
-    /// The `(block, order)` the next run must carry, and how many runs that
-    /// block holds. Emitted so the orchestrator holds no model of its own:
-    /// the screen at block 0 is two runs and a promoted block is four, and
-    /// duplicating that arithmetic in a shell is how it went wrong.
+    /// Next `(block, order)` index and run count (`2` for block 0 of a screen-pair catalog, `4` otherwise).
     pub next_block: usize,
     pub next_order: usize,
     pub next_width: usize,
-    /// Why this catalog owes what it owes.
+    /// Reason `required` has its current value.
     pub reason: &'static str,
 }
 
 impl Row {
-    /// Whether anything is still owed here.
+    /// Returns `true` when more complete units are required or an incomplete unit has partial runs.
     #[must_use]
     pub fn outstanding(&self) -> bool {
         self.complete < self.required || self.partial_runs > 0
     }
 }
 
-/// The next ladder rung strictly above `blocks`, if the ladder has one.
 fn next_rung(ladder: &[usize], blocks: usize) -> Option<usize> {
     ladder.iter().copied().find(|rung| *rung > blocks)
 }
 
-/// What every catalog in the campaign's suite still owes.
+/// Computes per-catalog measurement rows for `campaign`.
+///
+/// Incomplete campaigns (missing catalogs, short coverage, or an in-progress block at
+/// `progress(campaign, catalog).next.0`) are planned rather than rejected.
 ///
 /// # Errors
-/// Returns the refusal if the evidence is invalid. Incomplete campaigns can resume.
+/// Returns [`Refusal`] when campaign validation fails for any other reason.
 pub fn plan(campaign: &Campaign) -> Result<Vec<Row>, Refusal> {
     let assessment = if campaign.manifest.calibration_wall_tolerance_pct.is_some() {
         calibration_effect(campaign).map(|_| None)
@@ -96,8 +81,6 @@ pub(crate) fn rows(campaign: &Campaign, result: Option<&Adjudication>) -> Vec<Ro
             })
             .map(|stream| stream.catalog.clone())
             .collect();
-        // The primary straddles a landmark: more blocks on the primary is
-        // precisely what the ladder is for.
         if adjudication.verdict == Verdict::Inconclusive {
             catalogs.insert(manifest.primary_catalog.clone());
         }
@@ -111,8 +94,6 @@ pub(crate) fn rows(campaign: &Campaign, result: Option<&Adjudication>) -> Vec<Ro
             Coverage::ScreenPair => ("screen", 1),
         };
         let standing = progress(campaign, &catalog.path);
-        // A screen-based catalog's unit is its screen until it is promoted;
-        // after that only four-run blocks count toward the rung.
         let complete = if kind == "screen" {
             usize::from(standing.screened || standing.next.0 > 0)
         } else {
@@ -124,8 +105,6 @@ pub(crate) fn rows(campaign: &Campaign, result: Option<&Adjudication>) -> Vec<Ro
         let promoted = kind == "screen" && (standing.blocks > 0 || escalating_here);
 
         let (required, reason) = if escalating_here {
-            // A screen escalates by becoming blocks at the ladder's first
-            // rung; a block escalates to the next rung above where it is.
             let reached = if kind == "screen" {
                 standing.blocks
             } else {
@@ -133,15 +112,12 @@ pub(crate) fn rows(campaign: &Campaign, result: Option<&Adjudication>) -> Vec<Ro
             };
             match next_rung(&manifest.escalation_ladder, reached) {
                 Some(rung) => (rung, "escalation: this catalog blocks the verdict"),
-                // The ladder is spent. Reporting more would ask for blocks
-                // that cannot change the answer.
                 None => (
                     reached.max(minimum),
-                    "ladder exhausted; no further blocks are owed",
+                    "ladder exhausted; no further blocks required",
                 ),
             }
         } else if promoted {
-            // Mid-promotion: finish the rung this catalog was sent to.
             let rung = manifest
                 .escalation_ladder
                 .iter()
@@ -157,7 +133,6 @@ pub(crate) fn rows(campaign: &Campaign, result: Option<&Adjudication>) -> Vec<Ro
 
         rows.push(Row {
             catalog: catalog.path.clone(),
-            // A catalog escalating out of a screen owes blocks from then on.
             kind: if promoted { "blocks" } else { kind },
             required,
             complete: if promoted { standing.blocks } else { complete },

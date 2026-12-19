@@ -1,6 +1,4 @@
-//! Regex attribute matching tests
-//!
-//! Tests for regex patterns in attributes: [attribute~/regex/]
+//! Smoke tests for regex token attribute predicates (`[attribute~/regex/]`).
 
 use lingrep_core::testing::{compile_test_pattern, tokenize_japanese};
 
@@ -11,8 +9,6 @@ fn test_regex_lemma_simple() {
     let text = "猫";
     let tokens = tokenize_japanese(text);
     let _matches = matcher.find_matches(&tokens);
-
-    // Just verify pattern parses and runs
 }
 
 #[test]
@@ -22,8 +18,6 @@ fn test_regex_lemma_alternation() {
     let text = "食べる";
     let tokens = tokenize_japanese(text);
     let _matches = matcher.find_matches(&tokens);
-
-    // Just verify pattern parses and runs
 }
 
 #[test]
@@ -33,8 +27,6 @@ fn test_regex_lemma_wildcard() {
     let text = "食べる";
     let tokens = tokenize_japanese(text);
     let _matches = matcher.find_matches(&tokens);
-
-    // Just verify pattern parses and runs
 }
 
 #[test]
@@ -44,8 +36,6 @@ fn test_regex_orth_not_match() {
     let text = "食べる";
     let tokens = tokenize_japanese(text);
     let _matches = matcher.find_matches(&tokens);
-
-    // Just verify pattern parses and runs
 }
 
 #[test]
@@ -55,8 +45,6 @@ fn test_regex_special_chars() {
     let text = "食べる";
     let tokens = tokenize_japanese(text);
     let _matches = matcher.find_matches(&tokens);
-
-    // Just verify pattern parses and runs
 }
 
 #[test]
@@ -66,6 +54,4 @@ fn test_regex_character_class() {
     let text = "猫";
     let tokens = tokenize_japanese(text);
     let _matches = matcher.find_matches(&tokens);
-
-    // Just verify pattern parses and runs
 }

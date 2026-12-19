@@ -11,7 +11,7 @@ assertions: `preceded_by(E)`, `!preceded_by(E)`, `followed_by(E)`, and
 `!followed_by(E)`. Their bodies accept regular lingrep expressions,
 including nested lookaround within the compiler's depth budget. Both
 `preceded_by([upos=NOUN] [upos=VERB])` and `preceded_by([]{2,3})` compile.
-Captures and `same_as` are rejected inside a body. Because the bodies are
+Captures and `same_as` are rejected inside a lookaround body. Because the bodies are
 regular, no unbounded backreference or recursive context is expressible.
 
 ## Strict source acceptance
@@ -60,10 +60,10 @@ distinct spans and a count of readings can all differ for the same pattern.
 | Question | Evidence to keep | What the output leaves out |
 |---|---|---|
 | Which candidate spans satisfy two expressions? | Use [intersection](pattern-language-reference.md#intersection-) or join spans from [`--raw-matches --candidates`](cli-usage-guide.md#inspect-candidate-spans-and-successful-matches). | Raw matches alone have already passed span selection. Use `--witnesses --derivations` as well for distinct histories tied at one span. |
-| Which definition produced this hit? | Read `definition` in JSON for the authored name and `pattern` for the published name. | Older streams may have only the shared `output_name`. |
+| Which definition produced this hit? | Read `definition` in JSON for the authored name and `pattern` for the published name. | Streams from earlier versions may contain only the shared `output_name`. |
 | Which repetitions or readings contributed? | Use `--raw-matches --witnesses` for ordered iterations and captures. Declare [interpretations](pattern-language-reference.md#analytical-interpretations) and read the role occurrences in JSONL. | An ordinary repeated capture retains only its final binding. Summaries count records. |
 | Which words or links satisfied a test? | Use `--raw-matches --witnesses` for successful sites, scalar values and intermediate dependency nodes. Keep `--evidence` for context. | Negative assertions show only their boundary. Enhanced paths report one route. |
-| How often does a construction occur per opportunity? | Define the eligible unit and use [`--opportunities HIT/UNIT`](cli-usage-guide.md#count-opportunities) for within-sentence containment or [export observation rows](python-guide.md#count-features-in-each-unit). | Other denominators or relations need a separate join. A missing grouping key can exclude a hit from grouped counts. |
+| How often does a construction occur per opportunity? | Define the eligible unit and use [`--opportunities HIT/UNIT`](cli-usage-guide.md#count-opportunities) for within-sentence containment or [export observation rows](python-guide.md#count-features-in-each-unit). | Other denominators or relations require a separate join. A missing grouping key can exclude a hit from grouped counts. |
 | How do frequencies predict another outcome? | Join occurrence or document records to observations using the same corpus realization and coordinates. See the [psycholinguistics queries](../examples/psycholinguistics.sql) and [gravity calculation](gravity-analysis.md). | Reading times, judgments and other external observations require their own data. |
 
 Fragment coverage measures reachability through references. For example, if
@@ -80,10 +80,10 @@ distinguish missing annotation from an observed negative.
 ## Resource limits
 
 Compilation enforces deterministic budgets for source bytes, definitions,
-expression nodes, depth, metadata, regexes, reference edges, expansion work,
-generated owned bytes, states, and transitions. Exceeding any budget returns
-`LimitExceeded` without a panic or partial matcher. CLI and web callers use the
-defaults and cannot raise them.
+lexicon members, expression nodes, depth, metadata, regexes, reference edges,
+expansion work, generated owned bytes, states, and transitions. If compilation
+exceeds any budget, it returns `LimitExceeded` without a panic or partial
+matcher. CLI and web callers use the defaults and cannot raise them.
 
 Two further budgets are specific to Boolean token tests and return their own
 codes rather than `LimitExceeded`: `TokenTestTooComplex` for the

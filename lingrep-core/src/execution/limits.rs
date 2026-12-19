@@ -4,42 +4,23 @@ use crate::token_match::TokenInfo;
 
 /// Maximum accepted UTF-8 byte length for one input sentence by default.
 pub const DEFAULT_MAX_SENTENCE_BYTES: usize = DEFAULT_MAX_INPUT_RECORD_BYTES;
-/// Maximum number of sentences retained in one execution stage by default.
-///
-/// Chosen so that [`DEFAULT_MAX_TOKENIZED_BYTES`] normally decides retained
-/// batch width before this count does.
+/// Maximum number of sentences retained in one execution stage by default;
+/// normally superseded by [`DEFAULT_MAX_TOKENIZED_BYTES`].
 pub const DEFAULT_MAX_STAGE_SENTENCES: usize = 2048;
 /// Target input byte length retained in one execution stage by default.
 pub const DEFAULT_MAX_STAGE_INPUT_BYTES: usize = 128 * 1024;
-/// Maximum accepted byte length for one physical input record by default.
-///
-/// A record is one line of a corpus source — a JSONL document, or a plaintext
-/// or Markdown line — and its length is a property of the corpus, not of how
-/// the pipeline batches work. This limit is distinct from
-/// [`DEFAULT_MAX_STAGE_INPUT_BYTES`]: a document larger than one execution
-/// batch feeds several batches, so bounding a record by the batch budget
-/// would reject corpora for a reason unrelated to residency.
+/// Default maximum byte length for one physical input record (a JSONL, plaintext, or Markdown line).
 pub const DEFAULT_MAX_INPUT_RECORD_BYTES: usize = 1024 * 1024;
 /// Default resident-byte cap for one tokenized sentence or aggregate matching batch.
 pub const DEFAULT_MAX_TOKENIZED_BYTES: usize = 32 * 1024 * 1024;
 
-/// Explicit resource limits for a bounded execution pipeline.
-///
-/// Each bound is named for the thing it scopes — one sentence, one physical
-/// input record, one execution stage, or resident tokenized bytes. A bound
-/// belongs to exactly one scope, and this type is the single owner of every
-/// rule relating them, so a caller cannot enforce one of those rules and miss
-/// another.
+/// Resource limits for one bounded execution pipeline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExecutionLimits {
     /// Maximum accepted UTF-8 byte length for one input sentence.
     pub max_sentence_bytes: usize,
-    /// Maximum accepted byte length for one physical input record: a JSONL
-    /// document, or a plaintext or Markdown line.
-    ///
-    /// A record's length is a property of the corpus, not of how the pipeline
-    /// batches work, so this is independent of [`Self::max_stage_input_bytes`].
-    /// A document larger than one stage is ordinary and feeds several.
+    /// Maximum accepted byte length for one physical input record (a JSONL, plaintext, or Markdown line).
+    /// Independent of [`Self::max_stage_input_bytes`]: one record may feed multiple stages.
     pub max_input_record_bytes: usize,
     /// Maximum number of sentences retained in one execution stage.
     pub max_stage_sentences: usize,
@@ -231,7 +212,7 @@ pub enum ExecutionError {
     /// its underlying [`std::io::Error`].
     #[error("result sink failed: {0}")]
     SinkIo(#[source] std::io::Error),
-    /// A sink refused further results because a caller-configured result limit
+    /// A sink stopped accepting results because a caller-configured result limit
     /// was exceeded.
     #[error("{0}")]
     SinkLimit(String),
@@ -265,8 +246,7 @@ pub enum ExecutionError {
         corpus_sentence_ordinal: u64,
         token_index: usize,
     },
-    /// The independently observed ordered logical-name stream disagreed with
-    /// completed discovery.
+    /// Logical source names observed during reading did not match completed discovery.
     #[error(
         "The source files observed while reading do not match the files found during discovery"
     )]

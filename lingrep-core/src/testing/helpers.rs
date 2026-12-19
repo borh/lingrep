@@ -1,12 +1,10 @@
 use crate::fsm::{CompiledCatalog, FsmBuilder, PatternSource};
 
-/// Compile one pattern named `test`.
+/// Compiles a single pattern named `test`.
 pub fn compile_test_pattern(pattern: &str) -> CompiledCatalog {
     let mut builder = FsmBuilder::new();
 
-    // `pattern test`, not a bare `test`: `test` is a declaration
-    // keyword, so a bare definition cannot be named it. The explicit
-    // declaration keeps the pattern's name `test`, which callers assert on.
+    // Explicit `pattern` keyword allows naming the definition `test`, which is a declaration keyword.
     let pattern_str = format!("pattern test := {pattern}.");
     builder
         .add_definition(PatternSource::named("test.lx", &pattern_str))
@@ -14,30 +12,24 @@ pub fn compile_test_pattern(pattern: &str) -> CompiledCatalog {
     builder.build().expect("Failed to build matcher").matcher
 }
 
-/// Tokenize text with the shared test tokenizer.
+/// Tokenizes `text` with the shared test tokenizer.
 pub fn tokenize_japanese(text: &str) -> Vec<crate::token_match::TokenInfo> {
     crate::testing::tokenize(text, crate::testing::test_tokenizer())
 }
 
-/// One token whose only attribute is its surface, so a fixture reads as a
-/// string.
-///
-/// The same four lines were written in seven test files across two crates
-/// before this existed; `TokenInfo::default()` plus one `set` is not a thing to
-/// restate per file, and a fixture builder that silently gained a second
-/// attribute would change what those tests match.
+/// Constructs a [`TokenInfo`](crate::token_match::TokenInfo) with only
+/// [`TokenAttributeIndex::Orth`](crate::token_match::TokenAttributeIndex::Orth) set.
 pub fn token(orth: &str) -> crate::token_match::TokenInfo {
     let mut token = crate::token_match::TokenInfo::default();
     token.set(crate::token_match::TokenAttributeIndex::Orth, orth.into());
     token
 }
 
-/// A sentence whose tokens are `words`, each found in `source` after the one
-/// before it, carrying the source spans an analyzer would report.
+/// Builds a sentence with `words` placed sequentially in `source` and carrying their source spans.
 ///
 /// # Panics
 ///
-/// When a word does not occur in `source` after the previous word.
+/// Panics if any word does not occur in `source` after the previous word.
 pub fn placed_tokens(source: &str, words: &[&str]) -> crate::token_match::TokenInfoSentence {
     let mut at = 0;
     let ranges = words

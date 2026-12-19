@@ -2,13 +2,7 @@
 
 mod admission;
 mod sampling;
-// Unix, not Linux. Every platform-specific call here is POSIX — `setpgid` via
-// `Command::process_group`, `kill(-pgid, …)`, and `O_NOFOLLOW` — with no
-// `prctl`, `pidfd`, `/proc` or `clone` anywhere, and symlink rejection goes
-// through `symlink_metadata` rather than trusting `ELOOP`. Gating on Linux cost
-// darwin the live adapter path and, because this module is the only consumer of
-// several `analysis::external` items, left nine dead-code findings that failed
-// `clippy -D warnings` there.
+// Uses only POSIX APIs (`setpgid`, `kill`, `O_NOFOLLOW`), so gated on `unix` rather than `linux`.
 #[cfg(unix)]
 mod external_process;
 mod limits;

@@ -6,24 +6,24 @@ use serde::{Deserialize, Serialize};
 
 use crate::stats::{Block, Effect, EstimateError, geometric_mean, paired_effect};
 
-/// The evidence tier, which fixes the coverage a campaign owes.
+/// Evidence tier that sets required per-catalog coverage and default escalation ladder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
 #[serde(rename_all = "lowercase")]
 pub enum Tier {
-    /// Decisive simplifying substitution: one fresh-process A/B per supported
-    /// mode, stopping only when every mode clears 20%.
+    /// Single fresh-process A/B pair per supported mode; succeeds only when every mode improves
+    /// by at least 20%.
     #[value(name = "1")]
     One,
-    /// Moderate effect, or ordinary run variance could change the decision.
+    /// Paired blocks on primary and affected catalogs, screen pairs on unaffected catalogs.
     #[value(name = "2")]
     Two,
-    /// Marginal, noisy, or costly.
+    /// Paired blocks on every substantive catalog.
     #[value(name = "3")]
     Three,
 }
 
 impl Tier {
-    /// The ladder a campaign gets when it does not declare one.
+    /// Default escalation ladder used when a campaign does not specify one.
     #[must_use]
     pub fn default_ladder(self) -> Vec<usize> {
         match self {
@@ -33,7 +33,7 @@ impl Tier {
         }
     }
 
-    /// The smallest first look this tier admits.
+    /// Minimum first-rung block count permitted for this tier.
     #[must_use]
     pub fn first_look_floor(self) -> usize {
         match self {
@@ -43,18 +43,16 @@ impl Tier {
         }
     }
 
-    /// Tier 1's early-stop bar: every mode must improve by at least this much.
+    /// Tier 1 early-stop threshold (`0.20`), or `None` for other tiers.
     #[must_use]
     pub fn decisive_improvement(self) -> Option<f64> {
         matches!(self, Self::One).then_some(0.20)
     }
 }
 
-/// What a catalog contributes to a campaign.
+/// Catalog role in campaign coverage and aggregation.
 ///
-/// Mirrors `lingrep_core::testing::catalogs::GuardrailRole` rather than importing it,
-/// because this module must stay free of `lingrep-core`. Two variants, so the mirror
-/// is cheap; the regimes are carried as opaque tag names for the same reason.
+/// Mirrors `lingrep_core::testing::catalogs::GuardrailRole` without depending on `lingrep-core`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Role {
@@ -62,22 +60,17 @@ pub enum Role {
     Floor,
 }
 
-/// A catalog the campaign measures.
-///
-/// Carried **inside** the manifest, and therefore covered by the manifest
-/// digest. Reading the suite from the tree at adjudication time would mean a
-/// catalog added later silently changed how an old campaign adjudicates; a
-/// campaign measured the suite that existed when it was declared, and that is
-/// the set it must be judged against.
+/// Catalog entry sealed inside a manifest so adjudication uses the suite declared with the
+/// campaign.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CampaignCatalog {
     pub path: String,
     pub role: Role,
-    /// Regime tag names, as rendered from `lingrep-core`'s `RuntimeRegime`.
+    /// Regime tag names rendered from `lingrep-core`'s `RuntimeRegime`.
     pub regimes: BTreeSet<String>,
 }
 
-/// A metric a campaign measures.
+/// Metric measured for each campaign run.
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, clap::ValueEnum,
 )]
@@ -90,11 +83,7 @@ pub enum Metric {
 }
 
 impl Metric {
-    /// Every verdict-bearing metric.
-    ///
-    /// Peak RSS participates in verdicts so a performance win cannot ignore a
-    /// memory regression.
-    /// System time is excluded — it is reported, never adjudicated.
+    /// Metrics that participate in campaign verdicts; system time is recorded but not adjudicated.
     pub const VERDICT_BEARING: [Self; 3] = [Self::Wall, Self::User, Self::PeakRss];
 
     #[must_use]
@@ -107,11 +96,8 @@ impl Metric {
     }
 }
 
-/// The dominant constraint a campaign named before proposing a change.
-///
-/// One row of `optimizing-performance`'s bound taxonomy. Required, because a
-/// campaign that cannot name its bound has skipped the step the whole method
-/// turns on.
+/// Dominant bottleneck bound from `docs/PERFORMANCE_REQUIREMENTS.md` declared before proposing a
+/// change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
 #[serde(rename_all = "kebab-case")]
 #[value(rename_all = "kebab-case")]
@@ -129,7 +115,7 @@ pub enum Bound {
     InstructionCache,
 }
 
-/// The leverage-ladder rung a change occupies.
+/// Leverage-ladder rung occupied by the candidate change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
 #[serde(rename_all = "kebab-case")]
 #[value(rename_all = "kebab-case")]
@@ -143,20 +129,16 @@ pub enum LadderRung {
     MicroOptimisation,
 }
 
-/// An absolute goal whose achievement is a reason to stop.
-///
-/// Typed rather than prose because `target_met` is computed: an adjudicator
-/// cannot evaluate "under 16 ms per step", and leaving it as a string would
-/// make the field another human assertion.
+/// Absolute performance ceiling whose achievement ends optimization.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Target {
     pub catalog: String,
     pub metric: Metric,
-    /// Absolute ceiling the candidate arm's mean must fall below.
+    /// Upper bound that the candidate arm's mean must stay below.
     pub below: f64,
 }
 
-/// The build the arms were compiled with.
+/// Cargo build profile settings used to compile the arms.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BuildProfile {
     pub profile: String,
@@ -164,13 +146,7 @@ pub struct BuildProfile {
     pub codegen_units: u32,
 }
 
-/// The machine a campaign was measured on.
-///
-/// Inside the manifest, and so covered by the manifest digest: changing it
-/// invalidates every observation rather than rewriting history. Campaigns are
-/// machine-local and self-contained, so this is provenance for a reader and a
-/// pin for the orchestrator — never a key for comparing results across
-/// machines, which this design does not do.
+/// Host hardware and toolchain metadata sealed in the manifest for per-block provenance checks.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Machine {
     pub cpu_model: String,
@@ -178,12 +154,8 @@ pub struct Machine {
     pub rustc: String,
 }
 
-/// One built arm, content-addressed.
-///
-/// `commit` is provenance for a reader; `binary_digest` is the identity the
-/// orchestrator rehashes before every run. Nothing is referenced by a mutable
-/// path, because thirteen indistinguishable frozen binaries is one of the
-/// failure modes this tooling exists to prevent.
+/// Content-addressed build arm identified by `binary_digest`, with `commit` recorded for
+/// provenance.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Arm {
     pub label: String,
@@ -191,11 +163,7 @@ pub struct Arm {
     pub binary_digest: String,
 }
 
-/// The two arms a campaign compares.
-///
-/// Exactly two, by construction: the skill combines candidates only after each
-/// is screened individually, and a combination is measured as an ordinary
-/// campaign whose candidate arm is the combined change.
+/// Baseline (`a`) and candidate (`b`) arms compared by a campaign.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Arms {
     pub a: Arm,
@@ -212,7 +180,7 @@ impl Arms {
     }
 }
 
-/// Which of a campaign's two arms a run measured.
+/// Identifier for one of a campaign's two arms.
 #[derive(
     Clone,
     Copy,
@@ -243,35 +211,19 @@ impl std::fmt::Display for ArmId {
     }
 }
 
-/// How a workload input's identity is established.
+/// Method used to establish a workload input's identity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WorkloadKind {
-    /// A file small enough to rehash before every run.
+    /// Regular file rehashed before each run.
     File,
-    /// A prepared V1 artifact. Rehashing gigabytes before every run would
-    /// cost more than the measurement, so the artifact's own **recorded**
-    /// identity stands in: the token and location component digests, the
-    /// dictionary fingerprint and token-schema identity the tokens were
-    /// produced under, the source and analysis identities, and the document
-    /// inventory. That is a manifest parse and no hashing, so it runs before
-    /// every execution; the full `corpus inspect --verify` is paid once at
-    /// declare time.
-    ///
-    /// The document inventory alone would not do. The same documents
-    /// retokenized under a different dictionary leave it identical while
-    /// changing token count, attributes, predicates, matches and therefore
-    /// work — which for a matcher campaign is the whole quantity being
-    /// measured, not an edge case.
+    /// Prepared V1 corpus artifact authenticated via its manifest's recorded identity (component
+    /// digests, dictionary fingerprint, token schema, and document inventory) rather than
+    /// rehashing multi-gigabyte files per run.
     PreparedArtifact,
 }
 
-/// One input the campaign measures over.
-///
-/// In the manifest, and so under its seal. Without this the workload was
-/// identified only by a path inside argv, and a path is not an identity: a
-/// different valid artifact could be moved into place between arms and every
-/// check would still agree.
+/// Sealed workload input and content identity measured by the campaign.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkloadInput {
     pub path: String,
@@ -279,57 +231,46 @@ pub struct WorkloadInput {
     pub identity: String,
 }
 
-/// How a run's output reaches the hasher.
-///
-/// Sealed, because it is a property of how the campaign was measured: the
-/// digest is the same number either way, but a run that streams pays a
-/// hashing consumer instead of ~42 GB of writes, and a campaign that changed
-/// its mind halfway would be comparing blocks measured under two rigs.
+/// Sealed method for digesting each run's JSONL output.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OutputCapture {
-    /// Written to a file, then hashed.
+    /// Write output to a file, then hash it.
     #[default]
     File,
-    /// Piped through `lingrep-perf digest-stream`, never materialized.
+    /// Pipe output through `lingrep-perf digest-stream` without writing it to disk.
     Stream,
 }
 
 impl OutputCapture {
-    /// Whether this is the value a campaign declared before the field
-    /// existed. Used to keep the field out of the encoding, and so out of
-    /// every archived manifest digest.
+    /// Returns `true` for the default (`File`) mode so serde omits the field and preserves
+    /// archived manifest digests.
     #[must_use]
     pub fn is_default(&self) -> bool {
         matches!(self, Self::File)
     }
 }
 
-/// One argument of the command every run executes.
-///
-/// The manifest seals the whole command rather than the extra flags alone,
-/// because a check that the sealed flags *appear* in argv admits an argv that
-/// also contradicts them: `--limit all` sealed against `--limit all … --limit
-/// 5` observed satisfies any containment test, and clap takes the last one.
-/// Reconstructing the command and comparing it exactly leaves no such gap.
+/// One token in the sealed per-run command template, compared verbatim against observed argv.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TemplateArg {
-    /// Reproduced exactly, in this position.
+    /// Literal argument reproduced in place.
     Literal(String),
-    /// The catalog this run measures.
+    /// Placeholder replaced with the catalog path under measurement.
     Catalog,
-    /// The prepared corpus assigned to this run's catalog.
+    /// Placeholder replaced with the prepared corpus assigned to the catalog.
     Corpus,
 }
 
 impl TemplateArg {
-    /// The spelling `declare` accepts for each hole.
+    /// Template placeholder spelling for [`TemplateArg::Catalog`].
     pub const CATALOG_HOLE: &'static str = "{catalog}";
-    /// The spelling `declare` accepts for a per-catalog prepared corpus.
+    /// Template placeholder spelling for [`TemplateArg::Corpus`].
     pub const CORPUS_HOLE: &'static str = "{corpus}";
 
-    /// Parses a template argument, rejecting unknown placeholder names.
+    /// Parses a template argument token, returning an error on unknown `{...}` placeholders,
+    /// newlines, or NUL bytes.
     pub fn parse(token: &str) -> Result<Self, String> {
         if token == Self::CATALOG_HOLE {
             return Ok(Self::Catalog);
@@ -353,7 +294,7 @@ impl TemplateArg {
     }
 }
 
-/// The immutable declaration a campaign is bound to.
+/// Immutable campaign declaration sealed by [`Manifest::digest`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Manifest {
     pub campaign: String,
@@ -366,19 +307,18 @@ pub struct Manifest {
     pub primary_catalog: String,
     pub primary_metric: Metric,
     pub affected_regimes: BTreeSet<String>,
-    /// The guardrail suite as it stood when this campaign was declared.
+    /// Guardrail catalog suite captured when the campaign was declared.
     pub catalogs: Vec<CampaignCatalog>,
-    /// Materially different supported modes. Only Tier 1 requires one pair per
-    /// mode; other tiers carry it for the record.
+    /// Supported execution modes; Tier 1 requires at least one observation per declared mode.
     #[serde(default)]
     pub modes: Vec<String>,
     pub minimum_useful_effect_pct: f64,
     pub guardrail_ceilings_pct: BTreeMap<Metric, f64>,
     pub escalation_ladder: Vec<usize>,
-    /// A/A wall acceptance band, expressed as a percentage on either side of one.
+    /// A/A wall-time acceptance band, as a percentage on either side of `1.0`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub calibration_wall_tolerance_pct: Option<f64>,
-    /// Untimed executions of each arm before measuring, including on resume.
+    /// Untimed warm-up executions per arm run before measuring and on resume.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub warmup_runs_per_arm: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -390,60 +330,45 @@ pub struct Manifest {
     pub build: BuildProfile,
     pub machine: Machine,
     pub arms: Arms,
-    /// The inputs this campaign measures over. Empty is legal only for a
-    /// campaign that measures nothing, which no verdict-bearing one does.
+    /// Sealed workload inputs; must be non-empty for adjudication.
     #[serde(default)]
     pub workload: Vec<WorkloadInput>,
-    /// Which prepared artifact each catalog executes against.
-    ///
-    /// Empty for direct-input campaigns and campaigns written before the
-    /// corpus template hole existed. Omitted when empty so adding the field
-    /// does not move archived manifest digests.
+    /// Mapping from catalog path to prepared artifact path; omitted during serialization when
+    /// empty to preserve archived manifest digests.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub catalog_corpora: BTreeMap<String, String>,
-    /// The worker pool every run is executed with.
-    ///
-    /// `None` for a campaign declared before this field existed. Sealed
-    /// rather than recorded per observation because it is a property of the
-    /// campaign, and because occupancy is meaningless if it moved mid-run.
+    /// Worker pool size sealed for all runs, or `None` when omitted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workers: Option<u32>,
-    /// How each run's output reaches the hasher.
+    /// Method used to hash each run's output.
     #[serde(default, skip_serializing_if = "OutputCapture::is_default")]
     pub output_capture: OutputCapture,
-    /// The command every run executes, with the per-run holes named.
-    ///
-    /// Empty only for a campaign declared before this field existed. `declare`
-    /// requires one; `record` skips the comparison when it is absent, so the
-    /// archived campaigns stay adjudicable. Skipped when empty so that adding
-    /// this field moved no archived manifest digest.
+    /// Sealed command template; omitted during serialization when empty, in which case command
+    /// checking is skipped.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub command_template: Vec<TemplateArg>,
 }
 
 impl Manifest {
-    /// The manifest's own BLAKE3 digest.
+    /// Unkeyed BLAKE3 digest over canonical JSON encoding (struct fields in declaration order,
+    /// ordered maps and sets).
     ///
-    /// Unkeyed BLAKE3 over the canonical JSON encoding, which is the same
-    /// primitive the V1 artifact format already authenticates components with.
-    /// Determinism comes from the encoding: struct fields serialize in
-    /// declaration order, and every map and set here is ordered.
-    ///
-    /// `None` when the manifest cannot be encoded. Returning `Option` makes a
-    /// newly unencodable field surface as [`Refusal::ManifestNotDigestible`]
-    /// instead of a panic. This does *not* catch a non-finite number: the
-    /// encoder writes those as null, which is why
-    /// [`Refusal::NonFiniteThreshold`] is a separate check.
+    /// Returns `None` if serialization fails so callers surface [`Refusal::ManifestNotDigestible`].
+    /// Non-finite floats serialize as JSON `null` and are checked separately by
+    /// [`Refusal::NonFiniteThreshold`].
     #[must_use]
     pub fn digest(&self) -> Option<String> {
         let canonical = serde_json::to_vec(self).ok()?;
         Some(format!("blake3:{}", blake3::hash(&canonical).to_hex()))
     }
 
-    /// The exact argv this campaign's template says `catalog` must be run with.
+    /// Reconstructs the sealed argv for `catalog`, or returns `Ok(None)` when `command_template`
+    /// is empty.
     ///
-    /// `None` when no template was sealed, which is a campaign declared before
-    /// the field existed and the one case where the command cannot be checked.
+    /// # Errors
+    ///
+    /// Returns [`TemplateResolutionError::CorpusNotMapped`] when `command_template` contains
+    /// `{corpus}` and `catalog` has no entry in `catalog_corpora`.
     pub fn expected_argv(
         &self,
         catalog: &str,
@@ -479,11 +404,10 @@ impl Manifest {
     }
 }
 
-/// Why a sealed command cannot be reconstructed for one catalog.
+/// Error returned when a sealed command template cannot be resolved for a catalog.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TemplateResolutionError {
-    /// The command contains `{corpus}`, but the manifest assigns none to this
-    /// catalog.
+    /// `command_template` contains `{corpus}`, but `catalog_corpora` has no entry for `catalog`.
     CorpusNotMapped { catalog: String },
 }
 
@@ -492,7 +416,7 @@ impl std::fmt::Display for TemplateResolutionError {
         match self {
             Self::CorpusNotMapped { catalog } => write!(
                 formatter,
-                "the sealed command needs a prepared corpus for {catalog}, but the manifest \
+                "sealed command requires a prepared corpus for {catalog}, but the manifest \
                  maps none"
             ),
         }
@@ -501,33 +425,23 @@ impl std::fmt::Display for TemplateResolutionError {
 
 impl std::error::Error for TemplateResolutionError {}
 
-/// One measured run.
+/// One recorded execution run.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Observation {
-    /// Copy of the manifest digest this run was bound to.
+    /// Manifest digest that this observation is bound to.
     pub manifest_digest: String,
-    /// What the block actually executed: resolved argv, allowlisted
-    /// environment, affinity, workers, the rehashed binary, the freshly
-    /// observed input digests, and the machine fingerprint.
-    ///
-    /// Arm-specific by construction, because it covers the binary. It can
-    /// therefore only ever be compared *within* one arm.
+    /// Arm-specific digest of argv, allowlisted environment, affinity, workers, rehashed binary,
+    /// observed input digests, and machine identity; comparable only within one arm.
     pub exec_fingerprint: String,
-    /// The same, minus the binary: everything both arms must have shared.
-    ///
-    /// This is the half `exec_fingerprint` cannot check. A one-pair screen
-    /// runs A once and B once, so two differing `exec_fingerprint` values are
-    /// expected and prove nothing — an input edited between the two arms
-    /// would pass unnoticed. Output parity is not a substitute: different
-    /// inputs can yield identical matches at very different cost.
+    /// Cross-arm digest covering everything in `exec_fingerprint` except the arm binary.
     #[serde(default)]
     pub input_fingerprint: String,
-    /// Digest of the run's output with `RUN_VARIANT_FIELDS` neutralized.
+    /// Digest of run output with `RUN_VARIANT_FIELDS` neutralized.
     pub output_digest: String,
     pub catalog: String,
     pub arm: ArmId,
     pub block: usize,
-    /// Position within the block, `0..4` for a block and `0..2` for a screen.
+    /// Position within the block: `0..4` for a full block and `0..2` for a screen pair.
     pub order: usize,
     pub mode: Option<String>,
     pub ok: bool,
@@ -547,39 +461,28 @@ impl Observation {
     }
 }
 
-/// One post-hoc choice of primary metric.
-///
-/// Unsealed on purpose: a selection is made *after* the manifest is sealed,
-/// and pretending otherwise would be the lie the seal exists to prevent.
+/// Unsealed post-hoc primary-metric selection appended after sealing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MetricSelection {
     pub metric: Metric,
-    /// Why. Required and non-blank, because a selection without a stated
-    /// reason is exactly the artifact this log exists to make visible.
+    /// Required non-blank rationale for the selection.
     pub reason: String,
 }
 
-/// A campaign file.
+/// Campaign manifest, seal digest, observations, and post-hoc metric selections.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Campaign {
     pub manifest: Manifest,
     pub manifest_digest: String,
     pub observations: Vec<Observation>,
-    /// Append-only record of every post-hoc primary-metric change.
-    ///
-    /// Audit only. It does **not** widen the alpha budget, because the budget
-    /// already covers the whole metric family: `build_streams` computes an
-    /// interval for every [`Metric::VERDICT_BEARING`] on every catalog and
-    /// `verdict` prints all of them, so the family is inspected whether or not
-    /// anything is recorded here. Pricing recorded selections would charge for
-    /// the wrong event and would count transitions rather than hypotheses —
-    /// `wall -> user -> wall` is two hypotheses, not three.
+    /// Append-only audit log of post-hoc primary-metric changes; does not alter the alpha budget,
+    /// which already covers all [`Metric::VERDICT_BEARING`] metrics.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub selections: Vec<MetricSelection>,
 }
 
 impl Campaign {
-    /// Check the sealed manifest and each run's link to it, including unfinished blocks.
+    /// Verifies the manifest digest and every observation's `manifest_digest` link.
     pub fn verify_seal(&self) -> Result<(), Refusal> {
         let recomputed = self
             .manifest
@@ -602,7 +505,7 @@ impl Campaign {
         Ok(())
     }
 
-    /// The metric the verdict turns on: the last selection, or the sealed one.
+    /// Returns the last post-hoc metric selection, or `manifest.primary_metric` if none exist.
     #[must_use]
     pub fn effective_primary_metric(&self) -> Metric {
         self.selections
@@ -610,19 +513,8 @@ impl Campaign {
             .map_or(self.manifest.primary_metric, |selection| selection.metric)
     }
 
-    /// The number of simultaneous decisions the alpha budget is split across.
-    ///
-    /// `ladder x |VERDICT_BEARING|`. The ladder prices *escalation*: each rung
-    /// is another look at the same data. The metric family prices *selection*:
-    /// every verdict-bearing metric is computed and printed on every run, so
-    /// an operator choosing between them after seeing the report is choosing
-    /// from a family of that size, whatever they declared beforehand.
-    ///
-    /// Guardrail streams share the same widened value. They are not priced
-    /// separately because guardrail multiplicity errs toward *blocking* — a
-    /// wider interval makes `RejectGuardrail` rarer and `UnresolvedGuardrail`
-    /// commoner, so it costs escalation rather than validity. One critical
-    /// value per campaign is a conservative simplification, and stated as one.
+    /// Number of simultaneous decisions in the Bonferroni alpha budget:
+    /// `escalation_ladder.len().max(1) * Metric::VERDICT_BEARING.len()`.
     #[must_use]
     pub fn decisions(&self) -> usize {
         self.manifest
@@ -633,18 +525,14 @@ impl Campaign {
     }
 }
 
-/// Record a post-hoc primary-metric selection.
+/// Appends a post-hoc primary-metric selection without resealing the manifest.
 ///
-/// Separate from [`adjudicate`], which stays pure. Nothing about the campaign
-/// is resealed: the manifest still says what was declared, and the report
-/// names both.
+/// Separate from [`adjudicate`], which does not mutate the campaign.
 ///
 /// # Errors
 ///
-/// Returns a seal error if the manifest or any run has a mismatched digest.
-/// [`Refusal::SelectionRepeatsMetric`] when the metric is already in force —
-/// nothing was learned. [`Refusal::SelectionReasonEmpty`] when `--reason` is
-/// blank.
+/// Returns a seal [`Refusal`] if verification fails, [`Refusal::SelectionReasonEmpty`] if `reason`
+/// is blank, or [`Refusal::SelectionRepeatsMetric`] if `metric` is already active.
 pub fn reselect(campaign: &mut Campaign, metric: Metric, reason: &str) -> Result<(), Refusal> {
     campaign.verify_seal()?;
     if reason.trim().is_empty() {
@@ -660,15 +548,11 @@ pub fn reselect(campaign: &mut Campaign, metric: Metric, reason: &str) -> Result
     Ok(())
 }
 
-/// Write a campaign atomically.
-///
-/// Temporary file plus rename, because this file is the campaign's *only*
-/// record. Overwriting it in place means an interruption mid-write destroys
-/// every block measured so far, and those cost minutes each.
+/// Writes `campaign` as pretty JSON via a temporary sibling file and atomic rename.
 ///
 /// # Errors
 ///
-/// When the campaign cannot be encoded, or the write or rename fails.
+/// Returns an I/O error if serialization, writing, or renaming fails.
 pub fn write(path: &std::path::Path, campaign: &Campaign) -> Result<(), std::io::Error> {
     let rendered = serde_json::to_vec_pretty(campaign)?;
     let temporary = path.with_extension("json.writing");
@@ -676,25 +560,10 @@ pub fn write(path: &std::path::Path, campaign: &Campaign) -> Result<(), std::io:
     std::fs::rename(&temporary, path)
 }
 
-/// Average CPU occupancy relative to the declared worker count.
+/// Average arm-A CPU occupancy per catalog: `mean(user) / (mean(wall) * workers)`.
 ///
-/// `mean(user) / (mean(wall) * workers)` over one catalog's arm-A runs.
-///
-/// It is **not** an Amdahl bound and must not be reported as one. `user`
-/// includes the main thread and any non-pool threads, so the numerator is not
-/// the pool's work; CPU and I/O overlap, so a value below 1 does not mean the
-/// remainder is serial; removed CPU work need not be spread evenly across
-/// workers; and a change that reduces contention can move wall by more than
-/// any linear projection allows.
-///
-/// What it is good for is planning. `minimum_useful_effect_pct / occupancy`
-/// estimates the user-time reduction a declared wall effect implies, which is
-/// the number an operator wants before choosing `--primary-metric`. The first
-/// campaign run through this tooling declared `wall` on a workload at 0.47 and
-/// spent a whole suite discovering that.
-///
-/// Empty when the campaign seals no worker count, which is the one case where
-/// the quantity has no denominator.
+/// Returns an empty map when `manifest.workers` is `None` or `0`. This ratio is not an Amdahl
+/// bound because `user` includes non-pool threads and CPU overlaps with I/O.
 #[must_use]
 pub fn worker_normalized_cpu_occupancy(campaign: &Campaign) -> BTreeMap<String, f64> {
     let Some(workers) = campaign.manifest.workers else {
@@ -726,18 +595,9 @@ pub fn worker_normalized_cpu_occupancy(campaign: &Campaign) -> BTreeMap<String, 
         .collect()
 }
 
-/// What a declared wall effect implies about user time, as a sentence.
-///
-/// Two tiers, and only the first is a claim. When the implied reduction
-/// exceeds 100% of user time it follows from the definition that no CPU-only
-/// change reaches the bar, and that is stated firmly. Below that the estimate
-/// is printed with the occupancy beside it and no judgement is attached —
-/// the campaign this tooling was built from removed 13.3% of user time, which
-/// an earlier and more confident version of this rule would have called out
-/// of reach.
-///
-/// `None` when the primary metric is not wall, or the primary catalog's
-/// occupancy is unknown.
+/// Formats a planning note estimating the user-time reduction implied by
+/// `minimum_useful_effect_pct / occupancy`, or `None` if `manifest.primary_metric != Metric::Wall`
+/// or primary occupancy is unavailable.
 #[must_use]
 pub fn wall_planning_estimate(campaign: &Campaign) -> Option<String> {
     let manifest = &campaign.manifest;
@@ -766,92 +626,84 @@ pub fn wall_planning_estimate(campaign: &Campaign) -> Option<String> {
     })
 }
 
-/// Why a campaign cannot be adjudicated.
-///
-/// Distinct from every verdict, and returned before any arithmetic runs.
+/// Validation failure preventing campaign adjudication.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refusal {
     InvalidCalibration,
-    /// A run the orchestrator itself marked failed, or a nonsense measurement.
+    /// An observation failed (`!ok`) or contains a non-positive or non-finite measurement.
     FailedRun {
         catalog: String,
         block: usize,
     },
-    /// An observation is bound to a different manifest than the one it sits
-    /// beside — the manifest was edited after the fact.
+    /// An observation's `manifest_digest` differs from the campaign's `manifest_digest`.
     ManifestDigestMismatch {
         catalog: String,
         found: String,
     },
-    /// The recorded digest is not the digest of the manifest beside it. The
-    /// manifest was edited after it was declared, so nothing it says about
-    /// what was measured can be trusted.
+    /// Recomputed manifest digest differs from the recorded `manifest_digest`.
     ManifestAltered {
         recorded: String,
         recomputed: String,
     },
-    /// The manifest cannot be encoded, so it cannot be digested.
+    /// The manifest failed JSON serialization.
     ManifestNotDigestible,
-    /// A bar the verdict is measured against is not a finite number. Every
-    /// comparison against it would be false, so the campaign would adjudicate
-    /// confidently and wrongly.
+    /// A threshold field (`minimum_useful_effect_pct`, guardrail ceiling, or `target.below`) is
+    /// non-finite.
     NonFiniteThreshold {
         field: String,
     },
-    /// Two runs of the same catalog and arm executed different things.
+    /// Observations for the same catalog and arm have differing `exec_fingerprint` values.
     ExecFingerprintDiffers {
         catalog: String,
         arm: ArmId,
     },
-    /// Two runs of the same catalog saw different inputs, command lines,
-    /// environments or machines — including across the two arms, which is the
-    /// comparison `ExecFingerprintDiffers` structurally cannot make.
+    /// Observations for the same catalog have differing `input_fingerprint` values.
     InputFingerprintDiffers {
         catalog: String,
     },
-    /// A campaign that measures a workload must say which one.
+    /// `manifest.workload` is empty.
     WorkloadNotDeclared,
-    /// A catalog's arms disagree on output, so parity does not hold.
+    /// Observations for the same catalog produced more than one distinct `output_digest`.
     OutputParityBroken {
         catalog: String,
         digests: usize,
     },
-    /// Unequal run counts, or an ordering that is not balanced.
+    /// A block's arm sequence is not a balanced ABBA/BAAB block or A/B screen pair.
     UnbalancedArms {
         catalog: String,
         block: usize,
     },
-    /// A catalog has fewer blocks or screen pairs than its tier requires.
+    /// A catalog has fewer completed units than required by its tier.
     CoverageShort {
         catalog: String,
         required: usize,
         found: usize,
     },
-    /// A catalog in the descriptor set was never measured.
+    /// A catalog in `manifest.catalogs` has no observations.
     CatalogNotMeasured {
         catalog: String,
     },
-    /// The ladder is absent, non-increasing, or starts below the tier floor.
+    /// `escalation_ladder` is empty, not strictly increasing, or starts below the tier floor.
     InvalidLadder {
         ladder: Vec<usize>,
     },
-    /// The arms were not built in the shipping release configuration.
+    /// `manifest.build.profile` is not `"release"`.
     NotAReleaseBuild {
         profile: String,
     },
-    /// The bound was named but the profile that named it was not recorded.
+    /// `manifest.profile_evidence` is absent or blank.
     BoundWithoutProfileEvidence,
-    /// Reselecting the metric already in force. Nothing was learned.
+    /// A reselection specifies the currently active primary metric.
     SelectionRepeatsMetric {
         metric: Metric,
     },
-    /// A selection was recorded with an empty reason.
+    /// A reselection has a blank reason.
     SelectionReasonEmpty,
-    /// Tier 1 declared a mode it never measured.
+    /// A mode declared in Tier 1 `manifest.modes` has no observations.
     ModeNotMeasured {
         mode: String,
     },
-    /// The primary catalog is not in the descriptor set.
+    /// `manifest.primary_catalog` is not listed in `manifest.catalogs`.
     UnknownPrimaryCatalog {
         catalog: String,
     },
@@ -866,7 +718,7 @@ impl std::fmt::Display for Refusal {
             ),
             Self::FailedRun { catalog, block } => write!(
                 formatter,
-                "{catalog} block {block} contains a failed or nonsense run; \
+                "{catalog} block {block} contains a failed or invalid run; \
                  a campaign with a broken run is not adjudicated"
             ),
             Self::ManifestAltered {
@@ -943,23 +795,20 @@ impl std::fmt::Display for Refusal {
             ),
             Self::BoundWithoutProfileEvidence => write!(
                 formatter,
-                "the named bound has no recorded profile evidence, so nothing \
-                 says the bound was measured rather than guessed"
+                "the named bound has no recorded profile evidence"
             ),
             Self::SelectionRepeatsMetric { metric } => write!(
                 formatter,
-                "{} is already the primary metric, so reselecting it learns nothing",
+                "{} is already the active primary metric",
                 metric.name()
             ),
             Self::SelectionReasonEmpty => write!(
                 formatter,
-                "a metric reselection must say why. The reason is what makes the choice \
-                 auditable rather than merely recorded."
+                "a metric reselection requires a non-blank reason"
             ),
-            Self::ModeNotMeasured { mode } => write!(
-                formatter,
-                "tier 1 declared mode {mode} but never measured it"
-            ),
+            Self::ModeNotMeasured { mode } => {
+                write!(formatter, "tier 1 mode {mode} has no recorded observations")
+            }
             Self::UnknownPrimaryCatalog { catalog } => write!(
                 formatter,
                 "the primary catalog {catalog} is not in the guardrail suite"
@@ -968,12 +817,12 @@ impl std::fmt::Display for Refusal {
     }
 }
 
-/// What a campaign owes a catalog.
+/// Required measurement coverage for a catalog.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Coverage {
-    /// Full paired blocks, which yield an interval.
+    /// Paired ABBA blocks yielding a confidence interval.
     Blocks(usize),
-    /// A single fresh-process A/B pair, which yields a point estimate only.
+    /// Single fresh-process A/B pair yielding a point estimate only.
     ScreenPair,
 }
 
@@ -987,13 +836,9 @@ impl Coverage {
     }
 }
 
-/// What `catalog` owes under `manifest`. A/A calibration uses its fixed sample size.
+/// Required coverage for `catalog` under `manifest`, per `docs/PERFORMANCE_REQUIREMENTS.md`.
 ///
-/// The contract in `docs/PERFORMANCE_REQUIREMENTS.md` gives Tier 2 three
-/// blocks on the primary and on every catalog whose regime the change can
-/// affect, and **one fresh-process paired guardrail** on the rest. Requiring
-/// blocks everywhere would contradict it and make Tier 2 far more expensive,
-/// which is the opposite of what this tooling is for.
+/// A/A calibration uses its fixed ladder block count.
 #[must_use]
 pub fn required_coverage(manifest: &Manifest, catalog: &CampaignCatalog) -> Coverage {
     if manifest.calibration_wall_tolerance_pct.is_some()
@@ -1008,8 +853,6 @@ pub fn required_coverage(manifest: &Manifest, catalog: &CampaignCatalog) -> Cove
         .any(|regime| manifest.affected_regimes.contains(regime));
 
     match manifest.tier {
-        // Every Tier 1 measurement is a screen pair, one per mode, so a Tier 1
-        // campaign never reports an interval.
         Tier::One => Coverage::ScreenPair,
         Tier::Two => {
             if is_primary || is_affected {
@@ -1030,7 +873,7 @@ pub fn required_coverage(manifest: &Manifest, catalog: &CampaignCatalog) -> Cove
     }
 }
 
-/// Returns two runs for block zero of a screen-pair catalog, and four for every other block.
+/// Returns `2` for block 0 of a screen-pair catalog and `4` for every other block.
 #[must_use]
 pub fn block_width(manifest: &Manifest, catalog: &str, index: usize) -> usize {
     let screened = manifest
@@ -1041,30 +884,24 @@ pub fn block_width(manifest: &Manifest, catalog: &str, index: usize) -> usize {
     if screened && index == 0 { 2 } else { 4 }
 }
 
-/// What a catalog has finished and what it is part-way through.
+/// Per-catalog completion state and next expected `(block, order)` position.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Progress {
-    /// Whether the two-run screen at block 0 is complete. Always `false` for a
-    /// catalog whose coverage is blocks from the start.
+    /// `true` once the two-run screen at block 0 is complete; always `false` for block-coverage
+    /// catalogs.
     pub screened: bool,
-    /// Complete four-run blocks. **Only these count toward a ladder rung**: a
-    /// screen is what triggered promotion, not one of the blocks the rung
-    /// asks for.
+    /// Completed four-run blocks; only these count toward escalation ladder rungs.
     pub blocks: usize,
-    /// Runs recorded in the unit currently in progress; `0` when none is.
+    /// Runs recorded in the current incomplete unit, or `0` if none.
     pub partial_runs: usize,
-    /// The `(block, order)` this catalog's next run must carry.
+    /// Expected `(block, order)` for the next recorded observation.
     pub next: (usize, usize),
-    /// How many runs the block at `next.0` holds.
+    /// Total runs in block `next.0` (`2` or `4`).
     pub next_width: usize,
 }
 
-/// Where a catalog left off.
-///
-/// Walks block indices in order, each against its own width, and stops at the
-/// first incomplete one. Counting distinct block numbers instead treats a
-/// block with one run in it as recorded, which leaves it permanently
-/// unbalanced.
+/// Computes completion progress for `catalog` by scanning block indices in order until the first
+/// incomplete block.
 #[must_use]
 pub fn progress(campaign: &Campaign, catalog: &str) -> Progress {
     let manifest = &campaign.manifest;
@@ -1097,25 +934,23 @@ pub fn progress(campaign: &Campaign, catalog: &str) -> Progress {
     }
 }
 
-/// The outcome for one catalog and metric.
+/// Adjudication outcome for one `(catalog, metric)` stream.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StreamOutcome {
-    /// Interval entirely at or beyond the ceiling.
+    /// Confidence interval lies entirely at or above the guardrail ceiling.
     RejectGuardrail,
-    /// Interval admits a regression past the ceiling.
+    /// Confidence interval extends above the guardrail ceiling.
     UnresolvedGuardrail,
-    /// A screen pair's point estimate is over the ceiling. Never a rejection:
-    /// a screen has no interval, so the interval-based rule cannot be applied
-    /// to it, and the catalog joins the ladder instead.
+    /// Screen-pair point estimate exceeds the guardrail ceiling; promotes the catalog to blocks
+    /// rather than rejecting.
     EscalateGuardrail,
-    /// A screen pair under its ceiling. **Not** a verdict backed by an
-    /// interval, and marked as such wherever it is reported.
+    /// Screen-pair point estimate is within the guardrail ceiling (no confidence interval).
     Screened,
-    /// Within its ceiling, with an interval behind it.
+    /// Confidence interval lies within the guardrail ceiling.
     Within,
 }
 
-/// A per-catalog, per-metric result.
+/// Adjudicated effect and outcome for one `(catalog, metric)` stream.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Stream {
     pub catalog: String,
@@ -1124,32 +959,29 @@ pub struct Stream {
     pub outcome: StreamOutcome,
 }
 
-/// The campaign verdict.
+/// Campaign adjudication verdict.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Verdict {
-    /// Primary interval entirely at or beyond the minimum useful effect.
+    /// Primary interval lies at or below the minimum useful effect ratio.
     Win,
-    /// A `Win` that a guardrail's escalation unblocked. Discharged by a fresh,
-    /// fixed-size confirmation campaign, never by more blocks here.
+    /// Primary interval cleared its bar after a guardrail that blocked an earlier look cleared
+    /// on escalation; requires a fresh fixed-size confirmation campaign.
     WinPendingConfirmation { unblocked_by: String },
-    /// Primary interval entirely on the worse side of parity.
+    /// Primary interval lies entirely at or above parity (`1.0`).
     RevertPrimaryRegressed,
-    /// Primary interval entirely better than parity but short of the minimum.
+    /// Primary interval lies below parity (`1.0`) but above the minimum useful effect ratio.
     RevertBelowMinimum,
-    /// Primary interval straddles a landmark.
+    /// Primary interval straddles a decision boundary before the last ladder rung.
     Inconclusive,
-    /// Unresolved at the ladder's end. Stop: the answer is a redesign or a
-    /// larger effect, not more blocks.
+    /// Primary or guardrail interval remains unresolved at the last ladder rung.
     InconclusiveExhausted,
-    /// A guardrail is definitely past its ceiling.
+    /// A guardrail interval lies at or above its ceiling.
     RejectGuardrail { catalog: String, metric: Metric },
-    /// A guardrail's interval admits a regression past its ceiling.
+    /// A guardrail interval extends above its ceiling before the last ladder rung.
     UnresolvedGuardrail { catalog: String, metric: Metric },
-    /// A guardrail's screen pair is over its ceiling, with no interval behind
-    /// it. Promote that catalog to blocks; it can be neither cleared nor
-    /// rejected as it stands.
+    /// A guardrail screen-pair point estimate exceeds its ceiling; promote that catalog to blocks.
     EscalateGuardrail { catalog: String, metric: Metric },
-    /// Tier 1 did not clear its decisive bar on every mode.
+    /// Tier 1 screen ratio did not clear the 20% improvement threshold.
     NotDecisive,
 }
 
@@ -1157,15 +989,12 @@ pub enum Verdict {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ExternallyPaced {
     pub catalog: String,
-    /// The wall estimate, whose interval admits parity.
+    /// Wall-time effect whose interval includes `1.0`.
     pub wall: Effect,
-    /// The user estimate, whose interval excludes parity on the better side.
+    /// User-time effect whose interval lies strictly below `1.0`.
     pub user: Effect,
 }
 
-/// Find every catalog whose wall is paced by something outside the process.
-///
-/// Screens are skipped: a point estimate has no interval to disagree with.
 fn externally_paced(streams: &[Stream]) -> Vec<ExternallyPaced> {
     let mut flagged = Vec::new();
     let mut catalogs: Vec<&str> = streams.iter().map(|s| s.catalog.as_str()).collect();
@@ -1183,10 +1012,6 @@ fn externally_paced(streams: &[Stream]) -> Vec<ExternallyPaced> {
         if wall.is_screen() || user.is_screen() {
             continue;
         }
-        // Wall saw nothing: its interval still admits parity. User saw a real
-        // improvement: its whole interval is on the better side. Only the
-        // improving direction is flagged — a user *regression* alongside flat
-        // wall is a different phenomenon and not this one.
         if wall.low <= 1.0 && 1.0 <= wall.high && user.high < 1.0 {
             flagged.push(ExternallyPaced {
                 catalog: catalog.to_owned(),
@@ -1198,46 +1023,35 @@ fn externally_paced(streams: &[Stream]) -> Vec<ExternallyPaced> {
     flagged
 }
 
-/// A complete adjudication.
+/// Complete adjudication result for a validated campaign.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Adjudication {
     pub calibration: crate::calibration::CalibrationAssessment,
     pub verdict: Verdict,
     pub streams: Vec<Stream>,
-    /// Equal-weight geometric mean over substantive catalogs on the primary
-    /// metric. `None` when no substantive catalog produced an estimate.
+    /// Equal-weight geometric mean over substantive catalogs on `primary_metric`, or `None` if no
+    /// substantive catalog produced an estimate.
     pub aggregate: Option<f64>,
-    /// Whether any component of the aggregate is a screen rather than an
-    /// interval. An aggregate mixing three-block estimates with one-pair
-    /// screens is as strong as its weakest component.
+    /// `true` if any ratio included in `aggregate` came from a screen pair rather than blocks.
     pub aggregate_includes_screens: bool,
-    /// Which ladder look this adjudication ran at, one-based.
-    ///
-    /// Derived from the primary catalog's block count against the ladder, and
-    /// **not** the ladder's length. The two are different quantities that an
-    /// earlier version conflated: the ladder length is Bonferroni's `K` and is
-    /// fixed for the whole campaign, while the look is where this campaign has
-    /// reached. Conflating them made `InconclusiveExhausted` unreachable.
+    /// One-based ladder look reached by the primary catalog's block count.
     pub look: usize,
-    /// The declared ladder length.
+    /// Declared escalation ladder length.
     pub looks: usize,
-    /// Bonferroni's `K`: `looks x |VERDICT_BEARING|`.
+    /// Simultaneous decisions priced by Bonferroni (`looks * Metric::VERDICT_BEARING.len()`).
     pub decisions: usize,
-    /// The metric the verdict turned on — the sealed one unless a reselection
-    /// was recorded.
+    /// Effective primary metric evaluated for `verdict`.
     pub primary_metric: Metric,
-    /// `Some` only when the manifest declared a target.
+    /// `Some` when `manifest.target` is declared.
     pub target_met: Option<bool>,
-    /// Catalogs whose wall is paced by something outside the process. See
-    /// [`ExternallyPaced`]. Empty on a campaign whose rig measured what it
-    /// meant to.
+    /// Catalogs flagged as externally paced; see [`ExternallyPaced`].
     pub externally_paced: Vec<ExternallyPaced>,
 }
 
 #[expect(
     clippy::too_many_lines,
-    reason = "the refusal sequence is one contract read in order; splitting it \
-              across helpers would hide the order that makes it checkable"
+    reason = "validation checks run in contract order; splitting them across helpers would \
+              obscure precedence"
 )]
 fn check_refusals(
     campaign: &Campaign,
@@ -1248,9 +1062,6 @@ fn check_refusals(
 
     campaign.verify_seal()?;
 
-    // Every bar a verdict is measured against must be a number. Checked here
-    // rather than at each comparison, because a NaN bar fails silently: the
-    // encoding writes it as null and every `<=` against it is false.
     if !manifest.minimum_useful_effect_pct.is_finite() {
         return Err(Refusal::NonFiniteThreshold {
             field: "minimum_useful_effect_pct".to_owned(),
@@ -1271,8 +1082,6 @@ fn check_refusals(
         });
     }
 
-    // The loop's own discipline first: a campaign that cannot name its bound,
-    // or was built unoptimized, is invalid regardless of what it measured.
     if manifest.build.profile != "release" {
         return Err(Refusal::NotAReleaseBuild {
             profile: manifest.build.profile.clone(),
@@ -1322,9 +1131,6 @@ fn check_refusals(
     }
 
     for (catalog, blocks) in grouped {
-        // One execution identity per arm: the same command, binary, inputs and
-        // machine across every block. Argv alone would not catch an edited
-        // catalog, which is why the fingerprint covers observed digests.
         let mut per_arm: BTreeMap<ArmId, BTreeSet<&str>> = BTreeMap::new();
         let mut outputs: BTreeSet<&str> = BTreeSet::new();
         let mut inputs: BTreeSet<&str> = BTreeSet::new();
@@ -1336,10 +1142,6 @@ fn check_refusals(
             outputs.insert(observation.output_digest.as_str());
             inputs.insert(observation.input_fingerprint.as_str());
         }
-        // Across **both** arms. This is the comparison the exec fingerprint
-        // cannot make, because it covers the binary and so differs by arm by
-        // construction — leaving a one-pair screen with no cross-arm identity
-        // check at all.
         if inputs.len() > 1 {
             return Err(Refusal::InputFingerprintDiffers {
                 catalog: catalog.clone(),
@@ -1353,7 +1155,6 @@ fn check_refusals(
                 });
             }
         }
-        // Output parity is derived from the digests rather than self-asserted.
         if outputs.len() > 1 {
             return Err(Refusal::OutputParityBroken {
                 catalog: catalog.clone(),
@@ -1440,11 +1241,7 @@ fn blocks_for(observations: &BTreeMap<usize, Vec<&Observation>>, metric: Metric)
             .filter(|observation| observation.arm == ArmId::B)
             .map(|observation| observation.metric(metric))
             .collect();
-        // Once a catalog has been promoted, its original screen no longer
-        // enters the estimate. It is what triggered promotion, not one of the
-        // blocks scheduled for the rung, and mixing an un-drift-corrected pair
-        // into drift-corrected blocks would make the reported block count
-        // mean two different things.
+        // Promoted catalogs exclude the initial two-run screen pair from block estimates.
         if promoted && ordered.len() < 4 {
             continue;
         }
@@ -1453,9 +1250,7 @@ fn blocks_for(observations: &BTreeMap<usize, Vec<&Observation>>, metric: Metric)
                 a: [*a0, *a1],
                 b: [*b0, *b1],
             }),
-            // A screen pair is one A and one B; duplicating each into the
-            // block's two slots leaves the mean, and therefore the ratio,
-            // exactly what the pair measured.
+            // Duplicate the single screen pair into both slots so mean(B) / mean(A) equals b0 / a0.
             ([a0], [b0]) => blocks.push(Block {
                 a: [*a0, *a0],
                 b: [*b0, *b0],
@@ -1506,13 +1301,11 @@ pub fn calibration_effect(campaign: &Campaign) -> Result<crate::stats::Effect, R
         .map_err(|_| Refusal::InvalidCalibration)
 }
 
-/// Adjudicate `campaign`.
+/// Validates `campaign` and computes its [`Adjudication`].
 ///
 /// # Errors
 ///
-/// [`Refusal`] when the campaign's own validity conditions fail. No verdict is
-/// produced in that case, which is the whole point: an invalid campaign must
-/// not yield a confident answer.
+/// Returns [`Refusal`] when manifest, seal, coverage, parity, or calibration preconditions fail.
 pub fn adjudicate(campaign: &Campaign) -> Result<Adjudication, Refusal> {
     if campaign.manifest.calibration_wall_tolerance_pct.is_some() {
         return Err(Refusal::InvalidCalibration);
@@ -1532,15 +1325,11 @@ pub fn adjudicate(campaign: &Campaign) -> Result<Adjudication, Refusal> {
     check_refusals(campaign, &grouped)?;
 
     let looks = manifest.escalation_ladder.len();
-    // The ladder positions the campaign; the decision count prices the
-    // interval. They were one quantity when only escalation was priced.
     let decisions = campaign.decisions();
     let primary_metric = campaign.effective_primary_metric();
     let built = build_streams(manifest, &grouped, decisions, primary_metric, None)?;
     let streams = built.streams;
 
-    // Where this campaign has reached: the highest rung the primary's block
-    // count has met. A campaign resting between rungs counts as the lower one.
     let primary_blocks = streams
         .iter()
         .find(|stream| {
@@ -1577,10 +1366,6 @@ pub fn adjudicate(campaign: &Campaign) -> Result<Adjudication, Refusal> {
             })
             .map(|observation| observation.metric(target.metric))
             .collect();
-        // The **mean** of the candidate arm, which is the statistic a target
-        // declares. This once took the maximum, which silently adjudicated a
-        // stricter contract than the one written down — and a target is a
-        // reason to stop, so the statistic has to be the one the author meant.
         let count = u32::try_from(levels.len()).unwrap_or(u32::MAX);
         count > 0 && levels.iter().sum::<f64>() / f64::from(count) < target.below
     });
@@ -1606,19 +1391,13 @@ pub fn adjudicate(campaign: &Campaign) -> Result<Adjudication, Refusal> {
     })
 }
 
-/// The streams a set of observations produces, plus what feeds the aggregate.
 struct BuiltStreams {
     streams: Vec<Stream>,
     aggregate_ratios: Vec<f64>,
     aggregate_includes_screens: bool,
 }
 
-/// Build every stream, optionally as of an earlier look.
-///
-/// `block_limit` is what makes a campaign's own history replayable: passing
-/// `Some(n)` reconstructs the adjudication that the first `n` blocks would
-/// have produced. Nothing else needs to be stored for that, because a campaign
-/// file is append-only and every observation carries its block index.
+/// Builds streams from blocks with index `< block_limit`, or all blocks when `None`.
 fn build_streams(
     manifest: &Manifest,
     grouped: &BTreeMap<String, BTreeMap<usize, Vec<&Observation>>>,
@@ -1698,19 +1477,8 @@ fn build_streams(
     })
 }
 
-/// The guardrail whose clearing unblocked a win, if one did.
-///
-/// This is an optional-stopping hazard. Continuing to measure a guardrail is
-/// not always conservative:
-/// a guardrail that blocked the verdict at an earlier look and clears at a
-/// later one *unblocks* a win that was previously unavailable. Reporting that
-/// as an ordinary `Win` would launder a stopping rule chosen after seeing the
-/// data.
-///
-/// Detected by replay rather than by stored history: each earlier rung of the
-/// ladder is re-adjudicated from the blocks that existed then, and a guardrail
-/// that was `Reject`, `Unresolved` or `Escalate` at any of them and is clear
-/// now is named.
+/// Returns the first non-primary guardrail that blocked at an earlier ladder rung and cleared at
+/// the current look, detected by replaying each earlier rung.
 fn cleared_by_escalation(
     manifest: &Manifest,
     grouped: &BTreeMap<String, BTreeMap<usize, Vec<&Observation>>>,
@@ -1734,10 +1502,6 @@ fn cleared_by_escalation(
     {
         let earlier = build_streams(manifest, grouped, decisions, primary_metric, Some(*rung))?;
         for stream in &earlier.streams {
-            // Skip only the primary *decision* stream. Every other metric on
-            // that same catalog is a guardrail like any other, and skipping
-            // the whole catalog meant an unresolved peak-RSS on the primary
-            // could clear after escalation and hand back an ordinary `Win`.
             let is_primary_decision = stream.catalog == manifest.primary_catalog
                 && stream.metric == manifest.primary_metric;
             if is_primary_decision || !blocked(stream.outcome) {
@@ -1759,7 +1523,6 @@ fn cleared_by_escalation(
     Ok(None)
 }
 
-/// The precedence order: guardrails outrank the primary, always.
 fn decide(
     manifest: &Manifest,
     primary_metric: Metric,
@@ -1789,15 +1552,7 @@ fn decide(
         }
     }
 
-    // A screen pair over its ceiling is not evidence of a regression and not
-    // evidence against one — it has no interval. It is an unadjudicated
-    // guardrail, so it outranks the primary for the same reason the other
-    // two do. Omitting it let a campaign publish `Win` while its own report
-    // listed the catalog under "Escalation owed".
-    //
-    // Never `InconclusiveExhausted`: escalating a screen means promoting that
-    // catalog from one pair to blocks, which stays available however far the
-    // primary's ladder has advanced.
+    // Screen promotion remains available regardless of the primary catalog's ladder rung.
     for stream in streams {
         if stream.outcome == StreamOutcome::EscalateGuardrail {
             return Verdict::EscalateGuardrail {

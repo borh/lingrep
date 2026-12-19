@@ -7,9 +7,6 @@ use crate::policy_helpers::{
     compile_errors, compile_warnings, matcher_for, published_records, tokens_with_orth,
 };
 
-// --- compile-time acceptance --------------------------------------------------
-
-/// The accepting form: `partition:` is an argument `resolve` takes.
 #[test]
 fn resolve_accepts_a_partition_argument() {
     matcher_for(
@@ -24,7 +21,7 @@ fn resolve_accepts_a_partition_argument() {
 }
 
 #[test]
-fn partition_on_a_non_resolve_verb_is_refused_at_the_key() {
+fn partition_on_a_non_resolve_verb_is_rejected_at_the_key() {
     const SOURCE: &str = "a := [text=あ].\n\
                           b := [text=い].\n\
                           policy\n\
@@ -43,7 +40,7 @@ fn partition_on_a_non_resolve_verb_is_refused_at_the_key() {
 }
 
 #[test]
-fn a_non_string_partition_value_is_refused_at_the_definitions_key() {
+fn a_non_string_partition_value_is_rejected_at_the_definitions_key() {
     const SOURCE: &str = "layer: 3\n\
                           a := [text=あ].\n\
                           layer: \"S2\"\n\
@@ -70,13 +67,8 @@ fn a_non_string_partition_value_is_refused_at_the_definitions_key() {
     );
 }
 
-/// A key no selected definition carries — a typo'd `partition: layr` — makes
-/// every class empty, so the statement is honored and permanently inert. That
-/// is a warning naming the key, in the same register as the empty-subject
-/// warning: the engine executes the statement exactly as written, over
-/// nothing, on every sentence, forever.
 #[test]
-fn a_partition_key_nothing_carries_warns_rather_than_silently_doing_nothing() {
+fn an_unused_partition_key_warns_with_ineffective_policy() {
     let warnings = compile_warnings(
         "layer: \"S1\"\n\
          a := [text=あ].\n\
@@ -97,8 +89,6 @@ fn a_partition_key_nothing_carries_warns_rather_than_silently_doing_nothing() {
     );
 }
 
-/// A partition key present on the catalog is not warned about: the classes
-/// are non-empty, and the statement adjudicates. Control for the test above.
 #[test]
 fn a_carried_partition_key_draws_no_warning() {
     let warnings = compile_warnings(
@@ -118,11 +108,6 @@ fn a_carried_partition_key_draws_no_warning() {
     );
 }
 
-// --- runtime semantics --------------------------------------------------------
-
-/// Two records at the same span in different classes never contest: both
-/// survive a partitioned resolve. The control is the same catalog without
-/// `partition:`, where one drops.
 #[test]
 fn different_classes_never_contest() {
     const PARTITIONED: &str = "layer: \"S1\"\n\
@@ -153,11 +138,8 @@ fn different_classes_never_contest() {
     );
 }
 
-/// Within one class the contest is exactly the unpartitioned contest over that
-/// class: rank decides between overlapping records of the same class.
 #[test]
-fn rank_decides_within_a_class_as_an_unpartitioned_resolve_would() {
-    // `a1` matches あ い (two tokens); `a2` matches い (one token, overlapping).
+fn rank_selects_within_a_class_as_an_unpartitioned_resolve_does() {
     const PARTITIONED: &str = "layer: \"S1\"\n\
                                a1 := [text=あ] [text=い].\n\
                                layer: \"S1\"\n\
@@ -182,16 +164,8 @@ fn rank_decides_within_a_class_as_an_unpartitioned_resolve_would() {
     assert_eq!(partitioned[0].pattern, "a1");
 }
 
-/// A `%group` subject partitions within the subject: classes subdivide the
-/// group's records, and a record outside the group is untouched even at an
-/// overlapping span.
 #[test]
 fn a_group_subject_partitioned_resolve_contests_per_class_within_the_subject() {
-    // In `%g`: `a` (S1, あい), `a2` (S1, い, overlapping `a`), `b` (S2, あ).
-    // Outside: `c` (S1, あい) — same span as `a`, but not selected.
-    // Expected: within `g` class S1 the longest wins (`a` over `a2`); class S2
-    // never contests S1, so `b` survives beside `a`; `c` is not in the
-    // subject and publishes untouched.
     const SOURCE: &str = "layer: \"S1\"\n\
                           groups: [\"g\"]\n\
                           a := [text=あ] [text=い].\n\
@@ -219,9 +193,6 @@ fn a_group_subject_partitioned_resolve_contests_per_class_within_the_subject() {
     );
 }
 
-/// A non-string partition value on a definition **outside** the subject is not
-/// an error: the map is built over the definitions the subject selects, and a
-/// value never read is never judged.
 #[test]
 fn a_non_string_value_outside_the_subject_compiles_clean() {
     matcher_for(
@@ -236,11 +207,6 @@ fn a_non_string_value_outside_the_subject_compiles_clean() {
     );
 }
 
-/// The trace agrees: a keyless record reads `not selected`, not `kept`.
-///
-/// The engine and the trace answer selection separately — a decision of `Keep`
-/// is what both "kept" and "not selected" look like — so without this pin the
-/// trace could claim a contest the record never entered.
 #[test]
 fn a_keyless_record_traces_as_not_selected_by_a_partitioned_resolve() {
     use lingrep_core::fsm::policy_trace::{PolicyTrace, TracedOutcome};
@@ -290,13 +256,8 @@ fn a_keyless_record_traces_as_not_selected_by_a_partitioned_resolve() {
     );
 }
 
-/// A selected definition lacking the key is not selected by the statement: its
-/// records neither contest nor are contested.
 #[test]
 fn a_definition_lacking_the_key_is_not_selected() {
-    // `a` carries `layer`; `keyless` does not. Same span: an unpartitioned
-    // resolve would drop one of them, but `keyless` is outside every class and
-    // `a` has its class to itself.
     const SOURCE: &str = "layer: \"S1\"\n\
                           a := [text=あ].\n\
                           keyless := [text=あ].\n\

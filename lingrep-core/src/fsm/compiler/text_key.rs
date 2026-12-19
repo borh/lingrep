@@ -1,9 +1,8 @@
 //! Attribute-dependent validation and normalization warnings for named sets.
 //!
-//! A `set` declaration is lowered before any reference names the attribute it
-//! is compared with, so the fold of its members is reported at each `text`
-//! reference instead of at the declaration, and the NFC form of its members
-//! is reported once every reference has been read.
+//! Member folding is reported at each `text` reference, and NFC normalization
+//! warnings are emitted after scanning all references unless every reference
+//! compares the set against `surface`.
 
 use super::diagnostic::{CompileError, Diagnostic, DiagnosticCode, DiagnosticSeverity};
 use super::model::ExprTree as _;
@@ -39,11 +38,15 @@ pub(super) fn check_set_references(
             expr,
             relations,
             enhanced_relations,
+            annotation_constraints,
             ..
         } = &definition.body
         {
             scan.label = format!("definition `{}`", definition.name);
             scan.expr(expr)?;
+            for test in annotation_constraints.iter().filter_map(|c| c.peer_test()) {
+                scan.test(test)?;
+            }
             for test in definition.measures.iter().filter_map(|m| m.source.test()) {
                 scan.test(test)?;
             }

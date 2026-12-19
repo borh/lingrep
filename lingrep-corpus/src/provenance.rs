@@ -21,7 +21,6 @@ mod candidate;
 
 const COMPONENT: &str = "provenance.sqlite";
 
-/// Schema of the immutable lingrep provenance component.
 pub(crate) const SCHEMA_VERSION: u32 = 5;
 
 /// Hard application-memory bound for one section-coverage result.
@@ -187,11 +186,8 @@ pub struct ActiveRegion {
     pub end_sentence: u64,
 }
 
-/// One authored section region, as a half-open sentence interval.
-///
-/// Returned as stored. The interval is over **corpus** sentence ordinals, which
-/// are artifact identity and are never renumbered, so a stored span continues
-/// to name the same sentences.
+/// One authored section region as a half-open interval over corpus sentence
+/// ordinals (`first_sentence..end_sentence`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RegionSpanRow {
     pub label: String,
@@ -237,30 +233,9 @@ struct ActiveSpan {
     first_sentence: u64,
 }
 
-/// Commands carried by one hand-off to the recorder.
-///
-/// The unit that crosses the channel is the unit that gets written: two
-/// commands per sentence, so this is exactly one [`PROVENANCE_BATCH_ROWS`]
-/// insert's worth.
-///
-/// Sending one command per call was measured at 930 ns each over 1,047,766
-/// calls — 0.97 s of caller time. Almost none of that is queueing; it is the
-/// futex wake a bounded channel owes a receiver that keeps draining the queue
-/// empty, and the only way to stop paying it that many times is to cross the
-/// boundary that many times fewer.
-///
-/// Batching removes that 0.97 s and 0.07% of the build's instructions; it is
-/// strictly less work for the same bytes.
 const COMMANDS_PER_SEND: usize = PROVENANCE_BATCH_ROWS * 2;
-
-/// Batches in flight between the builder and its recorder.
-///
-/// Batches have command and metadata-byte limits, so queue residency does not
-/// grow with document length. Depth absorbs recorder stalls without collecting
-/// an entire analysis window for every queued command.
 const PROVENANCE_QUEUE_DEPTH: usize = 8;
 
-/// One unit of recorded provenance.
 enum ProvenanceCommand {
     Structure(Box<lingrep_core::corpus::AdmittedCorpusEvent>),
     Sentence(Box<SentenceRecord>),
@@ -268,50 +243,21 @@ enum ProvenanceCommand {
     Finish(AnalysisIdentity),
 }
 
-/// The builder's end of a [`ProvenanceWriter`] running on its own thread.
+/// Builder-side handle to a [`ProvenanceWriter`] running on a dedicated thread
+/// with its own single-threaded Tokio runtime and FIFO command channel.
 ///
-/// Assembling a row is ordered with respect to the caller and needs the
-/// caller's thread, because a row is read off an `AnalyzedInput` the caller
-/// consumes immediately afterwards. *Recording* one — the normalization check,
-/// the analysis-blob encode, the region transitions, and the batched `INSERT`
-/// — is a function of the record plus an append-only position, and needs
-/// nothing from the caller. Measured over a 36 MB corpus, that second half was
-/// 3.74 s of a 6.8 s build loop, more than half of it either compressing a
-/// 200-byte blob or waiting on SQLite.
-///
-/// **Ordering is inherent, not reconstructed.** One producer, one consumer,
-/// one FIFO channel: commands are applied in the order they were sent, which
-/// is exactly the property the single-threaded writer had for free. Region
-/// spans and sentence rows keep their relative order for the same reason.
-///
-/// **Errors travel on the thread's return value.** A recording failure ends
-/// the thread, which disconnects the channel, so the next send fails; the send
-/// answers a disconnect by joining, which surfaces the error the recorder
-/// actually hit.
-///
-/// **The connection never crosses a runtime.** The recorder thread builds its
-/// own current-thread runtime and opens the database inside it, so the sqlx
-/// connection is created, used and closed on one thread. That is also why
-/// [`Self::create`] is not `async`: it waits for the recorder to report the
-/// database open before returning.
-///
-/// **A dropped handle joins.** A cancelled or failed build must not leave the
-/// recorder holding a file inside the staging directory the builder is about
-/// to remove, so `drop` closes the channel and joins.
+/// Dropping the handle closes the channel and joins the recorder thread before
+/// returning, so staging-directory cleanup never races an open database handle.
 pub(crate) struct ProvenanceHandle {
     batches: Option<std::sync::mpsc::SyncSender<Vec<ProvenanceCommand>>>,
-    /// Commands accumulated since the last hand-off. See [`COMMANDS_PER_SEND`].
     pending: Vec<ProvenanceCommand>,
     pending_bytes: usize,
     thread: Option<std::thread::JoinHandle<Result<(), CorpusError>>>,
 }
 
 impl ProvenanceHandle {
-    /// Opens the component on a recorder thread and waits for it to be ready.
-    ///
-    /// `sentence_metadata_keys` is the reader's static declaration of
-    /// sentence-grain metadata keys, recorded so a `--where` clause over one
-    /// is answered at the same grain over the artifact as over the source.
+    /// Opens the component on a dedicated recorder thread and blocks until
+    /// initialization succeeds or fails, recording `sentence_metadata_keys`.
     pub(crate) fn create(
         path: &Path,
         sentence_metadata_keys: Vec<String>,
@@ -330,8 +276,6 @@ impl ProvenanceHandle {
                 pending_bytes: 0,
                 thread: Some(thread),
             }),
-            // The recorder failed to open the database and has already
-            // returned that error; joining is what retrieves it.
             Ok(Err(error)) => {
                 drop(commands);
                 let _ = thread.join();
@@ -357,7 +301,6 @@ impl ProvenanceHandle {
         self.send(ProvenanceCommand::Structure(Box::new(event)))
     }
 
-    /// Records one admitted sentence and the exact bytes it was admitted with.
     pub(crate) fn push_sentence_with_text(
         &mut self,
         location: &SentenceLocation,
@@ -374,12 +317,10 @@ impl ProvenanceHandle {
         self.send(ProvenanceCommand::Sentence(Box::new(record)))
     }
 
-    /// Completes the row held for the sentence this analysis belongs to.
     pub(crate) fn attach(&mut self, record: AnalysisRecord) -> Result<(), CorpusError> {
         self.send(ProvenanceCommand::Analysis(Box::new(record)))
     }
 
-    /// Binds the analysis identity, commits, and closes the component.
     pub(crate) fn finish(mut self, analysis: AnalysisIdentity) -> Result<(), CorpusError> {
         self.pending.push(ProvenanceCommand::Finish(analysis));
         self.flush()?;
@@ -445,8 +386,6 @@ impl ProvenanceHandle {
         if batches.send(batch).is_ok() {
             return Ok(());
         }
-        // A disconnected channel means the recorder returned. Whatever it
-        // returned is the real error; this send is only how we noticed.
         self.batches = None;
         Err(match self.thread.take() {
             Some(thread) => match thread.join() {
@@ -463,15 +402,11 @@ impl Drop for ProvenanceHandle {
     fn drop(&mut self) {
         self.batches = None;
         if let Some(thread) = self.thread.take() {
-            // Nobody is left to report this to, but the join is not optional:
-            // the recorder holds a file inside a staging directory the builder
-            // may be about to remove.
             let _ = thread.join();
         }
     }
 }
 
-/// Applies commands to a writer until the channel closes or one fails.
 fn record_provenance(
     path: &Path,
     sentence_metadata_keys: Vec<String>,
@@ -490,8 +425,7 @@ fn record_provenance(
             }
             Err(error) => {
                 let _ = ready.send(Err(error));
-                // The caller reports what `ready` carried; returning it twice
-                // would have `create` choose between two copies of one fact.
+                // Error already reported via `ready`; exit cleanly.
                 return Ok(());
             }
         };
@@ -507,8 +441,6 @@ fn record_provenance(
                 }
             }
         }
-        // The channel closed without a `Finish`, so the build was abandoned.
-        // Dropping the writer closes the connection without committing.
         Ok(())
     })
 }
@@ -517,7 +449,6 @@ fn recorder_panicked() -> CorpusError {
     CorpusError::Io(std::io::Error::other("provenance recorder thread panicked"))
 }
 
-/// Streaming writer for the immutable rich-provenance sidecar.
 pub(crate) struct ProvenanceWriter {
     connection: SqliteConnection,
     relations: RelationWriter,
@@ -528,11 +459,7 @@ pub(crate) struct ProvenanceWriter {
     document_metadata: Option<DocumentMetadataRow>,
     open_divisions: BTreeMap<lingrep_core::corpus::DivisionId, PendingDivision>,
     active_regions: BTreeMap<String, ActiveSpan>,
-    /// The one sentence whose row has been assembled but not yet written.
-    ///
-    /// See [`PendingSentence`] for why the row waits.
     pending: Option<PendingSentence>,
-    /// Finalized rows not yet sent to SQLite. See [`PROVENANCE_BATCH_ROWS`].
     batch: Vec<StoredSentence>,
     text_block: Vec<candidate::CandidateSentence>,
     text_block_bytes: usize,
@@ -545,20 +472,14 @@ struct PendingDivision {
     metadata_bytes: usize,
 }
 
-/// Rows per `sentence_provenance` insert.
-///
-/// One statement per sentence is a round trip to the sqlx worker for ~1.5 µs
-/// of work — measured at ~14 µs each, which is 0.9 s of a `corpus build` over
-/// 103,007 sentences spent crossing a thread boundary rather than writing.
-///
-/// The batch fits SQLite's guaranteed parameter minimum. Schema additions
-/// must preserve that bound. Retained rows also obey the admission byte limits.
+// Rows per multi-row INSERT; 32 * 12 bound parameters = 384, within SQLite's
+// guaranteed SQLITE_MAX_VARIABLE_NUMBER minimum of 999
+// (https://sqlite.org/limits.html#max_variable_number).
 const PROVENANCE_BATCH_ROWS: usize = 32;
 
 const TEXT_BLOCK_SENTENCES: usize = 256;
 const TEXT_BLOCK_BYTES: usize = 1024 * 1024;
 
-/// One admitted sentence, as the recorder needs it.
 struct SentenceRecord {
     location: SentenceLocation,
     relations: Option<RelationRecord>,
@@ -590,12 +511,6 @@ impl SentenceRecord {
     }
 }
 
-/// One analyzed sentence, as the recorder needs it.
-///
-/// Everything here is read off an `AnalyzedInput` that the caller consumes for
-/// its tokens immediately afterwards. Extracting it on the caller's thread is
-/// what lets the rest of the row — the normalization check, the analysis-blob
-/// encode, and the insert — happen somewhere else.
 pub(crate) struct AnalysisRecord {
     sentence_id: u64,
     normalization: NormalizationPolicy,
@@ -604,7 +519,6 @@ pub(crate) struct AnalysisRecord {
 }
 
 impl AnalysisRecord {
-    /// Reads one analyzed sentence into an owned, sendable record.
     pub(crate) fn extract(sentence_id: u64, analyzed: &AnalyzedInput) -> Result<Self, CorpusError> {
         let [sentence] = analyzed.sentences() else {
             return Err(invalid("prepared analyzed input must contain one sentence"));
@@ -659,11 +573,6 @@ impl AnalysisRecord {
     }
 }
 
-/// One sentence's finalized row, awaiting the batch it will be written in.
-///
-/// The analyzer half is `None` for a sentence no analysis claimed, which is
-/// exactly the shape the provisional insert gave such a row before rows were
-/// batched.
 struct StoredSentence {
     sentence_id: i64,
     document_id: i64,
@@ -674,7 +583,6 @@ struct StoredSentence {
     analyzer: Option<StoredAnalysis>,
 }
 
-/// The columns only an analyzed sentence has.
 struct StoredAnalysis {
     input_unit_id: i64,
     origin: InputOrigin,
@@ -702,9 +610,6 @@ struct PendingSentence {
     region_span_ids_json: String,
     division_ids_json: String,
     sentence_metadata_json: Option<String>,
-    /// The exact admitted bytes, which
-    /// [`ProvenanceWriter::attach_analyzed_sentence`] checks the analyzed text
-    /// against under the analyzer's own normalization policy.
     text: String,
     surfaces: Vec<candidate::CandidateSurface>,
 }
@@ -723,12 +628,9 @@ impl PendingSentence {
     }
 }
 
-/// One document's identity, sentence span, and stored frontmatter.
+/// One document's identity, sentence span, and raw stored frontmatter JSON.
 ///
-/// The frontmatter is returned **as stored**, unparsed: the scope language's
-/// typing rules belong on the caller's side of this boundary, because the
-/// corpus stores every numeric-looking key as a string and a reader that typed
-/// them here would have to guess.
+/// Frontmatter is returned unparsed; callers apply scope typing rules.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DocumentMetadataRow {
     pub document_id: DocumentId,
@@ -840,7 +742,6 @@ impl BlockOn for tokio::runtime::Handle {
 }
 
 impl ProvenanceWriter {
-    /// Creates a building provenance component whose identity is bound at finish.
     pub(crate) async fn create(
         path: &Path,
         sentence_metadata_keys: &[String],
@@ -909,7 +810,6 @@ impl ProvenanceWriter {
         })
     }
 
-    /// Stores rich metadata for exactly the supplied authoritative location.
     #[cfg(test)]
     pub(crate) async fn push_sentence(
         &mut self,
@@ -930,7 +830,6 @@ impl ProvenanceWriter {
             .await
     }
 
-    /// Stores structural provenance plus the exact admitted sentence bytes.
     async fn push_sentence_record(&mut self, record: &SentenceRecord) -> Result<(), CorpusError> {
         let location = &record.location;
         if location.corpus_sentence_ordinal != self.next_sentence {
@@ -980,14 +879,6 @@ impl ProvenanceWriter {
         Ok(())
     }
 
-    /// Writes the held row complete: structural provenance, validated analyzer
-    /// alignment, and immutable input-unit identity, in one statement.
-    ///
-    /// Takes an [`AnalysisRecord`] rather than the `AnalyzedInput` it came
-    /// from, because the caller consumes that input for its tokens the moment
-    /// this returns and so cannot lend it across a thread boundary. The split
-    /// is where the borrow ends, not where the work divides: everything here
-    /// is a function of the record and the row already held.
     async fn attach_analyzed(&mut self, record: AnalysisRecord) -> Result<(), CorpusError> {
         let Some(pending) = self.pending.take() else {
             return Err(invalid("analyzed sentence has no provisional record"));
@@ -1009,7 +900,6 @@ impl ProvenanceWriter {
             .await
     }
 
-    /// Extracts and attaches in one call, for tests that hold the input.
     #[cfg(test)]
     pub(crate) async fn attach_analyzed_sentence(
         &mut self,
@@ -1020,13 +910,6 @@ impl ProvenanceWriter {
             .await
     }
 
-    /// Queues a held row that no analysis claimed.
-    ///
-    /// A sentence can be admitted and never analyzed — `push_tokenized_sentence`
-    /// stores tokens without an `AnalyzedInput`, and a run may end between the
-    /// two calls. Such a row is written as provisional: the structural
-    /// columns, a surface-less analysis blob carrying the admitted text, and
-    /// NULL in every analyzer column.
     async fn flush_pending_provisional(&mut self) -> Result<(), CorpusError> {
         let Some(mut pending) = self.pending.take() else {
             return Ok(());
@@ -1038,7 +921,6 @@ impl ProvenanceWriter {
         self.enqueue(pending.into_stored(None), text).await
     }
 
-    /// Adds one finalized row to the batch, writing the batch when it fills.
     async fn enqueue(
         &mut self,
         row: StoredSentence,
@@ -1085,8 +967,6 @@ impl ProvenanceWriter {
         Ok(())
     }
 
-    /// Writes every queued row in one statement, plus one statement for the
-    /// batch's sentence-metadata rows when any sentence carries one.
     async fn write_batch(&mut self) -> Result<(), CorpusError> {
         if self.batch.is_empty() {
             return Ok(());
@@ -1190,7 +1070,6 @@ impl ProvenanceWriter {
         Ok(())
     }
 
-    /// Holds bounded open divisions and inserts each completed row at close.
     async fn structure_event(
         &mut self,
         event: lingrep_core::corpus::AdmittedCorpusEvent,
@@ -1381,6 +1260,7 @@ impl ProvenanceView {
             sentence,
             edges: Box::default(),
             peers: Box::default(),
+            peer_sentences: Box::default(),
         };
         if requirements.relations {
             links.edges = adjacent(&self.pool, sentence, MAX_ADMITTED_LINKS_PER_KIND, &admits)
@@ -1471,8 +1351,7 @@ impl ProvenanceView {
             .immutable(true)
             .pragma("temp_store", "FILE")
             .pragma("cache_size", "-2048");
-        // Keep the immutable connection open across idle periods so it cannot
-        // silently reopen the path after the artifact moves.
+        // Disable pool timeouts so sqlx never closes and reopens the path after a move.
         let pool = SqlitePoolOptions::new()
             .max_connections(1)
             .idle_timeout(None)
@@ -1480,9 +1359,6 @@ impl ProvenanceView {
             .connect_with(options)
             .await
             .map_err(database)?;
-        // The identity table's shape is identical across every readable
-        // version, so it is validated before the version is known and the
-        // version then selects which shape the rest must have.
         validate_identity_table(&pool).await?;
         let rows = sqlx::query(
             "SELECT schema_version, analysis_identity, state, sentence_count FROM provenance_identity",
@@ -1617,7 +1493,9 @@ impl ProvenanceView {
         let bad:i64=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM divisions WHERE document_id<0 OR document_id>=? UNION ALL SELECT 1 FROM division_observations WHERE document_id<0 OR document_id>=?)")
             .bind(sqlite_integer(count,"document count")?).bind(sqlite_integer(count,"document count")?).fetch_one(&self.pool).await.map_err(database)?;
         if bad != 0 {
-            return Err(invalid("structural metadata names an unknown document"));
+            return Err(invalid(
+                "structural metadata references an unknown document",
+            ));
         }
         Ok(())
     }
@@ -1796,9 +1674,8 @@ impl ProvenanceView {
         Ok(ancestors.len() + 1)
     }
 
-    /// The sentence-grain metadata keys the artifact's reader declared.
-    ///
-    /// Empty when the reader declares no sentence metadata keys.
+    /// Returns the sentence-grain metadata keys declared by the artifact's
+    /// reader, or an empty set when none were declared.
     pub async fn sentence_metadata_keys(&self) -> Result<BTreeSet<String>, CorpusError> {
         let rows = sqlx::query("SELECT key FROM sentence_metadata_keys ORDER BY key")
             .fetch_all(&self.pool)
@@ -1926,9 +1803,8 @@ impl ProvenanceView {
         first_sentence: u64,
     ) -> Result<Vec<DocumentMetadataRow>, CorpusError> {
         let first = sqlite_integer(first_sentence, "first sentence")?;
-        // Send one page across the SQLite worker channel. At 2 KiB per row,
-        // even sixfold JSON escaping fits the page budget. A null row signals
-        // that the original byte-limited reader must handle this page.
+        // Pack small rows (<= 2 KiB JSON) into one query result; a null entry
+        // causes deserialization to fall back to large_document_metadata_page.
         let packed: Vec<u8> = sqlx::query_scalar(
             "SELECT CAST(json_group_array(CASE
                 WHEN typeof(document_id)='integer' AND typeof(first_sentence)='integer'
@@ -2094,8 +1970,6 @@ impl ProvenanceView {
         })
     }
 
-    /// Every document's `(document ID, first sentence, sentence count)`, in
-    /// document ID order.
     pub(crate) async fn document_sentence_ranges(
         &self,
     ) -> Result<Vec<(u64, u64, u64)>, CorpusError> {
@@ -2200,7 +2074,6 @@ impl ProvenanceView {
             })
             .collect()
     }
-    /// Reads bounded sentence contexts, sharing each division's metadata within the page.
     async fn structural_contexts(
         &self,
         sentences: &[SentenceId],
@@ -2323,7 +2196,7 @@ impl ProvenanceView {
                 if division.document_id.get() != document || !(first <= sentence && sentence < end)
                 {
                     return Err(invalid(
-                        "division membership disagrees with its extent or document",
+                        "division membership differs from its extent or document",
                     ));
                 }
                 if let Some(parent) = division.parent_id {
@@ -2368,7 +2241,7 @@ impl ProvenanceView {
         self
     }
 
-    /// Returns rich context only; locations stay owned by `MappedLocations`.
+    /// Returns rich metadata only; locations are owned by `locations.v1`.
     pub async fn rich_sentence(
         &self,
         sentence: SentenceId,
@@ -2865,16 +2738,11 @@ impl ProvenanceView {
             .collect())
     }
 
-    /// The spans of the named labels only.
+    /// Returns region spans for the requested `labels`, ordered by label and
+    /// ascending `first_sentence`.
     ///
-    /// One indexed query per label, against `region_span_label`. A scope clause
-    /// names a handful of labels and the reference corpus records sixteen in
-    /// total, so a loop beats assembling a dynamic `IN` list — and it keeps what
-    /// is read tied to requested labels rather than to table size.
-    ///
-    /// Labels this corpus does not record simply contribute no rows. Whether
-    /// that is worth a diagnostic is the caller's question, not this reader's:
-    /// [`Self::section_coverage`] is how a caller learns what *is* recorded.
+    /// Unrecorded labels contribute no rows; call [`Self::section_coverage`]
+    /// to inspect the recorded label inventory.
     ///
     /// # Errors
     ///
@@ -3153,8 +3021,7 @@ const fn primary_key(name: &'static str, declared_type: &'static str) -> Expecte
     }
 }
 
-/// Validates the identity table alone, whose shape every readable version
-/// shares — it must be checked before the stored version can be trusted.
+/// Validates `provenance_identity` before trusting the recorded schema version.
 async fn validate_identity_table(pool: &SqlitePool) -> Result<(), CorpusError> {
     validate_table(
         pool,
@@ -3434,7 +3301,7 @@ impl DivisionSweep {
             serde_json::from_str(references).map_err(|error| invalid(error.to_string()))?;
         if references != self.active.keys().copied().collect::<Vec<_>>() {
             return Err(invalid(
-                "sentence division references disagree with authoritative extents",
+                "sentence division references differ from authoritative extents",
             ));
         }
         Ok(())

@@ -204,26 +204,34 @@ EOS
     def test_each_knp_document_id_starts_a_document_that_scopes_its_relations(self):
         second = DOCUMENT.split("EOS\n")[1].replace("S-ID:example-2", "S-ID:b-0")
         source = DOCUMENT.replace("example-", "a-") + second.replace("example-", "a-")
-        result = subprocess.run(
-            [sys.executable, str(ADAPTER), "import-knp", "-", "--semantic-relations"],
-            input=(source + "EOS\n").encode(),
-            capture_output=True,
-            check=False,
-        )
-        self.assertEqual(result.returncode, 0, result.stderr.decode())
-        lines = result.stdout.decode().splitlines()
-        self.assertEqual(
-            [line for line in lines if line.startswith(("# newdoc", "# sent_id"))],
-            [
-                "# newdoc id = a",
-                "# sent_id = a-1",
-                "# sent_id = a-2",
-                "# newdoc id = b",
-                "# sent_id = b-0",
-            ],
-        )
+        for flags in ([], ["--semantic-spans"], ["--semantic-relations"]):
+            with self.subTest(flags=flags):
+                result = subprocess.run(
+                    [sys.executable, str(ADAPTER), "import-knp", "-", *flags],
+                    input=(source + "EOS\n").encode(),
+                    capture_output=True,
+                    check=False,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr.decode())
+                lines = result.stdout.decode().splitlines()
+                self.assertEqual(
+                    [
+                        line
+                        for line in lines
+                        if line.startswith(("# newdoc", "# sent_id"))
+                    ],
+                    [
+                        "# newdoc id = a",
+                        "# sent_id = a-1",
+                        "# sent_id = a-2",
+                        "# newdoc id = b",
+                        "# sent_id = b-0",
+                    ],
+                )
         targets = [
-            json.loads(line.removeprefix("# lingrep_relations = "))["edges"][0]["target"]
+            json.loads(line.removeprefix("# lingrep_relations = "))["edges"][0][
+                "target"
+            ]
             for line in lines
             if line.startswith("# lingrep_relations = ") and '"edges":[{' in line
         ]

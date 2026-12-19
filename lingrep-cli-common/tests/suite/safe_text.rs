@@ -4,7 +4,7 @@ use std::str::FromStr as _;
 use lingrep_cli_common::{SafeText, TerminalSafeText, is_terminal_safe, sanitize_terminal};
 
 #[test]
-fn terminal_safety_owns_controls_bidi_and_line_separators() {
+fn terminal_safety_rejects_controls_bidi_and_line_separators() {
     for value in [
         "\u{000a}", "\u{0085}", "\u{061c}", "\u{202e}", "\u{2066}", "\u{2028}", "\u{2029}",
     ] {

@@ -1,63 +1,11 @@
-//! Execution of the ordered policy program.
+//! Executes a bound policy program over one sentence's candidates before span
+//! shaping and relabeling.
 //!
-//! # Where this runs
-//!
-//! `apply_policy_records` is four steps: synthesized evidence is stripped, the
-//! program runs, spans are shaped, and names are rewritten. The program is the
-//! whole of suppression and admission, so its input is the hidden-stripped
-//! canonical set and every ordering argument here reduces to the authored
-//! order alone.
-//!
-//! It runs **before** shaping and relabeling, and that is not an arrangement of
-//! convenience. Every subject, operand and `priority_order` lookup keys on the
-//! **authored** name, which `PublishedRecord.raw.pattern` carries and
-//! `record.name` stops carrying the moment `output_name` is applied. Running
-//! after relabeling would make `@a` select nothing in a catalog that renames
-//! `a`.
-//!
-//! # Identity and geometry
-//!
-//! A candidate's identity is [`RawId`], its index in the sentence's canonical
-//! raw slice. It survives the snapshot clones the decide phase takes, which a
-//! position in the shrinking survivor list would not, and it survives
-//! relabeling, which the published name would not.
+//! Each operation evaluates against an entry snapshot using raw spans and
+//! [`RawId`] record identity, then applies its [`Decision`] list to the
+//! surviving candidates.
 //!
 //! [`RawId`]: crate::fsm::policy_program::RawId
-//!
-//! Relations are evaluated on **raw** spans in every case. A
-//! candidate's public span is what `detach` narrows and what shaping goes on to
-//! project; it is never what a later operation measures against. `evidence`
-//! changes which matches are operands, never the geometry they are compared by.
-//!
-//! # Phasing
-//!
-//! Each operation decides against a snapshot taken at its own entry and applies
-//! afterwards, so no record's fate depends on where it sits in the candidate
-//! list. `resolve` is why `decide_operation` returns one [`Decision`] per
-//! snapshot entry rather than judging a record at a time: a contest has to see
-//! the whole field before it can name a winner.
-//!
-//! [`Decision`]: crate::fsm::policy_engine::Decision
-//!
-//! # Observability
-//!
-//! Three questions that look alike, answered in three different places, because
-//! only one of them is a fact about a run:
-//!
-//! * A statement that can *never* affect a record — its subject selects no
-//!   publishable definition — is a **compile-time warning**
-//!   (`DiagnosticCode::IneffectivePolicy`). No run is needed, and none would be
-//!   more convincing.
-//! * A statement that *could* affect a record and never does on this corpus is
-//!   what [`ProgramStats`] is for, reported per statement in authored order.
-//!   That is a fact about the text, so only a run can report it.
-//! * *Why this record* is shaped as it is, or absent, is [`PolicyTrace`] —
-//!   opt-in and capacity-bounded, because the honest answer is per record and
-//!   the number of records is the corpus.
-//!
-//! [`ProgramStats`] is caller-owned: `apply_policy_records` takes one,
-//! `PolicySink` accumulates one for a whole run, and `apply_policy` discards
-//! one because a projection to spans and names has nowhere to put it.
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
@@ -93,65 +41,41 @@ pub(crate) struct Candidate {
     pub public_end: usize,
 }
 
-/// Everything a decision needs that is not the operation or the snapshot.
-///
-/// The two lookups are closures rather than borrowed tables because their
-/// sources differ: `definition_of` composes the catalog's definition domain
-/// with the `__policy__` alias table, and `priority_of` reaches an entry map
-/// keyed by name. Threading both tables plus the rule for combining them would
-/// put the seam's knowledge here, where nothing else needs it.
+/// Per-sentence lookups for policy operation evaluation.
 pub(crate) struct ExecContext<'a> {
     pub groups: &'a GroupIndex,
-    /// Authored definition name to [`DefId`], **including** each
-    /// `__policy__<fragment>` alias mapping to the fragment it observes.
+    /// Maps authored definition names (including `__policy__<fragment>`
+    /// aliases) to [`DefId`].
     pub definition_of: &'a dyn Fn(&str) -> Option<DefId>,
     pub is_pattern: &'a dyn Fn(DefId) -> bool,
-    /// A definition's `priority_order`, defaulting to 0.
+    /// Returns a definition's `priority_order`, defaulting to 0.
     pub priority_of: &'a dyn Fn(DefId) -> i64,
-    /// Every anchor position the seam resolved for this sentence.
-    ///
-    /// Positions, not an `AnchorPositions`: the seam resolves every anchor an
-    /// `admit` names before it judges any record, so by the time an operation
-    /// runs there is nothing left to fail. Handing the engine the accessor
-    /// instead would put a second, redundant failure path here — and one that
-    /// could report an unresolved anchor *after* a statistic had moved, which
-    /// is exactly what resolving up front prevents.
+    /// Pre-resolved anchor positions for every anchor referenced by `admit`.
     pub anchors: &'a BTreeMap<&'a str, usize>,
 }
 
-/// Per-operation counters for one program.
-///
-/// One slot per authored operation, allocated once and accumulated across
-/// sentences. One entry per (sentence, operation) would grow without bound on
-/// a corpus run, which is the shape a researcher asking "which statement did
-/// the work" actually wants aggregated anyway.
-///
-/// Separate from `PolicyStats`, which is `Copy` and would stop being so.
+/// Per-operation counters accumulated across sentences for one bound policy
+/// program.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ProgramStats {
     per_operation: Vec<OperationCounters>,
     drops: Option<Box<DropCounts>>,
 }
 
-/// What one operation did, summed over every sentence it ran on.
+/// Per-operation totals summed over every sentence evaluated.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct OperationCounters {
     pub before: u64,
     pub after: u64,
     pub dropped: u64,
-    /// How many public spans this operation narrowed. Only `detach` does.
+    /// Public spans narrowed by `detach`.
     pub narrowed: u64,
-    /// How many captures those narrowings dropped.
+    /// Captures dropped by those narrowings.
     pub captures_dropped: u64,
 }
 
 impl ProgramStats {
-    /// Counters sized for `program`, all zero.
-    ///
-    /// Sized from the program rather than grown on demand, so an operation that
-    /// never fired reports zeros instead of being absent — "ran and did
-    /// nothing" and "was never reached" are the same observation only if the
-    /// slot is missing.
+    /// Allocates zeroed counters with one slot per operation in `program`.
     #[must_use]
     pub fn for_program(program: &super::policy_program::BoundProgram) -> Self {
         Self {
@@ -194,11 +118,7 @@ impl ProgramStats {
         }
     }
 
-    /// Records one operation's candidate count before and after it applied.
-    ///
-    /// A no-op when `index` is out of range, which happens only if the counters
-    /// were built for a different program. Panicking would turn a reporting
-    /// mismatch into a failed run.
+    /// Accumulates one operation's candidate counts; ignores out-of-range indices.
     pub(crate) fn record(&mut self, index: usize, before: usize, after: usize) {
         let Some(counters) = self.per_operation.get_mut(index) else {
             return;
@@ -208,17 +128,8 @@ impl ProgramStats {
         counters.dropped += before.saturating_sub(after) as u64;
     }
 
-    /// Records what one operation reshaped, before its decisions are applied.
-    ///
-    /// Separate from [`Self::record`] because it needs the decisions themselves
-    /// rather than two counts, and because a narrow is the one decision that
-    /// leaves the candidate count alone — counting reshapes from `before` and
-    /// `after` is not possible even in principle.
-    ///
-    /// A capture is counted when it was inside the candidate's **current**
-    /// public span and falls outside the new one. Counting against the raw span
-    /// instead would charge this operation for what an earlier detach already
-    /// removed.
+    /// Accumulates narrowing counts and captures dropped relative to each
+    /// candidate's current public span.
     pub(crate) fn record_reshape(
         &mut self,
         index: usize,
@@ -239,16 +150,6 @@ impl ProgramStats {
     }
 }
 
-/// How many of a candidate's captures one narrowing removes.
-///
-/// A capture counts when it was inside the candidate's **current** public span
-/// and falls outside the new one. Counting against the raw span instead would
-/// charge this narrowing for what an earlier `detach` already removed.
-///
-/// A free function because two readers need the same answer — the per-statement
-/// counters and the per-record trace — and a second implementation of "which
-/// captures did this narrowing drop" could disagree with the first about the
-/// boundary while both looked right.
 fn captures_dropped_by(candidate: &Candidate, start: usize, end: usize, raw: &[Match]) -> u32 {
     let within = |capture: &crate::fsm::types::Capture, start: usize, end: usize| {
         start <= capture.start && capture.end <= end
@@ -266,15 +167,7 @@ fn captures_dropped_by(candidate: &Candidate, start: usize, end: usize, raw: &[M
     .unwrap_or(u32::MAX)
 }
 
-/// The operand set for one subject candidate.
-///
-/// * **operand restriction** — without it any adjacent or edge-coincident match
-///   of any definition triggers the operation;
-/// * **self-exclusion** — a definition used as both subject and operand would
-///   otherwise select its own record and annihilate all of them.
-///
-/// Defining them once here is why `detach`, which does not use a `holds`
-/// helper, cannot lose self-exclusion the way an earlier draft did.
+/// Resolves operand candidates for `subject`, excluding `subject` itself.
 fn operands_for(
     operand: BoundOperand,
     evidence: Evidence,
@@ -362,21 +255,7 @@ fn decide_operation(
     }
 }
 
-/// Decides an admission against a declared anchor.
-///
-/// Reads the candidate's **published** end, which is the one place in the
-/// engine that does. Every relation is located on raw spans because a
-/// relation asks where two records sit relative to each other; admission asks
-/// where *this* record ends, and what it ends at is what the catalog publishes.
-/// A `detach` earlier in the program is therefore visible here, and the same
-/// two statements in the other order mean something else — which is what makes
-/// authored order semantic rather than decorative.
-///
-/// The distance comparison is [`Terminal::admits`], and it is **one-sided**: a
-/// record ending before the anchor is admitted at the declared distance, and one
-/// ending after it is not admitted at all. That asymmetry is the type's, not
-/// this function's, so a second comparison written here could disagree with it
-/// about the boundary.
+/// Evaluates `admit` against each selected candidate's current public end.
 fn decide_admit(
     subject: BoundSubject,
     terminal: Terminal,
@@ -384,10 +263,6 @@ fn decide_admit(
     snapshot: &[Candidate],
     context: &ExecContext<'_>,
 ) -> Vec<Decision> {
-    // Total, not merely unlikely to fail: the seam resolves every anchor named
-    // by an `Admit` in this same program before it judges any record, and
-    // `CatalogPolicy::has_anchored_terminal` is true whenever one exists, so
-    // the loop that fills this map is never the one that was skipped.
     let position = *context
         .anchors
         .get(anchor)
@@ -401,18 +276,6 @@ fn decide_admit(
     decisions
 }
 
-/// The snapshot positions a subject selects.
-///
-/// Positions rather than [`RawId`]s, because a decision list is indexed by
-/// snapshot position and the two are equal only before the first drop.
-///
-/// `all` is `GroupIndex::selects`'s unconditional arm rather than a membership
-/// test against the subject domain. The two agree here and only here: a
-/// candidate exists because some definition emitted a record for it, and pass 1
-/// already removed the synthesized emitters, so every candidate's definition is
-/// subject-eligible. That is also why `ExecContext` does not carry the domain:
-/// the compile-time detach analysis has no such guarantee and expands against
-/// `DefinitionDomain::eligible` explicitly, but nothing at run time needs it.
 fn selected(
     subject: BoundSubject,
     snapshot: &[Candidate],
@@ -457,12 +320,6 @@ fn stable_predecessors(
     decisions
 }
 
-/// Decides an association, one subject record at a time.
-///
-/// Evaluates association per record: whether an operand satisfies the relation
-/// to this record is decided for that record alone. The set-wide
-/// signature is what `resolve` needs, not what every verb needs.
-///
 fn decide_associate(
     effect: Effect,
     subject: BoundSubject,
@@ -482,9 +339,6 @@ fn decide_associate(
         let operands = operands_for(operand, evidence, raw, snapshot, candidate.raw, context);
         let subject_raw = &raw[candidate.raw.index()];
         decisions[position] = match effect {
-            // `require` is `exclude`'s complement over the same operand set,
-            // which is why they share every filter above rather than each
-            // restating one.
             Effect::Exclude | Effect::Require | Effect::RequireStable => {
                 let held = holds(relation, subject_raw, &operands, raw);
                 if held == (effect == Effect::Exclude) {
@@ -533,15 +387,8 @@ fn decide_detach(
     }
 }
 
-/// Whether any operand stands in `relation` to `subject`.
-///
-/// Self-exclusion is **not** here — it lives in [`operands_for`], which is the
-/// whole point of defining it once. Evaluated on raw spans in every case
-///; `evidence` changed the membership of `operands`, never geometry.
-///
-/// `in_sentence` is existential, not vacuous: it asks whether the operand set
-/// is non-empty, so an operand that matched nothing holds for nobody. That is
-/// what makes `require … in_sentence` a presence test rather than a no-op.
+/// Evaluates `relation` between raw spans of `subject` and `operands`;
+/// `InSentence` holds iff `operands` is non-empty.
 fn holds(relation: Relation, subject: &Match, operands: &[RawId], raw: &[Match]) -> bool {
     operands.iter().any(|id| {
         let operand = &raw[id.index()];
@@ -556,27 +403,9 @@ fn holds(relation: Relation, subject: &Match, operands: &[RawId], raw: &[Match])
     })
 }
 
-/// Decides a resolve contest over the selected subject set.
-///
-/// Sort `S` by `rank` over **raw** spans, walk in that order keeping a
-/// candidate unless it overlaps one already kept. The caller applies in
-/// snapshot order, which is why the rank never reaches publication order.
-///
-/// Adjudication is against the **kept** set, not against every loser, matching
-/// what the priority-group pass does: a chain A–B–C where A overlaps B
-/// and B overlaps C but A does not overlap C publishes both A and C, because B
-/// loses to A and then shields nothing.
-///
-/// A record the subject does not select starts at `Keep` and is never revisited
-/// — it is not in the contest, so it neither wins nor loses one.
-///
-/// A `partition` subdivides the selected set by each record's class — the
-/// compile-time [`PartitionMap`] entry for its definition's authored name —
-/// and runs the same contest independently per class, so records of different
-/// classes never contest and a class's own contest is exactly what an
-/// unpartitioned resolve over that class would decide. A selected record whose
-/// definition has **no** entry joins no class: it is not selected by this
-/// statement at all, and keeps its `Keep` the way an unselected record does.
+/// Evaluates `resolve` over raw spans, dropping contestants that overlap an
+/// already-kept higher-ranked cohort. Partitioned resolves run independently
+/// per class and leave unmapped definitions untouched.
 fn decide_resolve<W: Copy>(
     selected: &[usize],
     snapshot: &[Candidate],
@@ -622,15 +451,6 @@ fn decide_resolve<W: Copy>(
     decisions
 }
 
-/// The class a candidate belongs to under a partitioned resolve, if any.
-///
-/// The one place the classing predicate is written: [`decide_resolve`] groups
-/// contestants by it and [`observe_operation`] asks it to tell `kept` from
-/// `not selected`, and two spellings of the lookup could disagree about which
-/// name is looked up. The key is the raw record's **authored** `pattern` name,
-/// which policy runs early enough to still carry — `output_name` rewrites it
-/// only in a later pass — and which is how the compile-time [`PartitionMap`]
-/// is keyed.
 fn partition_class_of<'a>(
     classes: &'a PartitionMap,
     candidate: &Candidate,
@@ -639,13 +459,6 @@ fn partition_class_of<'a>(
     classes.get(raw[candidate.raw.index()].pattern.as_str())
 }
 
-/// One resolve contest over one selected set, written into `decisions`.
-///
-/// Sort by `rank` over raw spans, walk in that order keeping a candidate
-/// unless it overlaps one already kept — the contest documented on
-/// [`decide_resolve`], factored out so the partitioned and unpartitioned forms
-/// run one implementation. The kept set is local, which is what makes two
-/// classes' contests independent.
 fn contest<W: Copy>(
     decisions: &mut [Decision],
     selected: &[usize],
@@ -660,8 +473,6 @@ fn contest<W: Copy>(
         compare_by_rank(&snapshot[left], &snapshot[right], raw, rank, context)
     });
 
-    // Every contestant loses by default, so a record that is never reached by
-    // the walk below cannot survive on the strength of not having been judged.
     for position in &order {
         decisions[*position] = Decision::Drop;
     }
@@ -714,17 +525,8 @@ fn cohort_definition(cohort: &[usize], snapshot: &[Candidate], raw: &[Match]) ->
     .then_some(definition)
 }
 
-/// Orders two contestants by the authored rank, first deciding criterion wins.
-///
-/// Everything is read from the **raw** span. A `detach` earlier in the
-/// program narrowed the public span, and ranking by that would make a contest's
-/// outcome depend on how much of a record was given away rather than on what it
-/// matched.
-///
-/// Total on rank cohorts when the rank ends `[…, Start, End, Pattern]`.
-/// Enhanced graph assignments may share surface fields; they tie and survive
-/// or lose together rather than being selected by
-/// producer order. The property test below is the standing proof.
+/// Compares two candidates by `rank` over raw spans; equal-ranked cohorts
+/// survive or drop together.
 fn compare_by_rank(
     left: &Candidate,
     right: &Candidate,
@@ -757,15 +559,7 @@ fn compare_by_rank(
     Ordering::Equal
 }
 
-/// Runs every operation in authored order over the candidate set.
-///
-/// Order is semantic: a `resolve` before an `exclude` contests a
-/// different field than one after it, and no reordering here is a permitted
-/// optimization.
-///
-/// Infallible, and that is a property of the seam rather than of the verbs:
-/// the one question an operation can fail to answer is where an anchor sits,
-/// and the caller has answered it for every `admit` before calling.
+/// Executes bound policy operations in authored order against entry snapshots.
 pub(crate) fn run_program(
     ops: &[BoundOp],
     raw: &[Match],
@@ -775,9 +569,6 @@ pub(crate) fn run_program(
     mut trace: Option<&mut PolicyTrace>,
 ) -> Vec<Candidate> {
     let mut current = current;
-    // One open trace record per candidate, indexed alike with the first
-    // snapshot. `None` for a candidate past the trace's capacity, so a bounded
-    // trace stops collecting without changing which records are judged.
     let mut traced: Vec<Option<usize>> = match trace.as_deref_mut() {
         Some(trace) => current
             .iter()
@@ -790,10 +581,6 @@ pub(crate) fn run_program(
     };
 
     for (index, op) in ops.iter().enumerate() {
-        // The snapshot is what the whole operation decides against, so it is
-        // taken before any decision is applied. Deciding and applying in one
-        // pass would let an early drop change what a later record in the same
-        // operation sees.
         let snapshot = current.clone();
         let decisions = decide_operation(
             op,
@@ -826,9 +613,6 @@ pub(crate) fn run_program(
         let before = current.len();
         stats.record_reshape(index, &snapshot, &decisions, raw);
         let next = apply_decisions(snapshot, &decisions);
-        // A dropped candidate leaves the survivor list, and its open trace
-        // record leaves `traced` with it. That is what makes a dropped record's
-        // entries stop at the statement that dropped it.
         if trace.is_some() {
             traced = traced
                 .into_iter()
@@ -843,12 +627,6 @@ pub(crate) fn run_program(
     current
 }
 
-/// Records what one operation did to each candidate still being traced.
-///
-/// Selection is asked separately from the decision because the two are not the
-/// same fact: a statement that did not select a record and one that selected it
-/// and kept it both return [`Decision::Keep`], and only the first answers "why
-/// is this record unchanged".
 #[allow(clippy::too_many_arguments)]
 fn observe_operation(
     trace: &mut PolicyTrace,
@@ -861,9 +639,7 @@ fn observe_operation(
     context: &ExecContext<'_>,
 ) {
     let mut selected_positions = selected(op.subject(), snapshot, context);
-    // A partitioned resolve selects only records whose definition carries the
-    // partition key: one without an entry is in no class and no contest, and
-    // reporting it `kept` would claim a contest it never entered.
+    // Unmapped definitions in a partitioned resolve are unselected.
     if let BoundOp::Resolve {
         partition: Some(classes),
         ..
@@ -888,12 +664,6 @@ fn observe_operation(
     }
 }
 
-/// The candidate set one operation's decisions leave behind.
-///
-/// Order is preserved, so the survivors stay in canonical order without being
-/// re-sorted. `Narrow` rewrites the public span only: `raw` is the record's
-/// identity and `definition` is what policy keys on, and an operation that
-/// changed either would be renaming a record rather than reshaping one.
 fn apply_decisions(snapshot: Vec<Candidate>, decisions: &[Decision]) -> Vec<Candidate> {
     snapshot
         .into_iter()
@@ -910,14 +680,8 @@ fn apply_decisions(snapshot: Vec<Candidate>, decisions: &[Decision]) -> Vec<Cand
         .collect()
 }
 
-/// Resolves a record's authored name to the definition policy keys on.
-///
-/// A synthesized `__policy__<fragment>` emitter resolves to the **fragment**,
-/// not to itself. Its records exist only so a fragment operand has something to
-/// match; an association naming `@N` binds to `N`'s [`DefId`], so an emitter
-/// answering with its own id would make every association over a fragment hold
-/// for nothing — silently, since the emitter is stripped before publication and
-/// nothing downstream could show the mismatch.
+/// Resolves an authored name to its [`DefId`], mapping `__policy__` emitters
+/// to their observed fragment.
 pub(crate) fn definition_of(
     name: &str,
     domain: &super::policy_program::DefinitionDomain,
@@ -934,7 +698,6 @@ mod tests {
     use super::*;
     use crate::fsm::policy_program::{BoundOperand, DefinitionDomain, GroupId};
 
-    /// Four definitions, ids 0 to 3, all subject-eligible.
     fn domain() -> DefinitionDomain {
         DefinitionDomain::new([
             ("a", true, true),
@@ -944,7 +707,6 @@ mod tests {
         ])
     }
 
-    /// `a` and `b` share the group `g`; `N` and its emitter join none.
     fn groups() -> GroupIndex {
         GroupIndex::from_definition_groups(&[
             vec![CompactString::new("g")],
@@ -980,11 +742,6 @@ mod tests {
         }
     }
 
-    /// A context for the operand tests.
-    ///
-    /// `eligible` is empty and `priority_of` is constant: `operands_for` reads
-    /// neither, and supplying a value it ignores would suggest the answers
-    /// below depend on one.
     fn context<'a>(
         groups: &'a GroupIndex,
         definition_of: &'a dyn Fn(&str) -> Option<DefId>,
@@ -1000,11 +757,6 @@ mod tests {
         }
     }
 
-    /// Positions for a catalog declaring no anchor.
-    ///
-    /// `operands_for` never consults them; the operation that does is `admit`,
-    /// whose fixtures are integration tests because only a compilation can
-    /// produce a bound `Admit` and the sentence positions it measures against.
     fn no_anchors() -> BTreeMap<&'static str, usize> {
         BTreeMap::new()
     }
@@ -1040,7 +792,6 @@ mod tests {
         assert_eq!(definition_of("absent", &domain, &hidden), None);
     }
 
-    /// The whole point of `operands_for`'s first filter.
     #[test]
     fn a_subject_is_never_its_own_operand() {
         let (domain, groups, hidden, anchors) = (domain(), groups(), aliases(), no_anchors());
@@ -1059,11 +810,10 @@ mod tests {
                 &context,
             ),
             vec![RawId(1)],
-            "`a` selecting `@a` sees the other record and never itself"
+            "`a` selecting `@a` selects only the other record"
         );
     }
 
-    /// The whole point of `operands_for`'s second filter.
     #[test]
     fn a_match_of_another_definition_is_not_an_operand() {
         let (domain, groups, hidden, anchors) = (domain(), groups(), aliases(), no_anchors());
@@ -1108,7 +858,6 @@ mod tests {
         );
     }
 
-    /// `evidence` changes the pool, and nothing else.
     #[test]
     fn current_evidence_draws_from_the_snapshot_rather_than_the_raw_slice() {
         let (domain, groups, hidden, anchors) = (domain(), groups(), aliases(), no_anchors());
@@ -1116,8 +865,6 @@ mod tests {
         let priority_of = |_: DefId| 0;
         let context = context(&groups, &definition_of, &priority_of, &anchors);
         let raw = raw(&["a", "b", "b"]);
-        // The second `b` lost an earlier operation, so it is gone from the
-        // snapshot while remaining in the raw slice forever.
         let snapshot = vec![candidate(0, 0), candidate(1, 1)];
 
         assert_eq!(
@@ -1147,8 +894,6 @@ mod tests {
 
     #[test]
     fn dropping_and_narrowing_leave_identity_untouched() {
-        // Both endpoints move. A narrowed span that happened to equal the
-        // original would let a `Narrow` arm ignoring its payload pass.
         let wide = Candidate {
             raw: RawId(2),
             definition: DefId(1),
@@ -1198,7 +943,6 @@ mod tests {
         assert_eq!(stats.per_operation()[1].dropped, 3);
     }
 
-    /// An out-of-range index is a reporting mismatch, never a failed run.
     #[test]
     fn recording_against_a_program_these_counters_were_not_built_for_is_inert() {
         let mut stats = ProgramStats::default();
@@ -1206,8 +950,6 @@ mod tests {
         assert!(stats.per_operation().is_empty());
     }
 
-    /// The rank the compile-time totality check accepts, and the property
-    /// below is over: `[Longest, …, Start, End, Pattern]`.
     const TOTAL_RANK: [Criterion; 4] = [
         Criterion::Longest,
         Criterion::Start,
@@ -1215,13 +957,7 @@ mod tests {
         Criterion::Pattern,
     ];
 
-    /// Records built from generated triples, deduped as the emitter dedups.
-    ///
-    /// The dedup is load-bearing rather than tidy. `MatchSink` keys on
-    /// `(pattern, start, end)`, so two records agreeing on all three never
-    /// reach the engine together — generating them would refute totality for a
-    /// pair the emitter cannot produce, and the refutation would say nothing
-    /// about the rank.
+    // Deduplicates on `(pattern, start, end)` to match `MatchSink`.
     fn distinct_records(triples: &[(usize, usize, usize)]) -> (Vec<Match>, Vec<Candidate>) {
         let mut seen = std::collections::BTreeSet::new();
         let mut raw = Vec::new();
@@ -1382,13 +1118,6 @@ end
     }
 
     proptest::proptest! {
-        /// The comparator is a strict total order on records the emitter can
-        /// emit — antisymmetric, total on distinct records, and transitive.
-        ///
-        /// A hand-picked set cannot establish a universal claim. `priority_order` is constant
-        /// here because the criterion is absent from [`TOTAL_RANK`]; a rank
-        /// ending in it would not be total, which is the point of the check
-        /// rather than a gap in this test.
         #[test]
         fn the_rank_comparator_is_a_strict_total_order(
             triples in proptest::collection::vec((0usize..6, 0usize..4, 0usize..3), 0..12),

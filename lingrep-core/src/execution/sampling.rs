@@ -3,12 +3,7 @@
 use super::source::{ExecutionBatch, ExecutionSentence, SentenceBatchSource};
 use super::{ExecutionError, ExecutionLimits};
 
-/// Rate denominator. Parts per million, so the admission test is integer
-/// arithmetic end to end.
-///
-/// A float rate would make the sample depend on the platform's rounding, and
-/// "the same corpus gives the same sample" is the property that makes a
-/// sampled result quotable.
+/// Denominator for [`CorpusSample`] rates (parts per million, exact integer arithmetic).
 pub const RATE_SCALE: u32 = 1_000_000;
 
 /// Inclusion rate and seed for deterministic corpus-unit selection.
@@ -19,11 +14,8 @@ pub struct CorpusSample {
 }
 
 impl CorpusSample {
-    /// Rejects a rate of zero — which would admit nothing and report it as a
-    /// corpus — and a rate above [`RATE_SCALE`], which is not a rate.
-    ///
-    /// A rate of exactly [`RATE_SCALE`] is accepted and admits everything, so
-    /// `--sample 1.0` is a valid no-op rather than an error to explain.
+    /// Returns `None` if `rate_per_million` is `0` or greater than [`RATE_SCALE`];
+    /// [`RATE_SCALE`] admits all ordinals.
     #[must_use]
     pub const fn new(rate_per_million: u32, seed: u64) -> Option<Self> {
         if rate_per_million == 0 || rate_per_million > RATE_SCALE {
@@ -45,24 +37,17 @@ impl CorpusSample {
         self.seed
     }
 
-    /// Whether a unit identified by its first corpus sentence ordinal is selected.
+    /// Returns `true` if the corpus unit with first sentence ordinal `ordinal` is included.
     ///
-    /// A pure function of the seed and the **corpus sentence ordinal**, so the
-    /// sample is a property of the corpus rather than of the run: batching,
-    /// worker count, scan order and where a `--limit` stopped cannot move it,
-    /// and two runs over one corpus look at the same sentences. That is also
-    /// what lets a sampled run be compared against another sampled run at the
-    /// same seed.
+    /// Depends only on `self.seed`, `self.rate_per_million`, and `ordinal`, independent of
+    /// batching, worker count, or scan order.
     #[must_use]
     pub const fn admits(self, ordinal: u64) -> bool {
         mix(self.seed ^ mix(ordinal)) % (RATE_SCALE as u64) < self.rate_per_million as u64
     }
 }
 
-/// SplitMix64. Written out rather than taken from a crate or from
-/// `DefaultHasher`, whose output Rust does not promise to keep stable across
-/// releases — a sample that changed with the toolchain would not be
-/// reproducible, which is the whole claim being made about it.
+/// SplitMix64 finalizer; implemented inline because `DefaultHasher` is not stable across Rust releases.
 const fn mix(z: u64) -> u64 {
     let mut x = z.wrapping_add(0x9E37_79B9_7F4A_7C15);
     x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
@@ -70,13 +55,7 @@ const fn mix(z: u64) -> u64 {
     x ^ (x >> 31)
 }
 
-/// Wraps a source and drops the sentences the sample excludes.
-///
-/// Placed between the source and the executor rather than inside either, so
-/// one implementation covers every source the CLI can build and no source
-/// receives the sample. Filtering here still precedes analysis: a
-/// direct source yields raw text and the executor tokenizes it, so a dropped
-/// sentence is never tokenized.
+/// [`SentenceBatchSource`] wrapper that drops sentences excluded by a [`CorpusSample`] before analysis.
 #[derive(Debug)]
 pub struct SampledSentences<S> {
     inner: S,
@@ -84,24 +63,14 @@ pub struct SampledSentences<S> {
 }
 
 impl<S> SampledSentences<S> {
-    /// `None` is a pass-through, delegating without touching a batch.
-    ///
-    /// Taking the option here rather than at the call site is what lets an
-    /// unsampled run reach the executor through one code path instead of a
-    /// duplicated thirteen-argument call — and the pass-through is exact: an
-    /// unsampled run does not pay a hash per sentence to learn it is not
-    /// being sampled.
+    /// Wraps `inner`; `None` passes batches through without hashing.
     #[must_use]
     pub const fn new(inner: S, sample: Option<CorpusSample>) -> Self {
         Self { inner, sample }
     }
 }
 
-/// Retains the sentences the sample admits, and their charges with them.
-///
-/// The charge vector is positional, so filtering the two independently would
-/// misattribute residency to the wrong sentence — silently, since both stay
-/// the same length as each other.
+/// Retains admitted sentences and keeps the parallel residency `charges` vector aligned.
 fn retain_sampled<T>(
     sentences: &mut Vec<ExecutionSentence<T>>,
     charges: Option<&mut Vec<usize>>,
@@ -137,8 +106,6 @@ impl<S: SentenceBatchSource> SentenceBatchSource for SampledSentences<S> {
         let Some(sample) = self.sample else {
             return self.inner.next_batch(limits);
         };
-        // The trait promises a *non-empty* batch, and a sample can empty one
-        // outright, so pull until something survives or the source ends.
         loop {
             let Some(mut batch) = self.inner.next_batch(limits)? else {
                 return Ok(None);
@@ -168,10 +135,6 @@ impl<S: SentenceBatchSource> SentenceBatchSource for SampledSentences<S> {
     }
 
     fn wants_lookahead(&self) -> bool {
-        // Delegated, never answered here: this wrapper does not change whether
-        // how far the source read is observable, and the trait's own
-        // documentation records what a defaulted answer at a delegating
-        // wrapper already cost once.
         self.inner.wants_lookahead()
     }
 }
@@ -221,9 +184,6 @@ mod tests {
         assert!((0..5_000).all(|ordinal| sample.admits(ordinal)));
     }
 
-    /// The rate is honoured in aggregate. Loose bounds on purpose: this pins
-    /// that the hash is not degenerate, not that it passes a uniformity test
-    /// no fixed seed should be asked to pass.
     #[test]
     fn the_admitted_fraction_tracks_the_requested_rate() {
         let sample = CorpusSample::new(RATE_SCALE / 100, 0xABCD).unwrap();
@@ -236,15 +196,12 @@ mod tests {
         );
     }
 
-    /// The property that makes a sampled result quotable: the sample is a
-    /// function of the corpus and the seed, not of the run.
     #[test]
     fn one_seed_selects_one_sample_however_the_run_is_shaped() {
         let sample = CorpusSample::new(RATE_SCALE / 20, 99).unwrap();
         let first = (0..10_000u64)
             .filter(|o| sample.admits(*o))
             .collect::<Vec<_>>();
-        // Evaluated in a different order, as a differently batched run would.
         let second = (0..10_000u64)
             .rev()
             .filter(|o| sample.admits(*o))
@@ -254,8 +211,7 @@ mod tests {
         assert!(!first.is_empty());
     }
 
-    /// Drains a sampled source and reports the ordinals that survived, plus
-    /// the batch sizes, so a test can also see that no empty batch escaped.
+    /// Drains `sentences` through `SampledSentences` and returns `(admitted_ordinals, batch_sizes)`.
     fn drain(sentences: usize, sample: Option<CorpusSample>) -> (Vec<u64>, Vec<usize>) {
         let source = crate::testing::TextIteratorSource::new(
             (0..sentences).map(|index| format!("sentence {index}")),
@@ -287,10 +243,6 @@ mod tests {
         assert_eq!(ordinals, (0..500).collect::<Vec<_>>());
     }
 
-    /// The decorator keeps exactly the sentences [`CorpusSample::admits`]
-    /// names, and keeps their corpus ordinals — the ordinal is what the sample
-    /// is a function of, so a wrapper that renumbered would make a sampled run
-    /// unreproducible while still looking correct.
     #[test]
     fn the_decorator_keeps_exactly_the_admitted_ordinals() {
         let sample = CorpusSample::new(RATE_SCALE / 10, 4242).unwrap();
@@ -303,13 +255,8 @@ mod tests {
         assert!(expected.len() < 2_000, "and must actually drop something");
     }
 
-    /// `next_batch` promises a non-empty batch or `None`, and a sample can
-    /// empty one outright — so the wrapper has to keep pulling rather than
-    /// hand an empty batch to the executor.
     #[test]
     fn a_sample_that_empties_a_batch_never_yields_an_empty_one() {
-        // One in a million, so nearly every batch the source produces is
-        // emptied and the pull loop is what makes progress.
         let sample = CorpusSample::new(1, 7).unwrap();
         let (_, sizes) = drain(5_000, Some(sample));
         assert!(
@@ -319,7 +266,7 @@ mod tests {
     }
 
     #[test]
-    fn lookahead_is_delegated_rather_than_answered_here() {
+    fn lookahead_is_delegated_to_inner_source() {
         let inner = crate::testing::TextIteratorSource::new(std::iter::empty::<String>());
         let expected = inner.wants_lookahead();
         let sampled = SampledSentences::new(

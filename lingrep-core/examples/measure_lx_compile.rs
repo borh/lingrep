@@ -135,8 +135,6 @@ fn generated_payload(literal_bytes: usize, repetitions: usize) -> String {
 }
 
 fn generated_shared_metadata(value_bytes: usize, definitions: usize) -> String {
-    // One `defaults` entry, materialized into every definition: the successor
-    // to the metadata block's shared header, and the same measurement.
     let mut source = format!("defaults\n  note: \"{}\"\nend\n\n", "m".repeat(value_bytes));
     for index in 0..definitions {
         writeln!(source, "p{index} := [text=x].").expect("writing to a String cannot fail");

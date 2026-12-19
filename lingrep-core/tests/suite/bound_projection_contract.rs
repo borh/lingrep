@@ -241,7 +241,7 @@ fn bound_sentence_projects_values_in_one_row_major_backing_store() {
     ];
 
     let sentence = BoundTokenSentence::project_for_schema(&schema, &projection, &source)
-        .expect("the projection and source schema agree");
+        .expect("the projection matches the source schema");
 
     assert_eq!(sentence.len(), 2);
     assert_eq!(sentence.width(), 2);

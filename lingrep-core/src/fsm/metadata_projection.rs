@@ -39,7 +39,7 @@ pub enum PatternMetadataError {
     ConflictingAlias { key: String, name: String },
 }
 
-/// Retains the first ordinal per published name and records string-metadata disagreements.
+/// Retains the first ordinal per published name and records string-metadata conflicts.
 pub fn coalesce_metadata(
     patterns: impl IntoIterator<Item = MetadataPattern>,
 ) -> Vec<MetadataPattern> {

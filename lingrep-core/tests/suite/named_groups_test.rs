@@ -1,18 +1,14 @@
 #![allow(clippy::panic)]
-//! Named group tests
-//!
-//! Tests for named grouping syntax: (?<name> pattern)
+//! Named capture group (`(?<name> pattern)`) and match interpretation tests.
 
 use crate::support::{full_match as matched, token_with, with_capture, with_captures as captured};
 use lingrep_core::fsm::{CompileLimits, PatternSource, compile_catalog};
 use lingrep_core::token_match::{TokenAttributeIndex, TokenInfo};
 
 fn compile_one(body: &str) -> lingrep_core::fsm::CompiledCatalog {
-    // body-only: wraps as "pattern test := {body}."
     lingrep_core::testing::compile_test_pattern(body)
 }
 
-/// Compiles multiple definitions through the whole-document compiler.
 fn compile_many(defs: &[&str]) -> lingrep_core::fsm::CompiledCatalog {
     let source = defs.join("\n");
     compile_catalog(

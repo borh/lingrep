@@ -1,22 +1,9 @@
-//! The `policy` block's compile-time half: lowering its CST into the authored
-//! [`Program`], and the static rules over the program that results.
+//! Lowers `policy` blocks from Tree-sitter CST into authored [`Program`] values
+//! and runs static checks over the bound policy program.
 //!
-//! The IR and its binding live in [`crate::fsm::policy_program`]; this module
-//! is the one that reads syntax and judges a catalog. The split matters
-//! because the two answer different questions: a defect here is *what the
-//! author wrote*, and a defect there is *what the catalog resolves to*.
-//!
-//! The rules divide by what they need, not by when they run.
-//! [`lower_policy_block`] owns everything answerable from the statement alone;
-//! [`check_policy_program`] owns everything needing the catalog, and runs on
-//! the **bound** program because that is what "needing the catalog" means.
-//!
-//! **Argument domains are resolved here rather than in a later pass**, because
-//! the domain decides how a node is read. `relation: after` arrives as a
-//! `policy_enum` and `relation: "after"` as a `metadata_string`; a pass running
-//! after lowering would have only the lowered value and would have to report
-//! the second as an unknown enum — naming the wrong defect. The author's
-//! mistake is the quoting, not the word.
+//! Argument domains are validated during lowering while CST node kinds still
+//! distinguish bare identifiers (`policy_enum`) from quoted strings
+//! (`metadata_string`).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -36,25 +23,11 @@ use crate::fsm::policy_program::{
     GroupIndex, MetadataOrder, Op, Operand, PolicySpan, Program, Relation, StatementLabel, Subject,
 };
 
-/// The arguments `resolve` takes.
-///
-/// A table per verb rather than a `match` per rule, so a verb that forgets an
-/// argument is a missing table entry rather than a silently accepted key, and
-/// so the suggester reads the same source the checker does.
 const RESOLVE_KEYS: &[&str] = &["rank", "partition"];
-
-/// The arguments `exclude`, `require` and `detach` take.
 const ASSOCIATE_KEYS: &[&str] = &["with", "relation", "evidence"];
 const REQUIRE_KEYS: &[&str] = &["with", "relation", "evidence", "until"];
-
-/// The arguments `admit` takes.
 const ADMIT_KEYS: &[&str] = &["terminal"];
 
-/// Every `relation:` the language admits, and its spelling.
-///
-/// A table rather than a `match` so the checker and any suggester read one
-/// source: a spelling that reaches the enum without reaching the diagnostic is
-/// exactly the drift a second list invites.
 pub(super) const RELATIONS: &[(&str, Relation)] = &[
     ("at_start", Relation::AtStart),
     ("at_end", Relation::AtEnd),
@@ -64,11 +37,9 @@ pub(super) const RELATIONS: &[(&str, Relation)] = &[
     ("in_sentence", Relation::InSentence),
 ];
 
-/// Every `evidence:` the language admits. There is no default.
 pub(super) const EVIDENCES: &[(&str, Evidence)] =
     &[("raw", Evidence::Raw), ("current", Evidence::Current)];
 
-/// Every `rank:` criterion the language admits.
 pub(super) const CRITERIA: &[(&str, Criterion)] = &[
     ("longest", Criterion::Longest),
     ("shortest", Criterion::Shortest),
@@ -78,22 +49,11 @@ pub(super) const CRITERIA: &[(&str, Criterion)] = &[
     ("pattern", Criterion::Pattern),
 ];
 
-/// Lowers one `policy_block` node into the authored program.
+/// Lowers one `policy_block` node into an authored [`Program`], collecting
+/// diagnostics across statements and arguments.
 ///
-/// Diagnostics are collected **across statements** and **within** one, so a
-/// compile reports every malformed statement and every bad value in each,
-/// rather than one per edit. That matches `Program::bind`, which collects a
-/// statement's subject and operand together; an author fixing one value should
-/// not be told about the next on the following compile.
-///
-/// One short-circuit survives, and it is deliberate rather than residual: an
-/// unrecognized argument key is reported alone, because it explains every other
-/// complaint the statement would draw. See [`PolicyLowerer::check_argument_keys`].
-///
-/// # Errors
-///
-/// Every statement whose verb, subject, arguments or values the language does
-/// not admit.
+/// Unknown argument keys short-circuit further argument checks for that
+/// statement; see [`PolicyLowerer::check_argument_keys`].
 pub(super) fn lower_policy_block(
     block: Node<'_>,
     source: &PatternSource<'_>,
@@ -108,19 +68,9 @@ pub(super) fn lower_policy_block(
     lowerer.lower_block(block)
 }
 
-/// Every static rule that needs the catalog, not just the statement.
-///
-/// Separate from lowering because these are questions the syntax cannot
-/// answer: whether an operand is a fragment needs the definition list, and
-/// expanding a `%group` operand needs the index. It runs on the **bound**
-/// program for exactly that reason.
-///
-/// Diagnostics are collected rather than returned one at a time, so one
-/// compile reports every violated rule. They carry their own severity: a
-/// statement the engine cannot execute is an error, and one it executes over an
-/// empty set is a warning, exactly as [`extract_policy`] splits its own.
-///
-/// [`extract_policy`]: super::policy::extract_policy
+/// Runs catalog-level static checks over a bound policy program, collecting
+/// both errors (unexecutable statements) and warnings (statements selecting
+/// no publishable definition).
 pub(super) fn check_policy_program(
     program: &BoundProgram,
     definitions: &[ParsedDefinition],
@@ -154,17 +104,7 @@ pub(super) fn check_policy_program(
         )
     };
 
-    // A subject that selects nothing. The statement is well-formed and the
-    // engine runs it; it simply runs it over an empty set, on every sentence,
-    // forever. Inert and honored look identical from the catalog, which is the
-    // same reason an unreferenced anchor warns.
-    //
-    // Stated over the **subject domain** rather than over group membership,
-    // which is what makes one rule cover every spelling. A `%group` is the
-    // interesting case — its members are all fragments, so it holds definitions
-    // and still selects none — but `@fragment` and an `all` in a catalog with no
-    // publishable pattern are the same defect, and a rule that named only the
-    // group would leave them silent.
+    // Warn on any statement whose expanded subject set contains no publishable definition.
     for op in &program.ops {
         let subject = op.subject();
         if !groups
@@ -207,10 +147,7 @@ pub(super) fn check_policy_program(
             continue;
         };
 
-        // A fragment never emits, so it is never in the survivor set. Drawing
-        // operands from that set therefore finds nothing, and the association
-        // silently holds for nothing rather than failing. `raw` is the set the
-        // fragment's synthesized evidence emitter contributes to.
+        // Fragments never appear in the survivor set; `evidence: raw` reads their synthesized emitters.
         if *evidence == Evidence::Current {
             for definition in groups.expand_operand(*operand) {
                 if let Some(name) = fragment_name(definition) {
@@ -227,9 +164,6 @@ pub(super) fn check_policy_program(
             }
         }
 
-        // `detach` removes a region *at an edge* of the published span. The
-        // other four relations locate an operand without naming a region to
-        // remove, so there is nothing for the verb to do with them.
         if *effect == Effect::Detach && !matches!(relation, Relation::AtStart | Relation::AtEnd) {
             let spelling = RELATIONS
                 .iter()
@@ -272,37 +206,19 @@ pub(super) fn check_policy_program(
     diagnostics
 }
 
-/// The widest `within` window that reads as a sentence-final claim.
-///
-/// Not a limit: a wider one compiles and runs. It is the threshold past which
-/// the declaration stops distinguishing records, which is a statement about
-/// what the author probably meant rather than about what the engine can do.
+/// Warning threshold for `admit` `within:` token windows.
 const IMPLAUSIBLE_TERMINAL_WINDOW: u32 = 64;
 
-/// Whether a rank orders every pair of distinct records.
+/// Returns `true` when `rank` ends with `[Start, End, Pattern]`.
 ///
-/// Total exactly when it ends with `Start`, `End`, `Pattern` — and that tail is
-/// total **only because the emitter dedups on `(pattern, start, end)`**
-/// (`matcher/emit.rs`'s `MatchKey`), so no two distinct raw records share all
-/// three. The premise is recorded here because a change to that dedup key
-/// silently invalidates this rule rather than breaking it.
-///
-/// Positional, not membership: the tail must be the *last* three, because a
-/// criterion after `Pattern` would be unreachable and one before it leaves
-/// pairs undecided.
-///
-/// The tail is required rather than appended. Appending it would make a rank
-/// mean something the author did not write, and a declaration that does not say
-/// what it does is the failure this whole tier exists to close.
+/// That tail is total because `matcher/emit.rs` deduplicates raw matches by
+/// `MatchKey(pattern, start, end)`.
 fn rank_is_total(rank: &[Criterion]) -> bool {
     rank.len() >= TOTAL_TAIL.len() && rank[rank.len() - TOTAL_TAIL.len()..] == TOTAL_TAIL
 }
 
-/// The criteria that, together and in this order, decide every pair of
-/// distinct records. See [`rank_is_total`] for why they suffice.
 const TOTAL_TAIL: [Criterion; 3] = [Criterion::Start, Criterion::End, Criterion::Pattern];
 
-/// A criterion's authored spelling, for a diagnostic.
 fn spelling_of<T: PartialEq>(value: &T, domain: &[(&'static str, T)]) -> &'static str {
     domain
         .iter()
@@ -310,11 +226,6 @@ fn spelling_of<T: PartialEq>(value: &T, domain: &[(&'static str, T)]) -> &'stati
         .map_or("that criterion", |(spelling, _)| *spelling)
 }
 
-/// [`quoted_list`] over a domain table's spellings.
-///
-/// A projection onto the one renderer rather than a second one: a catalog
-/// diagnostic and a policy diagnostic listing a closed set should not be able
-/// to disagree about how a set is punctuated.
 fn quoted_list_of<T>(domain: &[(&str, T)]) -> String {
     let spellings: Vec<&str> = domain.iter().map(|(spelling, _)| *spelling).collect();
     quoted_list(&spellings)
@@ -326,10 +237,7 @@ struct PolicyLowerer<'a, 'src> {
     source_id: SourceId,
 }
 
-/// One `policy_argument`, unread.
-///
-/// The value is kept as a node rather than a lowered value because the node's
-/// *kind* is the domain evidence — see this module's header.
+/// Unparsed `policy_argument`; keeps the CST value node so lowering can inspect node kinds.
 struct Argument<'tree> {
     key: CompactString,
     key_node: Node<'tree>,
@@ -345,9 +253,6 @@ impl<'src> PolicyLowerer<'_, 'src> {
         for child in block.named_children(&mut cursor) {
             match child.kind() {
                 "comment" => {}
-                // This is the only stage holding both the statement node and
-                // the text it was cut from, so the label is built here rather
-                // than reconstructed from the bound IR downstream.
                 "policy_statement" => match self.lower_statement(child) {
                     Ok(op) => {
                         ops.push(op);
@@ -370,12 +275,6 @@ impl<'src> PolicyLowerer<'_, 'src> {
         }
     }
 
-    /// How this statement is named to a human.
-    ///
-    /// The node's own source text and its 1-based opening line. Tree-sitter
-    /// counts rows from zero and every other diagnostic in this compiler adds
-    /// the one, so this does too — a label that disagreed with the diagnostic
-    /// pointing at the same statement would be worse than no label.
     fn label_for(&self, node: Node<'_>) -> StatementLabel {
         let text = node
             .utf8_text(self.source.text.as_bytes())
@@ -393,10 +292,7 @@ impl<'src> PolicyLowerer<'_, 'src> {
         let subject = self.lower_subject(self.field(node, "subject")?)?;
         let mut arguments = self.collect_arguments(node)?;
 
-        // Checked before any argument is read. An unknown key is the mistake
-        // that explains every other complaint the statement would draw — told
-        // "this statement declares no `with:`" first, an author who typed
-        // `wth:` has to find the typo unaided.
+        // Check argument keys first so a misspelled key does not cascade into missing-key errors.
         let table = match verb {
             "resolve" => RESOLVE_KEYS,
             "require" => REQUIRE_KEYS,
@@ -412,14 +308,6 @@ impl<'src> PolicyLowerer<'_, 'src> {
         };
         self.check_argument_keys(&arguments, verb, table)?;
 
-        // Values are collected, not short-circuited: a statement declaring two
-        // malformed values reports both. `take_required` is collected the same
-        // way, so a statement missing two keys names both of them.
-        //
-        // The key check above is the one deliberate short-circuit, and its
-        // reason is stated there: an unknown key explains every complaint the
-        // statement would otherwise draw, and reporting the consequences beside
-        // the cause is what makes an author hunt for a typo.
         let mut reported = Vec::new();
         let op = match verb {
             "resolve" => {
@@ -435,8 +323,6 @@ impl<'src> PolicyLowerer<'_, 'src> {
                     .and_then(|rank| self.lower_rank(rank.value))
                     .map_err(|errors| reported.extend(errors))
                     .ok();
-                // Guarded on `reported` as well as on `rank`: a malformed
-                // `partition:` must not lower just because the rank is fine.
                 match rank {
                     Some(rank) if reported.is_empty() => Some(Op::Resolve {
                         subject,
@@ -512,8 +398,6 @@ impl<'src> PolicyLowerer<'_, 'src> {
                 })
                 .map_err(|errors| reported.extend(errors))
                 .ok(),
-            // Unreachable: the key table above already rejected every other
-            // spelling, and it is the same `match`.
             other => {
                 return Err(vec![self.error(
                     verb_node,
@@ -523,13 +407,10 @@ impl<'src> PolicyLowerer<'_, 'src> {
             }
         };
 
-        // Guarded on success, because a statement missing a required key leaves
-        // its other arguments unconsumed and that is the reported failure rather
-        // than a broken invariant.
         let Some(op) = op else {
             debug_assert!(
                 !reported.is_empty(),
-                "a statement that did not lower says why"
+                "a statement that fails to lower must record at least one diagnostic"
             );
             return Err(reported);
         };
@@ -541,11 +422,7 @@ impl<'src> PolicyLowerer<'_, 'src> {
         Ok(op)
     }
 
-    /// Rejects an argument the verb does not have, suggesting the nearest one.
-    ///
-    /// The suggestion reuses the policy-key one-edit measure and reads the
-    /// verb's own table, so a key that reaches the checker
-    /// without reaching the suggester cannot exist.
+    /// Rejects argument keys outside `table`, suggesting single-edit matches.
     fn check_argument_keys(
         &self,
         arguments: &[Argument<'_>],
@@ -557,10 +434,6 @@ impl<'src> PolicyLowerer<'_, 'src> {
             if table.contains(&argument.key.as_str()) {
                 continue;
             }
-            // `partition:` on the wrong verb is its own defect, not a typo: the
-            // key subdivides a contest, and only `resolve` holds one. The
-            // generic message below would send the author hunting for a
-            // spelling mistake that is not there.
             if argument.key == "partition" {
                 diagnostics.push(self.error(
                     argument.key_node,
@@ -717,16 +590,9 @@ impl<'src> PolicyLowerer<'_, 'src> {
         })
     }
 
-    /// The three rules a `rank:` must satisfy, reported at the list.
-    ///
-    /// Here rather than in [`check_policy_program`] because all three are
-    /// answerable from the statement alone — the module header's division.
     fn check_rank(&self, rank: &[Criterion], node: Node<'_>) -> Result<(), Vec<Diagnostic>> {
         let mut diagnostics = Vec::new();
 
-        // A criterion appearing twice is dead the second time: the first
-        // occurrence already decided every pair it can decide, so the repeat
-        // orders nothing. It is an authoring mistake, not a no-op to absorb.
         for (index, criterion) in rank.iter().enumerate() {
             let duplicate = rank[..index]
                 .iter()
@@ -785,14 +651,6 @@ impl<'src> PolicyLowerer<'_, 'src> {
         }
     }
 
-    /// The `terminal:` mapping, which carries the distance **and** the anchor.
-    ///
-    /// One argument rather than two because they decide one thing together: a
-    /// distance is measured *from* somewhere, and splitting them would admit a
-    /// statement declaring a distance against nothing. The metadata key of the
-    /// same name spells its anchor as a quoted string; here it is a bare enum,
-    /// which is the whole point of the enum domain — an anchor is a reference,
-    /// and a reference the compiler resolves should not look like free text.
     fn lower_terminal(&self, node: Node<'_>) -> Result<(Terminal, CompactString), Vec<Diagnostic>> {
         if node.kind() != "policy_map" {
             return Err(vec![self.error(
@@ -899,11 +757,7 @@ impl<'src> PolicyLowerer<'_, 'src> {
         Ok((distance, anchor))
     }
 
-    /// Resolves a bare identifier against a closed, compiler-owned domain.
-    ///
-    /// A quoted string reaching here is the author spelling an enum as free
-    /// text. It gets its own sentence rather than "unknown value", because
-    /// what is wrong is the quoting and the word is right.
+    /// Resolves a bare identifier against a closed compiler-owned domain.
     fn lower_enum<T: Clone>(
         &self,
         node: Node<'_>,
@@ -919,10 +773,6 @@ impl<'src> PolicyLowerer<'_, 'src> {
             .find(|(spelling, _)| *spelling == text)
             .map(|(_, value)| value.clone())
             .ok_or_else(|| {
-                // Use the same one-edit measure on the value domain. `aftr` is
-                // one edit from `after`, and being told only
-                // that the value is unknown leaves the author reading a list
-                // to find what they already nearly typed.
                 let suggestion = domain
                     .iter()
                     .find(|(spelling, _)| levenshtein_at_most_one(text, spelling))
@@ -938,13 +788,6 @@ impl<'src> PolicyLowerer<'_, 'src> {
             })
     }
 
-    /// A value in an enum position that is not a bare identifier.
-    ///
-    /// A quoted string gets its own sentence naming the **bare spelling**,
-    /// because the word is right and the quoting is the mistake. Reporting it
-    /// as an unknown enum would name the wrong defect, and a later pass could
-    /// not tell the two apart — it would hold a decoded value with no memory
-    /// of how it was written.
     fn quoting_error<T>(&self, node: Node<'_>, key: &str, domain: &[(&str, T)]) -> Diagnostic {
         if node.kind() == "metadata_string"
             && let Ok(text) = self.text(node)
@@ -968,11 +811,6 @@ impl<'src> PolicyLowerer<'_, 'src> {
         )
     }
 
-    /// The metadata key a `partition:` names.
-    ///
-    /// A bare identifier, like `anchor:` and for the same reason: the key is a
-    /// reference the compiler resolves against the catalog's metadata, and a
-    /// reference the compiler resolves should not look like free text.
     fn partition_key(&self, node: Node<'_>) -> Result<CompactString, Vec<Diagnostic>> {
         if node.kind() != "policy_enum" {
             return Err(vec![self.error(
@@ -1029,8 +867,6 @@ impl<'src> PolicyLowerer<'_, 'src> {
         })
     }
 
-    /// How a value node reads in a diagnostic, so a message can name what
-    /// arrived rather than only what was wanted.
     fn shape(&self, node: Node<'_>) -> &'static str {
         match node.kind() {
             "metadata_string" => "a quoted string",
@@ -1075,8 +911,6 @@ impl<'src> PolicyLowerer<'_, 'src> {
                 }
             };
             if arguments.iter().any(|held| held.key == key) {
-                // Reported at the later of the two, which is the one the
-                // author added — the same convention `metadata_entry` uses.
                 diagnostics.push(self.error(
                     key_node,
                     DiagnosticCode::Syntax,
@@ -1127,7 +961,6 @@ impl<'src> PolicyLowerer<'_, 'src> {
         })
     }
 
-    /// The node's source text, borrowed from the **document**, not the tree.
     fn text(&self, node: Node<'_>) -> Result<&'src str, Vec<Diagnostic>> {
         node.utf8_text(self.source.text.as_bytes()).map_err(|_| {
             vec![self.error(
@@ -1166,11 +999,6 @@ impl<'src> PolicyLowerer<'_, 'src> {
     }
 }
 
-/// Removes and returns an argument the verb admits but does not require.
-///
-/// A free function beside [`PolicyLowerer::take_required`] rather than a
-/// method only because it touches no lowerer state: absence is a legal answer,
-/// so there is no diagnostic to build.
 fn take_optional<'tree>(
     arguments: &mut Vec<Argument<'tree>>,
     key: &str,

@@ -78,10 +78,6 @@ fn inputs() -> AnalysisInputs {
     )
 }
 
-/// A descriptor differing from the fixture only in the named resource digest.
-///
-/// Proves that a resource change moves the identity, and so does an output
-/// change with identical resources.
 fn descriptor_with(resources: [u8; 32], output: [u8; 32]) -> AnalyzerDescriptor {
     AnalyzerDescriptor::new(
         AnalyzerFamily::Vibrato,
@@ -192,9 +188,6 @@ fn analysis_identity_rows_cover_framing_and_semantic_sensitivity() {
                 &descriptor_with(bytes(9), [0xf6; 32]),
             ),
         ),
-        // A change to output configuration alone, with every resource
-        // identical. This is the
-        // shape of a Sudachi split mode.
         (
             "analyzer output configuration",
             AnalysisInputs::new(
@@ -240,8 +233,6 @@ fn shared_semantic_identity_digests_use_versioned_blake3_framing() {
         blake3::hash(b"lingrep/sentence-admission/v2").as_bytes()
     );
 
-    // The identity binds the complete ordered symbolic schema, including
-    // each value kind.
     assert_eq!(
         token_schema_identity_digest(),
         [
@@ -299,7 +290,6 @@ fn observe_with_context(
 
 #[test]
 fn context_files_do_not_move_the_document_identity() {
-    // No context files: byte-identical to the pre-existing framing.
     let bare = observe(&[("a.md", &[b"raw" as &[u8]])]);
     let with_none = observe_with_context(&[], &[("a.md", &[b"raw" as &[u8]])]);
     assert_eq!(
@@ -312,8 +302,6 @@ fn context_files_do_not_move_the_document_identity() {
     );
     assert_eq!(bare.document_count(), with_none.document_count());
 
-    // Context files: the name, the order and the bytes all reach
-    // source_identity, but not document_count and not the inventory digest.
     let two = observe_with_context(
         &[("DOC/Joined_info.txt", b"j"), ("DOC/BCCWJ-NDC.txt", b"n")],
         &[("a.md", &[b"raw" as &[u8]])],
@@ -328,7 +316,6 @@ fn context_files_do_not_move_the_document_identity() {
     );
     assert_eq!(two.document_count(), 1);
 
-    // Reordering the context files changes the identity.
     let swapped = observe_with_context(
         &[("DOC/BCCWJ-NDC.txt", b"n"), ("DOC/Joined_info.txt", b"j")],
         &[("a.md", &[b"raw" as &[u8]])],
@@ -338,7 +325,6 @@ fn context_files_do_not_move_the_document_identity() {
         swapped.source_identity().as_bytes()
     );
 
-    // Changing the bytes or the name changes the identity.
     let changed_bytes = observe_with_context(
         &[("DOC/Joined_info.txt", b"J"), ("DOC/BCCWJ-NDC.txt", b"n")],
         &[("a.md", &[b"raw" as &[u8]])],
@@ -367,15 +353,12 @@ fn context_files_are_invalid_once_any_document_starts() {
         observation.observe_context_file("DOC/c.txt", b"z"),
         Err(IdentityError::InvalidState)
     );
-    // Even back in the Ready phase after end_source: "before the first
-    // begin_source" means before the first one, ever.
     observation.update_source_bytes(b"raw").unwrap();
     observation.end_source().unwrap();
     assert_eq!(
         observation.observe_context_file("DOC/c.txt", b"z"),
         Err(IdentityError::InvalidState)
     );
-    // A finished observation rejects everything.
     observation.finish().unwrap();
     assert_eq!(
         observation.observe_context_file("DOC/c.txt", b"z"),

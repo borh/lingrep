@@ -998,7 +998,7 @@ fn locked_stanza_japanese_without_mwt_yields_one_word_per_surface_token() {
 
 #[test]
 #[ignore = "requires the locked Stanza CPU environment and fixed French GSD model"]
-fn stanza_input_newline_is_refused_before_model_invocation() {
+fn stanza_input_newline_is_rejected_before_model_invocation() {
     let fixture = stanza_owner_fixture();
     let mut process = ExternalAdapterProcess::launch(
         fixture.command,

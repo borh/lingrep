@@ -121,7 +121,7 @@ fn every_scalar_publication_reader_rejects_a_set_schema_key() {
         .unwrap_or_else(|error| panic!("fixture must compile: {source}\n{error}"))
         .matcher;
         let error = match compiled.bind(&schema) {
-            Ok(_) => panic!("set-valued publication read must be refused: {source}"),
+            Ok(_) => panic!("set-valued publication read must be rejected: {source}"),
             Err(error) => error,
         };
         assert!(error.to_string().contains(key), "{error}");
@@ -219,7 +219,7 @@ fn an_unavailable_attribute_binds_as_universally_absent() {
 
     let bound = compiled
         .bind(&schema)
-        .expect("an unavailable ordinary attribute is a report, not a refusal");
+        .expect("an unavailable ordinary attribute binds and is reported");
 
     assert_eq!(
         bound.unavailable_attributes(),
@@ -235,9 +235,6 @@ fn an_unavailable_attribute_binds_as_universally_absent() {
     );
 }
 
-/// The case that makes the relaxation semantics, not leniency: `!(…)` is a
-/// true complement, so a token — and hence a whole corpus — lacking the
-/// attribute satisfies it.
 #[test]
 fn a_true_complement_over_an_unavailable_attribute_holds() {
     let compiled = compile_catalog(
@@ -256,7 +253,6 @@ fn a_true_complement_over_an_unavailable_attribute_holds() {
         bound.unavailable_attributes(),
         &[AttributeKey::new("upos").unwrap()]
     );
-    // The catalog references only `upos`, so the bound projection is empty.
     let tokens =
         BoundTokenSentence::from_projected_values(bound.projection(), 1, Vec::new()).unwrap();
     assert_eq!(
@@ -266,8 +262,6 @@ fn a_true_complement_over_an_unavailable_attribute_holds() {
     );
 }
 
-/// `!=` is not the complement: absence satisfies neither polarity, so the
-/// exclusion matches nothing on a schema that lacks its attribute.
 #[test]
 fn an_absence_sensitive_exclusion_over_an_unavailable_attribute_never_matches() {
     let compiled = compile_catalog(
@@ -280,14 +274,11 @@ fn an_absence_sensitive_exclusion_over_an_unavailable_attribute_never_matches() 
 
     let bound = compiled.bind(&schema).expect("the exclusion catalog binds");
 
-    // The catalog references only `lemma`, so the bound projection is empty.
     let tokens =
         BoundTokenSentence::from_projected_values(bound.projection(), 1, Vec::new()).unwrap();
     assert_eq!(bound.find_matches(&tokens).unwrap(), vec![]);
 }
 
-/// An unavailable `same_as` projection reads as absent on both spans, and
-/// absent-to-absent is not equality.
 #[test]
 fn a_same_as_projection_over_an_unavailable_attribute_never_equates() {
     let compiled = compile_catalog(
@@ -316,8 +307,6 @@ fn a_same_as_projection_over_an_unavailable_attribute_never_equates() {
     assert_eq!(bound.find_matches(&tokens).unwrap(), vec![]);
 }
 
-/// A publication attribute the caller projects is reported the same way; the
-/// projection simply omits it, so a published token never carries it.
 #[test]
 fn an_unavailable_publication_attribute_binds_and_is_reported() {
     let compiled = compile_catalog(
@@ -330,7 +319,7 @@ fn an_unavailable_publication_attribute_binds_and_is_reported() {
 
     let bound = compiled
         .bind_with_projection(&schema, [AttributeKey::new("provider.absent9").unwrap()])
-        .expect("an unavailable publication key is a report, not a refusal");
+        .expect("an unavailable publication key binds and is reported");
 
     assert_eq!(
         bound.unavailable_attributes(),
@@ -348,7 +337,7 @@ fn an_unavailable_publication_attribute_binds_and_is_reported() {
 }
 
 #[test]
-fn a_where_clause_refusal_names_only_the_edge_attributes() {
+fn a_where_clause_rejection_reports_only_the_edge_attributes() {
     let compiled = compile_catalog(
         PatternSource::named(
             "probe",
@@ -367,13 +356,13 @@ fn a_where_clause_refusal_names_only_the_edge_attributes() {
     assert_eq!(
         error,
         SchemaBindError::MissingKeys(vec!["dep.head".into(), "dep.rel".into()]),
-        "unidic.pos1 is unavailable too, but only the edge keys refuse"
+        "only the missing dependency edge keys fail binding"
     );
     assert_eq!(error.missing_keys(), &["dep.head", "dep.rel"]);
 }
 
 #[test]
-fn a_basic_head_endpoint_refuses_a_schema_without_basic_heads() {
+fn a_basic_head_endpoint_rejects_a_schema_without_basic_heads() {
     let compiled = compile_catalog(
         PatternSource::named(
             "probe",
@@ -393,7 +382,7 @@ fn a_basic_head_endpoint_refuses_a_schema_without_basic_heads() {
 }
 
 #[test]
-fn relation_owned_attributes_refuse_the_wrong_schema_kind() {
+fn relation_owned_attributes_reject_the_wrong_schema_kind() {
     let compiled = compile_catalog(
         PatternSource::named(
             "probe",
@@ -436,7 +425,7 @@ fn relation_owned_attributes_refuse_the_wrong_schema_kind() {
         assert_eq!(
             compiled
                 .bind(&schema)
-                .expect_err("the wrong relation kind must be refused"),
+                .expect_err("the wrong relation kind must be rejected"),
             SchemaBindError::KindMismatch {
                 key: AttributeKey::new(key).unwrap(),
                 expected,
@@ -470,7 +459,7 @@ fn a_bound_catalog_rejects_tokens_from_another_schema_digest() {
         &other_projection,
         &[TokenInfo::default().with_orth("猫")],
     )
-    .expect("the alternate projection agrees with its schema");
+    .expect("the alternate projection matches its schema");
 
     assert!(matches!(
         bound.validate_tokens(&tokens),
@@ -499,9 +488,9 @@ fn a_bound_catalog_executes_over_projected_tokens() {
         1,
         vec![Some("猫".into()), Some("NOUN".into())],
     )
-    .expect("the projected values agree with the canonical schema");
+    .expect("the projected values match the canonical schema");
 
-    let matches = bound.find_matches(&tokens).expect("schemas agree");
+    let matches = bound.find_matches(&tokens).expect("schemas match");
 
     assert_eq!(matches.len(), 1);
     assert_eq!((matches[0].start, matches[0].end), (0, 1));
@@ -551,15 +540,6 @@ fn analyzer_requires_one_family_and_unique_fields() {
     }
 }
 
-/// `~` and `!~` read whichever kind the schema declares.
-///
-/// Every other operator names one physical kind, so the schema decides
-/// whether a catalog binds at all. Containment and regex search do not: an
-/// entry of a string set is a string, so the test has an answer about it, and
-/// over a set the operator is existential exactly as `has` is. This is the one
-/// route to GiNZA's `Inf=` MISC entry, whose value is
-/// `ginza.inflection()` — 139 distinct spellings on a 600-sentence sample, an
-/// inventory that belongs to the data rather than to the query.
 #[test]
 fn containment_and_regex_read_either_value_kind() {
     let schema = TokenSchema::new([
@@ -569,17 +549,13 @@ fn containment_and_regex_read_either_value_kind() {
     .unwrap();
 
     for (source, expected) in [
-        // Prefix, which `has` could only reach by enumerating every value.
         ("p := [conllu.misc ~ Inf=五段].", 1),
         ("p := [conllu.misc ~ Inf=一段].", 0),
-        // Regex, the form natsume-simple spells as
-        // `^(五|上|下|サ|.変格|助動詞).+` over `ginza.inflection()`.
         (
             "p := [conllu.misc ~ /\\AInf=(五|上|下|サ|.変格|助動詞)/].",
             1,
         ),
         ("p := [conllu.misc ~ /\\AInf=(上|下)/].", 0),
-        // Negation is "no entry matches", mirroring `not has`.
         ("p := [conllu.misc !~ Inf=一段].", 1),
         ("p := [conllu.misc !~ Inf=五段].", 0),
         ("p := [conllu.misc !~ /Inf=五段/].", 0),
@@ -611,8 +587,6 @@ fn containment_and_regex_read_either_value_kind() {
     }
 }
 
-/// Kind polymorphism is not kind blindness: the scalar reading is unchanged,
-/// and it is the reading a scalar schema still gets.
 #[test]
 fn containment_over_a_scalar_attribute_is_unchanged() {
     let compiled = compile_catalog(
@@ -631,10 +605,6 @@ fn containment_over_a_scalar_attribute_is_unchanged() {
     assert_eq!(bound.find_matches(&sentence).unwrap().len(), 1);
 }
 
-/// A token lacking the attribute satisfies neither polarity, over a set for
-/// the same reason it does over a scalar. Nothing about the set reading
-/// weakens the language's one three-valuedness rule; `!(…)` remains the
-/// spelling that holds for absence.
 #[test]
 fn neither_polarity_holds_for_a_token_with_no_entries() {
     let schema = TokenSchema::new([
@@ -671,10 +641,8 @@ fn neither_polarity_holds_for_a_token_with_no_entries() {
     }
 }
 
-/// The refusals that stay. `=`, `!=`, `in` and `not in` still name one kind,
-/// so widening `~` did not turn the bind-time kind check into advice.
 #[test]
-fn the_scalar_only_operators_still_refuse_a_set_schema_key() {
+fn scalar_only_operators_reject_a_set_schema_key() {
     let schema =
         TokenSchema::new([SchemaAttribute::new("conllu.misc", AttributeKind::StringSet).unwrap()])
             .unwrap();
@@ -692,7 +660,7 @@ fn the_scalar_only_operators_still_refuse_a_set_schema_key() {
         .unwrap_or_else(|error| panic!("{source} must compile: {error}"))
         .matcher;
         let error = match compiled.bind(&schema) {
-            Ok(_) => panic!("{source} must be refused against a string-set schema"),
+            Ok(_) => panic!("{source} must be rejected against a string-set schema"),
             Err(error) => error,
         };
         assert!(error.to_string().contains("scalar"), "{source}: {error}");

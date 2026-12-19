@@ -1,44 +1,13 @@
-//! Cross-catalog drift: same-named definitions whose canonical,
-//! reference-closed bodies differ across catalogs.
+//! Cross-catalog drift detection: finds same-named definitions whose canonical,
+//! reference-closed bound bodies differ across catalogs.
 //!
-//! Comparison happens on the **bound** IR, the last stage that still retains
-//! fragments, visibility, capture names, and un-inlined references.
-//! Attribute order and set-member order are not canonical under raw
-//! structural equality, so normalization is mandatory; `patterns()` bodies are
-//! already reference-closed but drop fragments and erase captures
-//! (`compiler/nfa.rs`), which is why this does not compare compiled forms; and
-//! `Debug` formatting is build-configuration-dependent with no stability
-//! contract, so it is not a drift instrument.
-//!
-//! # Canonicalization decisions
-//!
-//! Token predicates have their `AttrValue` lists sorted with the existing
-//! `Ord`, and `OneOf`/`NotIn` member lists are sorted — P2(a)/(b). Regexes
-//! compare by `as_str()`, the `AttrValueType` manual-`Eq` precedent. Capture
-//! *names* participate; hygienic paths do not, because a path encodes
-//! reference-occurrence numbering, which is derived rather than authored.
-//! Descriptive metadata is excluded. Analytical role assignments, the
-//! whole-match classification, and the `within_span` and `span_dependency`
-//! annotations of an emitting pattern participate because they change emitted
-//! matches.
-//!
-//! ## Alternation branch order is preserved
-//!
-//! Branch order is observable output. `named_groups_test.rs`'s
-//! `capture_selection_is_source_ordered_greedy_and_last_participating`
-//! compiles `((?<left> [text=a]) | (?<right> [text=a]))` — two branches
-//! matching the identical token — and pins the reported capture as `left`,
-//! the first-listed branch. Swapping the branches therefore swaps the
-//! published capture name, so `(a|b)` and `(b|a)` are different bodies and
-//! reporting them as drift is correct.
-//!
-//! Scope that claim honestly: it is proven for branches carrying *captures*.
-//! For a capture-free alternation the order is not observable in `Match`
-//! output, so this comparator over-reports there. That is the deliberate
-//! conservative direction for a notice-only report that the researcher
-//! adjudicates: a reported non-difference costs a glance, an
-//! unreported real difference costs a silent divergence. Both halves are
-//! pinned by tests below — do not "fix" either without re-deriving them.
+//! Canonicalization sorts token-predicate attributes, `OneOf`/`NotIn` member
+//! lists, `any_order` operands, and `where` constraints, and compares captures
+//! by authored name rather than hygienic path. Descriptive metadata is
+//! excluded; analytical roles, classifications, and span constraints
+//! participate. Alternation branch order is preserved because capture selection
+//! is first-branch-wins; for capture-free alternations this conservatively
+//! reports reordered branches as drift.
 
 use super::model::ExprTree as _;
 use std::collections::BTreeMap;
@@ -57,11 +26,7 @@ use super::model::{
 use super::{CompileError, Diagnostic, DiagnosticCode, PatternSource};
 use crate::fsm::{AttrValue, AttrValueType, PositionAssertion};
 
-/// Whether a definition emits matches, reported alongside each carrier.
-///
-/// Kind is **reported, not compared** — bodies alone decide drift. A name
-/// declared as a `fragment` in one catalog and as an emitting pattern in
-/// another, with identical bodies, is not drift.
+/// Definition visibility reported alongside each carrier; drift compares bodies only.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DriftDefinitionKind {
     Pattern,
@@ -70,9 +35,6 @@ pub enum DriftDefinitionKind {
 }
 
 /// One catalog carrying one body.
-///
-/// A struct per carrier rather than parallel vectors: the catalog↔kind
-/// correspondence is a type-level fact, not an index convention.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DriftCarrier {
     /// The `PatternSource::named` name.
@@ -144,13 +106,7 @@ pub fn report_catalog_drift_with_vectors(
             .after_generated_payload(parameter_bytes)
             .after_expansion_work(parameter_visits);
         let program = bind(lowered, &effective_limits)?;
-        // Reference closure inlines, so a chain of doubling references
-        // (`a := @b @b. b := @c @c. …`) is exponential in depth. `bind` does
-        // not bound expansion — only `materialize`/`nfa` do, and this stops
-        // before both — so without an explicit budget a compared catalog that
-        // `check` itself would reject with `LimitExceeded` could hang here.
-        // Charge the same budget the compiler charges, so `--compare-with`
-        // accepts exactly what compilation accepts.
+        // Enforce the compiler's expansion-work budget because reference closure inlines across DAGs.
         let mut canonicalizer = Canonicalizer {
             program: &program,
             budget: effective_limits.max_expansion_work(),
@@ -263,6 +219,7 @@ type CanonicalAnnotationConstraint = super::model::AnnotationConstraint<
         Vec<super::model::SpanPropertyTest>,
     ),
     CompactString,
+    Box<[super::model::TokenPredicate]>,
 >;
 
 type CanonicalMeasure = (
@@ -472,7 +429,7 @@ impl Canonicalizer<'_> {
                 node_constraints,
                 annotation_constraints,
             } => {
-                use super::model::{ParsedAnnotationConstraint, ParsedSpanOperand};
+                use super::model::{NamedAnnotationConstraint, ParsedSpanOperand};
                 let operand = |n: &ParsedSpanOperand| {
                     (
                         Some(n.capture.clone()),
@@ -485,33 +442,38 @@ impl Canonicalizer<'_> {
                 let mut canonical_paths = annotation_constraints
                     .iter()
                     .map(|constraint| match constraint {
-                        ParsedAnnotationConstraint::SpanPath { kind, nodes } => {
+                        NamedAnnotationConstraint::SpanPath { kind, nodes } => {
                             CanonicalAnnotationConstraint::SpanPath {
                                 kind: kind.clone(),
                                 nodes: nodes.iter().map(operand).collect(),
                             }
                         }
-                        ParsedAnnotationConstraint::Alternate {
+                        NamedAnnotationConstraint::Alternate {
                             capture: (name, _),
                             properties,
                         } => CanonicalAnnotationConstraint::Alternate {
                             capture: name.clone(),
                             properties: properties.clone(),
                         },
-                        ParsedAnnotationConstraint::Relation { anchor, filter } => {
-                            CanonicalAnnotationConstraint::Relation {
-                                anchor: operand(anchor),
-                                filter: filter.clone(),
-                            }
-                        }
-                        ParsedAnnotationConstraint::SharedEntity {
+                        NamedAnnotationConstraint::Relation {
+                            anchor,
+                            filter,
+                            peer_test,
+                        } => CanonicalAnnotationConstraint::Relation {
+                            anchor: operand(anchor),
+                            filter: filter.clone(),
+                            peer_test: peer_test.as_deref().map(canonical_branches),
+                        },
+                        NamedAnnotationConstraint::SharedEntity {
                             anchor,
                             membership,
                             endpoint_name,
+                            peer_test,
                         } => CanonicalAnnotationConstraint::SharedEntity {
                             anchor: operand(anchor),
                             membership: *membership,
                             endpoint_name: endpoint_name.clone(),
+                            peer_test: peer_test.as_deref().map(canonical_branches),
                         },
                     })
                     .collect::<Vec<_>>();
@@ -688,19 +650,10 @@ impl Canonicalizer<'_> {
         })
     }
 
-    /// Canonicalizes `expr`, resolving `same_as` declarations against `owner`
-    /// — the root body of the definition `expr` currently sits in.
+    /// Canonicalizes `expr`, resolving `same_as` capture IDs back to authored
+    /// names against `owner` (the root body of the enclosing definition).
     ///
-    /// `bind` collects capture declarations per definition and numbers them by
-    /// traversal position (`bind.rs:402-425`), so a `CaptureDeclId` is
-    /// meaningful only relative to its own definition and is not body
-    /// identity: an unrelated earlier capture shifts every later number.
-    /// Resolving the id back to the authored name makes `same_as` compare the
-    /// way captures themselves do. `owner` therefore changes whenever the
-    /// closure crosses into a referenced definition.
-    ///
-    /// `Err(())` means the expansion budget ran out; the caller turns it into
-    /// a `LimitExceeded` diagnostic naming the definition.
+    /// Returns `Err(())` when the expansion-work budget is exceeded.
     fn canonicalize(&mut self, expr: &BoundExpr, owner: &BoundExpr) -> Result<CanonicalExpr, ()> {
         self.visits += 1;
         if self.visits > self.budget {
@@ -730,9 +683,6 @@ impl Canonicalizer<'_> {
                 direction: lookaround.direction,
                 polarity: lookaround.polarity,
                 scope: lookaround.scope.clone(),
-                // Recurse into the body: it contains token predicates, and
-                // leaving them un-normalized would resurrect the P2(a) false
-                // positive inside lookaround.
                 body: Box::new(self.canonicalize(&lookaround.body, owner)?),
             },
             BoundExpr::Sequence(items) => {
@@ -806,7 +756,7 @@ impl Canonicalizer<'_> {
                 let definition = definition_by_id(*id, self.program);
                 let referenced = definition
                     .expr()
-                    .expect("lexicon references are refused during binding");
+                    .expect("lexicon references are rejected during binding");
                 let before = self.capture_scopes;
                 let body = self.canonicalize(referenced, referenced)?;
                 if self.capture_scopes == before {
@@ -896,9 +846,6 @@ fn canonical_branches(
 }
 
 /// Sorts a token predicate's attributes and each set operand's members.
-///
-/// This is the normalization pass P2(a)/(b) mandates: neither authored
-/// attribute order nor authored set-member order is body identity.
 fn canonical_predicate(
     predicate: &[crate::fsm::SymbolicAttrValue],
 ) -> Vec<crate::fsm::SymbolicAttrValue> {
@@ -908,9 +855,7 @@ fn canonical_predicate(
             attr: attr.attr.clone(),
             complement: attr.complement,
             value: match &attr.value {
-                // Sorting needs an owned copy: the list is shared with every
-                // other site that resolved to the same set, and drift
-                // normalization must not reorder theirs.
+                // Clone before sorting so shared set allocations are not mutated.
                 AttrValueType::OneOf(members) if members.len() == 1 => {
                     AttrValueType::Single(members[0].clone())
                 }
@@ -979,8 +924,6 @@ mod tests {
 
     #[test]
     fn attribute_and_member_order_do_not_drift() {
-        // P2(a)/(b): raw structural equality is order-sensitive; the canonical
-        // comparator must not be.
         let report = drift(&[
             ("a.lx", "p := [upos=X & lemma=Y] [text in {A, B}]."),
             ("b.lx", "p := [lemma=Y & upos=X] [text in {B, A}]."),
@@ -992,8 +935,6 @@ mod tests {
 
     #[test]
     fn attribute_order_inside_lookaround_does_not_drift() {
-        // A lookaround body contains token predicates; leaving them
-        // un-normalized would resurrect the P2(a) false positive one level in.
         let report = drift(&[
             (
                 "a.lx",
@@ -1011,19 +952,15 @@ mod tests {
 
     #[test]
     fn reference_closure_reaches_through_identical_shells() {
-        // Same shell `@F ?`, divergent fragment bodies: unresolved comparison
-        // would report equality; closure must not.
         let report = drift(&[
             ("a.lx", "fragment F := [text=た].\np := [upos=X] @F?."),
             ("b.lx", "fragment F := [text=だ].\np := [upos=X] @F?."),
         ]);
-        // The fragment drifts AND the closed pattern drifts.
         assert_eq!(names(&report), ["F", "p"]);
     }
 
     #[test]
     fn fragment_versus_pattern_with_one_body_is_not_drift() {
-        // Visibility is reported, not compared.
         let report = drift(&[
             ("a.lx", "fragment F := [text=た].\nuse := [upos=X] @F."),
             ("b.lx", "F := [text=た]."),
@@ -1033,8 +970,6 @@ mod tests {
 
     #[test]
     fn capture_names_participate_in_identity() {
-        // Captures are observable output; nfa lowering erases them, which is
-        // why comparison happens at the bound layer where they still exist.
         let report = drift(&[
             ("a.lx", "p := (?<left> [upos=X]) [upos=Y]."),
             ("b.lx", "p := (?<right> [upos=X]) [upos=Y]."),
@@ -1044,10 +979,6 @@ mod tests {
 
     #[test]
     fn alternation_order_is_reported_as_drift() {
-        // The premise for not sorting branches: with captures, first-listed
-        // wins, so branch order is observable output. If a matcher change ever
-        // makes this untrue, this test fails and the decision gets re-derived
-        // rather than silently becoming false.
         let report = drift(&[
             ("a.lx", "p := ((?<l> [text=a]) | (?<r> [text=b]))."),
             ("b.lx", "p := ((?<r> [text=b]) | (?<l> [text=a]))."),
@@ -1074,10 +1005,6 @@ mod tests {
 
     #[test]
     fn capture_free_alternation_order_is_reported_conservatively() {
-        // Deliberate over-report: without captures the branch order is not
-        // observable in `Match` output, so these two bodies are semantically
-        // equal. The notice-only report errs toward showing the researcher a
-        // structural difference rather than hiding one. See the module doc.
         let report = drift(&[
             ("a.lx", "p := ([text=a] | [text=b])."),
             ("b.lx", "p := ([text=b] | [text=a])."),
@@ -1272,9 +1199,6 @@ mod tests {
         }
         let error = report_catalog_drift(&[PatternSource::named("deep.lx", &catalog)])
             .expect_err("the expansion budget must bind");
-        // `bind`'s definition budget also reports `LimitExceeded`, so match the
-        // message too — otherwise this test would pass vacuously if the
-        // catalog were rejected before canonicalization ever ran.
         assert!(
             error.diagnostics.iter().any(|diagnostic| {
                 diagnostic.code() == DiagnosticCode::LimitExceeded

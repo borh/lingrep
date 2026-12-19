@@ -53,6 +53,8 @@ pub(crate) struct Program {
     node_constraints: Box<[NodeConstraint<RuntimeEnhancedEndpoint>]>,
     /// The negation of [`ExecutionDefinition::publishes_nested_matches`].
     drops_nested: bool,
+    /// Per annotation constraint, the interned branches of its peer test.
+    document_peer_tests: Box<[Option<Box<[PredicateId]>>]>,
 }
 
 #[derive(Clone)]
@@ -188,7 +190,7 @@ enum RuntimeRelationTarget {
     Anonymous(RelationPolarity),
     Predicate {
         requirement: DependentRequirement,
-        /// Each alternative with the scalar attributes it tests.
+        /// Each alternative paired with the scalar attributes that it tests.
         predicates: Box<[(PredicateId, Box<[AttributeLocator]>)]>,
     },
 }
@@ -539,7 +541,9 @@ impl<S: TokenSequence + ?Sized> CandidateChecks<'_, S> {
         )?;
         let assignments = document::extend_assignments(
             budget,
-            &program.definition,
+            program,
+            predicates,
+            self.tokens,
             candidate,
             start,
             self.spans,
@@ -791,7 +795,17 @@ impl Program {
                 comparison: order.comparison.clone(),
             })
             .collect();
+        let document_peer_tests = definition
+            .annotation_constraints
+            .iter()
+            .map(|constraint| {
+                constraint
+                    .peer_test()
+                    .map(|tests| tests.iter().map(|test| predicates.intern(test)).collect())
+            })
+            .collect();
         Self {
+            document_peer_tests,
             measures: definition
                 .measures
                 .iter()
@@ -1470,18 +1484,10 @@ impl Program {
         })
     }
 
-    /// Whether every `where` edge holds for one accepted candidate.
+    /// Returns whether every `where` edge holds for one accepted candidate.
     ///
-    /// `$head -[labels]-> $dependent` holds when the dependent token's
-    /// `dep.rel` is matched by some member of the label set and its
-    /// `dep.head` — CoNLL-U's one-based, sentence-local HEAD — designates the
-    /// head token. A token carries exactly one `dep.rel`, so at most one
-    /// member can match; the set is a disjunction with no ambiguity to
-    /// resolve, and the matched label stays readable as the dependent
-    /// capture's own `dep.rel`.
-    ///
-    /// Both the sentence index and the fallback scan compare numeric HEAD
-    /// values, so leading zeros do not change which token a head designates.
+    /// Both the sentence index and the fallback scan compare numeric one-based
+    /// CoNLL-U `dep.head` values so leading zeros do not change the target token.
     fn relations_hold<S: TokenSequence + ?Sized>(
         &self,
         predicates: &PredicateSession<'_>,
@@ -1862,11 +1868,13 @@ impl Program {
                 attributes.extend(test.iter().flatten().map(|a| a.attr.clone()));
             }
         }
-        // The edge attributes join the projection exactly as lookaround-only
-        // attributes do — and this is also the bind-time admission rule: a
-        // relation-bearing catalog cannot bind against a schema that lacks
-        // them, which `SchemaBindError::MissingKeys` reports by name before
-        // any matching begins.
+        for constraint in &self.definition.annotation_constraints {
+            for predicate in constraint.peer_test().into_iter().flatten() {
+                attributes.extend(predicate.iter().map(|atom| atom.attr.clone()));
+            }
+        }
+        // Relation-bearing catalogs require `dep.head` and `dep.rel` in the
+        // projection; missing keys fail binding via `SchemaBindError::MissingKeys`.
         if !self.definition.relations.is_empty() {
             attributes.push(dependency_head_key());
             attributes.push(dependency_relation_key());
@@ -4131,7 +4139,7 @@ fn evaluate<
             let mut candidates = Vec::new();
             for expression in expressions {
                 // A single token produces at most one successor. Value searches
-                // still need the separate charges for a capture and its child.
+                // still charge a capture and its child separately.
                 let (step, capture) = match expression {
                     RuntimeExpr::Capture {
                         id,

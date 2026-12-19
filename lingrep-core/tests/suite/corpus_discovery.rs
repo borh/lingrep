@@ -22,13 +22,11 @@ fn non_utf8_names_supported(directory: &std::path::Path) -> bool {
             true
         }
         Err(error) => {
-            // Writes directly to the `stderr()` handle rather than `eprintln!`:
-            // libtest captures `eprintln!` and displays it only for failing tests,
-            // whereas writing directly to stderr bypasses test capture.
+            // Write directly to stderr because libtest captures `eprintln!` output on passing tests.
             use std::io::Write;
             let _ = writeln!(
                 std::io::stderr(),
-                "note: skipping the non-UTF-8 name assertions — this filesystem refuses such a name ({error})"
+                "note: skipping the non-UTF-8 name assertions: this filesystem rejects non-UTF-8 names ({error})"
             );
             false
         }
@@ -83,9 +81,6 @@ fn conllu_selection_reuses_bounded_recursive_order_and_ignores_other_files()
     Ok(())
 }
 
-/// Removing recursive DFS or changing it to a global/path order breaks the
-/// authored logical inventory. A hard-link remains a distinct document while
-/// sharing the first target group it resolves to.
 #[test]
 fn recursively_discovers_markdown_in_per_directory_depth_first_order()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -111,8 +106,6 @@ fn recursively_discovers_markdown_in_per_directory_depth_first_order()
     Ok(())
 }
 
-/// Symlinked files and directories are admitted under their lexical names;
-/// an external final target is reported rather than silently excluded.
 #[test]
 fn follows_symlinked_directories_and_reports_external_file_targets()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -141,8 +134,6 @@ fn follows_symlinked_directories_and_reports_external_file_targets()
     Ok(())
 }
 
-/// Cycle links, dangling links, and non-UTF-8 admitted names are input errors;
-/// two independent aliases to one directory are not cycles and both emit.
 #[test]
 fn distinguishes_cycles_dangling_links_non_utf8_names_and_non_ancestral_aliases()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -310,8 +301,6 @@ fn discovery_failures_report_only_root_relative_logical_paths()
     Ok(())
 }
 
-/// Every traversal resource bound rejects the first value beyond its configured
-/// limit and names the resource that stopped traversal.
 #[test]
 fn rejects_each_traversal_limit_at_the_first_excess() -> io::Result<()> {
     let directory = tempdir()?;
@@ -414,8 +403,6 @@ fn rejects_each_traversal_limit_at_the_first_excess() -> io::Result<()> {
     Ok(())
 }
 
-/// The index limit accounts for allocation capacity, not merely the four bytes
-/// in `a.md`: one retained directory-entry allocation already exceeds 64 bytes.
 #[test]
 fn index_limit_includes_retained_allocation_capacity() -> io::Result<()> {
     let directory = tempdir()?;

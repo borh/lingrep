@@ -1,23 +1,6 @@
 #![allow(clippy::panic)]
-//! Every executable claim in every tracked catalog must hold against the
-//! catalog that carries it.
-//!
-//! Two claim shapes, and both are run here: `examples:`/`counterexamples:` on
-//! an emitting pattern, and an anchor's `max_nesting:` on the `exclude`
-//! fragment it names. They have separate entry points in `lingrep-core`
-//! because a compound value on a fragment cannot join a string-list table, and
-//! separate tests here for the same reason — but the same reason for existing:
-//! a claim nothing runs is prose that decays.
-//!
-//! The check existed for `sf-experimental.lx` alone, as a test in that
-//! catalog's own file. Seven documented examples in `double-wo.lx` were
-//! therefore unverified prose: nothing would have noticed had a refactor
-//! stopped them matching.
-//!
-//! The catalog set is discovered, not listed. A named list would recreate the
-//! same gap one level up: the four catalogs that hold no examples today would
-//! be absent from it, and the first `examples:` added to one of them would go
-//! unverified while this file went on saying "every tracked catalog".
+//! Verification tests for `examples:`, `counterexamples:`, and anchor
+//! `max_nesting:` claims across all discovered tracked catalogs.
 
 use lingrep_core::fsm::{
     ClaimReport, CompileLimits, CompiledCatalog, ExampleFailureKind, ExampleReport, PatternSource,
@@ -41,7 +24,6 @@ fn report_for(name: &str, text: &str) -> ExampleReport {
         .expect("example verification succeeds")
 }
 
-/// Every declared anchor's `max_nesting` claim, executed.
 fn claims_for(name: &str, text: &str) -> ClaimReport {
     verify_anchor_claims(&matcher_for(name, text), &tokenize_japanese)
 }
@@ -130,9 +112,6 @@ fn every_declared_examples_key_has_a_checked_entry() {
 
 #[test]
 fn a_malformed_examples_key_is_a_failure_not_a_skip() {
-    // `examples: "text"` and `examples: [42]` are annotations nothing can
-    // execute. Skipping them silently reproduces exactly the failure mode this
-    // whole tier exists to close: an unverifiable claim that reads as verified.
     for source in [
         "examples: \"not-a-list\"\np := [unidic.pos1=代名詞].\n",
         "examples: [42]\np := [unidic.pos1=代名詞].\n",
@@ -147,8 +126,6 @@ fn a_malformed_examples_key_is_a_failure_not_a_skip() {
 
 #[test]
 fn a_counterexample_that_matches_is_reported() {
-    // A classifier's risk is concentrated in what it excludes, and a positive
-    // example cannot express exclusion at all.
     let report = report_for(
         "counterexample.lx",
         "counterexamples: [\"これ\"]\np := [unidic.pos1=代名詞].\n",
@@ -162,9 +139,6 @@ fn a_counterexample_that_matches_is_reported() {
 
 #[test]
 fn a_counterexample_that_does_not_match_is_silent_but_still_counted() {
-    // `checked` must include counterexamples. Otherwise a catalog whose risk
-    // lives entirely in its exclusions reports zero claims checked while
-    // verifying all of them, and the count stops meaning anything.
     let report = report_for(
         "counterexample.lx",
         "counterexamples: [\"これ\"]\np := [unidic.pos1=動詞].\n",
@@ -185,10 +159,6 @@ fn both_keys_on_one_definition_are_verified_and_counted_together() {
     assert_eq!(report.checked, 2);
 }
 
-/// Two catalogs declare an anchor: `patterns/discourse/sentence-final-experimental.lx` at depth 0
-/// and the depth-2 recognizer in `lingrep-core/tests/fixtures/catalogs/apparatus-depth2.lx`.
-/// `the_verified_nesting_claim_counts_are_what_the_catalogs_contain` is what
-/// keeps a third from joining silently.
 #[test]
 fn every_tracked_catalog_nesting_claim_holds() {
     let mut failures = Vec::new();
@@ -208,10 +178,6 @@ fn every_tracked_catalog_nesting_claim_holds() {
     );
 }
 
-///
-/// The count is `witness` plus `divergence` entries, because it is entries that
-/// get tokenized and executed. Counting anchors would report one claim verified
-/// while executing any number of sentences, or none.
 #[test]
 fn the_verified_nesting_claim_counts_are_what_the_catalogs_contain() {
     let counts = tracked_catalog_sources()
@@ -266,7 +232,6 @@ fn a_counterexample_no_single_relaxation_matches_is_vacuous() {
         )
     };
 
-    // The definition's own counterexample is one particle from its example.
     let RelaxationOutcome::Distinguished { by, .. } = relax("を上へ左手を下") else {
         panic!("a minimal pair matches under one relaxation");
     };
@@ -278,7 +243,6 @@ fn a_counterexample_no_single_relaxation_matches_is_vacuous() {
         }
     );
 
-    // Its final token is a 動詞, which every anchor of the catalog excludes.
     let RelaxationOutcome::Vacuous { tried } = relax("をいずれ近いうちに実現を目指す")
     else {
         panic!("no single relaxation reaches this sentence");

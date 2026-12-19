@@ -1,16 +1,6 @@
 // Exempt test code from the workspace panic deny-floor (see docs/lint-policy.md).
 #![allow(clippy::panic)]
 //! Helpers shared across the result-policy test modules.
-//!
-//! These live in their own module rather than in one of the test files that
-//! uses them, so that an importing module gets an honest path: a token builder
-//! reached as `policy_compile_test::tokens_with_pos` would be claiming a
-//! provenance it does not have. They are not in
-//! `tests/support/`, because they are policy-suite helpers rather than shared
-//! integration-test infrastructure.
-//!
-//! `compile` is not duplicated here; it stays at its existing home in
-//! `policy_compile_test` and is imported.
 
 use crate::policy_compile_test::compile;
 use compact_str::CompactString;
@@ -22,31 +12,12 @@ use lingrep_core::testing::tokenize_japanese;
 use lingrep_core::token_match::{TokenAttributeIndex, TokenInfo};
 use std::collections::BTreeMap;
 
-/// The compiled matcher for a catalog expected to succeed.
-///
-/// Named distinctly from `policy_compile_test::compile`, which returns
-/// `Result<CompileOutput, CompileError>` and is the fallible entry point the
-/// diagnostic helpers below build on.
-///
-/// This is also how a catalog expected to *compile* is asserted: the `expect`
-/// carries the diagnostics on failure. [`compile_errors`] is for the opposite
-/// expectation and panics on success.
 pub(crate) fn matcher_for(source: &str) -> CompiledCatalog {
     compile(source)
         .expect("catalog under test must compile")
         .matcher
 }
 
-/// The declared policy of a catalog expected to compile.
-///
-/// A `catalog_policy_for(fixture)` and a `matcher_for(fixture)` are two
-/// independent compilations of the same text:
-/// an `AnchorPositions` derived from one is checked against an
-/// `AnchorSetDigest` carried by the other, and a mismatch is a hard error.
-/// Pairing them is nonetheless safe, because the digest is *structural* —
-/// computed from the bound program rather than from a per-compilation identity
-/// — so structurally identical catalogs agree whichever compilation produced
-/// them. `structurally_identical_catalogs_share_a_digest` pins that property.
 pub(crate) fn catalog_policy_for(source: &str) -> CatalogPolicy {
     matcher_for(source).catalog_policy().clone()
 }
@@ -58,10 +29,6 @@ pub(crate) fn compile_errors(source: &str) -> Vec<Diagnostic> {
     }
 }
 
-/// Warning-severity diagnostics from a catalog expected to compile.
-///
-/// `CompileOutput` carries a single severity-tagged `diagnostics` list rather
-/// than a separate `warnings` list, so the severity filter lives here.
 pub(crate) fn compile_warnings(source: &str) -> Vec<Diagnostic> {
     compile(source)
         .expect("catalog under test must compile")
@@ -71,7 +38,6 @@ pub(crate) fn compile_warnings(source: &str) -> Vec<Diagnostic> {
         .collect()
 }
 
-/// Tokens carrying only `pos`.
 pub(crate) fn tokens_with_pos(tags: &[&str]) -> Vec<TokenInfo> {
     tags.iter()
         .map(|tag| {
@@ -82,10 +48,6 @@ pub(crate) fn tokens_with_pos(tags: &[&str]) -> Vec<TokenInfo> {
         .collect()
 }
 
-/// Tokens carrying only `orth`.
-///
-/// The program tests select by `orth` alone, so a `pos` they never name would
-/// be a value the fixture asserts nothing about and a reader has to discount.
 pub(crate) fn tokens_with_orth(words: &[&str]) -> Vec<TokenInfo> {
     words
         .iter()
@@ -94,10 +56,6 @@ pub(crate) fn tokens_with_orth(words: &[&str]) -> Vec<TokenInfo> {
         .collect()
 }
 
-/// Tokens carrying `orth` and `pos`, in that order.
-///
-/// Both fields are `&str`, so an inverted pair still compiles and still runs —
-/// the name states the order because nothing else can.
 pub(crate) fn tokens_with_orth_and_pos(pairs: &[(&str, &str)]) -> Vec<TokenInfo> {
     pairs
         .iter()
@@ -122,36 +80,24 @@ policy
 end
 "#;
 
-/// The `admit` mapping in [`PUNCT_ANCHOR`], for fixtures that vary it.
 pub(crate) const PUNCT_ANCHOR_TERMINAL: &str = "{exact: true, anchor: propositional_end}";
 
 pub(crate) fn punct_anchor_matcher() -> CompiledCatalog {
     matcher_for(PUNCT_ANCHOR)
 }
 
-/// Structurally different from [`PUNCT_ANCHOR`], for the digest-mismatch tests.
 pub(crate) fn sym_anchor_matcher() -> CompiledCatalog {
     matcher_for(&PUNCT_ANCHOR.replace("pos=PUNCT", "pos=SYM"))
 }
 
-/// [`PUNCT_ANCHOR`] with its `admit` mapping replaced.
-///
-/// A source-level edit rather than a mutation of the bound program, which has
-/// no public setter. Recompiling exercises the path an authored catalog takes.
 pub(crate) fn punct_anchor_with_terminal(value: &str) -> String {
-    // Asserts the mapping is *present*, not that the result differs: replacing
-    // it with itself is a legitimate case (`punct_anchor_with_distance` for
-    // `Exact` does exactly that). What this guards is the constant drifting out
-    // of sync with the fixture, which would silently make every caller compile
-    // the unedited catalog.
     assert!(
         PUNCT_ANCHOR.contains(PUNCT_ANCHOR_TERMINAL),
-        "the fixture no longer carries the mapping this replaces"
+        "PUNCT_ANCHOR must contain PUNCT_ANCHOR_TERMINAL"
     );
     PUNCT_ANCHOR.replace(PUNCT_ANCHOR_TERMINAL, value)
 }
 
-/// [`punct_anchor_with_terminal`] for a distance, keeping the declared anchor.
 pub(crate) fn punct_anchor_with_distance(distance: Terminal) -> String {
     let spelling = match distance {
         Terminal::Exact => "exact: true".to_owned(),
@@ -160,16 +106,7 @@ pub(crate) fn punct_anchor_with_distance(distance: Terminal) -> String {
     punct_anchor_with_terminal(&format!("{{{spelling}, anchor: propositional_end}}"))
 }
 
-/// Hand-built anchor positions carrying [`PUNCT_ANCHOR`]'s digest.
-///
-/// For engine tests that assert admission against a stated position without
-/// running a recognizer over a sentence contrived to produce it.
-///
-/// The digest is taken from a real compilation rather than fabricated, because
-/// `AnchorPositions::new_for_test` has no other way to obtain one — a test can
-/// choose the positions, never the anchor set. That compilation is a *second*
-/// one beside whatever `matcher_for`/`catalog_policy_for` the test also builds;
-/// see [`catalog_policy_for`] for why pairing them is safe.
+/// Hand-built anchor positions stamped with [`PUNCT_ANCHOR`]'s structural anchor digest.
 pub(crate) fn positions(entries: &[(&str, usize)]) -> AnchorPositions {
     AnchorPositions::new_for_test(
         *punct_anchor_matcher().anchor_digest(),
@@ -184,30 +121,16 @@ pub(crate) fn no_anchors() -> AnchorPositions {
     AnchorPositions::new_for_test(AnchorSetDigest::default(), BTreeMap::new())
 }
 
-/// Every declared anchor's `max_nesting` claim, executed.
-///
-/// Dictionary-backed and executed by default: `nix develop` sets
-/// `LINGREP_DICTIONARY_PATH`, so this runs in CI exactly as the suite's other
-/// `tokenize_japanese` tests do. A claim states where a bounded recognizer
-/// lands and how deep its sentences nest, and neither question has an answer
-/// without tokens.
 pub(crate) fn verify_claims(source: &str) -> ClaimReport {
     verify_anchor_claims(&matcher_for(source), &tokenize_japanese)
 }
 
-/// The `toiu` emitting pattern with no anchor declared.
-///
-/// The counterpart to the anchored fixtures: the same emitting pattern in a
-/// catalog with no anchor, so that the
-/// canonical match stream can be shown to be invariant under anchor
-/// declaration.
 pub(crate) fn unanchored_matcher() -> CompiledCatalog {
     matcher_for("pattern toiu := [text=という].\n")
 }
 
 pub(crate) use crate::support::full_match as record;
 
-/// What `source` publishes over `words`, after policy.
 pub(crate) fn published_records(source: &str, words: &[&str]) -> Vec<Match> {
     matcher_for(source)
         .try_find_published_matches(&tokens_with_orth(words))

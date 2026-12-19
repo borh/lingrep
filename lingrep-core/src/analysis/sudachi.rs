@@ -33,33 +33,27 @@ const BUILT_IN_CHAR_DEF_DIGEST: [u8; 32] = [
     0xce, 0x7e, 0xe5, 0xdc, 0x21, 0xcf, 0xe2, 0xa7, 0xda, 0x8d, 0x79, 0xf9, 0x8b, 0x64, 0x64, 0xa2,
 ];
 
-/// Leading bytes of the block-description container, the one the pinned
-/// `sudachi` revision reads.
+/// Leading bytes of the block-description container read by the pinned `sudachi` revision.
 const SUDACHI_BINARY_DESCRIPTION_MAGIC: &[u8] = b"SudachiBinaryDic";
 
 /// Little-endian version words that open the earlier version-header container.
 /// The dictionary's release date follows at offset 16.
 const SUDACHI_HEADER_VERSION_WORDS: [u64; 2] = [0x7366_d3f1_8bd1_11e7, 0xce9f_011a_9239_4434];
 
-/// Which on-disk container a Sudachi dictionary is written in.
+/// On-disk container format of a Sudachi dictionary.
 ///
-/// A reader supports only one of the two containers. The pinned `sudachi` revision reads
-/// the block-description container that starts with the ASCII magic
-/// `SudachiBinaryDic`, and rejects the earlier version-header container with
-/// `V0 version`, which names neither container. The load error therefore
-/// names the container found.
+/// The pinned `sudachi` revision reads only the `SudachiBinaryDic` block-description
+/// container and reports `V0 version` for version-header files, so load errors identify
+/// the container detected from the header bytes.
 enum DictionaryContainer {
-    /// The version-header container the pinned revision cannot read.
+    /// Version-header container rejected by the pinned `sudachi` revision.
     HeaderVersioned,
-    /// The block-description container it reads.
+    /// Block-description container supported by the pinned `sudachi` revision.
     BinaryDescription,
 }
 
-/// Identifies a dictionary's container from its first bytes.
-///
-/// `None` means "not identified", never "unsupported": a missing file, a
-/// truncated one, or bytes that are neither magic belongs to the loader, which
-/// reports its own failure for those.
+/// Identifies the dictionary container from its leading header bytes, returning `None`
+/// when the file cannot be read or matches neither known magic.
 fn dictionary_container(path: &Path) -> Option<DictionaryContainer> {
     let mut header = [0u8; 16];
     let read = File::open(path).ok()?.read(&mut header).ok()?;
@@ -276,10 +270,7 @@ impl SudachiConfig {
         self.descriptor.semantic_identity()
     }
 
-    /// Returns the fixed semantic description this configuration analyzes under.
-    ///
-    /// Available before a dictionary is loaded, which is what lets an identity
-    /// or addressing decision be made without paying for a load.
+    /// Returns the semantic descriptor for this configuration without loading the dictionary.
     #[must_use]
     pub const fn descriptor(&self) -> &AnalyzerDescriptor {
         &self.descriptor
@@ -855,8 +846,6 @@ mod tests {
         );
     }
 
-    /// Builds a config whose digests match the given files, so that the
-    /// dictionary load itself is what the test observes.
     fn config_for(directory: &Path, dictionary: &Path) -> SudachiConfig {
         let resources = directory.join("resources");
         fs::create_dir(&resources).expect("create the resource directory");
@@ -878,7 +867,6 @@ mod tests {
         .expect("a matching config")
     }
 
-    /// A container this build cannot read is named, with its recovery.
     #[test]
     fn an_older_dictionary_container_is_named_in_the_load_error() {
         let directory = tempfile::tempdir().expect("temporary directory");
@@ -896,7 +884,6 @@ mod tests {
         assert!(message.contains("v20261015"), "{message}");
     }
 
-    /// A truncated dictionary is an error, not a panic.
     #[test]
     fn a_truncated_dictionary_is_rejected_rather_than_panicking() {
         let mut header = SUDACHI_BINARY_DESCRIPTION_MAGIC.to_vec();
@@ -912,8 +899,6 @@ mod tests {
         }
     }
 
-    /// Identification is by first bytes only; anything else stays the loader's
-    /// failure to report.
     #[test]
     fn a_dictionary_container_is_identified_by_its_opening_bytes() {
         let directory = tempfile::tempdir().expect("temporary directory");

@@ -159,19 +159,13 @@ pub(crate) struct DenseMachine {
     closure_consumes: Box<[u32]>,
     closure_asserts: Box<[DenseEpsilonEdge]>,
     required_attributes: Box<[AttributeKey]>,
-    /// Whether any transition asserts a *general* lookaround.
-    ///
-    /// Stored rather than scanned, because
-    /// [`super::compiled::CompiledCatalog::requires_assertion_session`] reads it
-    /// once per sentence at each of the matcher's entry points to decide whether
-    /// to build an assertion session at all, and once more at compile time for
-    /// the spawn-limit gate.
+    /// Cached flag indicating whether any transition asserts a general lookaround.
     has_lookaround_assertion: bool,
     pub(crate) spawn_table: SpawnTable,
 }
 
 impl DenseMachine {
-    /// Builds the machine, indexing every final state's name together with
+    /// Builds the machine and indexes every final state's name together with
     /// `other_names`.
     pub(crate) fn build<'a>(
         machine: StateMachineData,

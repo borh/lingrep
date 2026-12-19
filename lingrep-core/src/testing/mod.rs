@@ -33,13 +33,11 @@ pub use helpers::{compile_test_pattern, token, tokenize_japanese};
 
 static TEST_TOKENIZER: OnceLock<Tokenizer> = OnceLock::new();
 
-/// Path to the Nix-provided UniDic dictionary artifact.
+/// Returns the path in `LINGREP_DICTIONARY_PATH`, exported by `nix develop` (`flake.nix`).
 ///
-/// The `nix develop` shell always exports `LINGREP_DICTIONARY_PATH` (see `flake.nix`),
-/// so every test and benchmark that needs a real dictionary resolves it here.
-/// Absence means the suite is running outside `nix develop`, which is
-/// unsupported — so this panics rather than skipping, keeping "the dictionary is
-/// always available" a hard invariant instead of a per-test guess.
+/// # Panics
+///
+/// Panics if `LINGREP_DICTIONARY_PATH` is unset.
 pub fn dictionary_path() -> String {
     std::env::var("LINGREP_DICTIONARY_PATH").expect(
         "LINGREP_DICTIONARY_PATH is unset — run tests inside `nix develop`, which exports it",
@@ -71,9 +69,7 @@ pub fn run_matching_test(patterns: &[(&str, &str)], sentences: &[&str]) -> TestS
     let mut builder = FsmBuilder::new();
 
     for (name, pattern) in patterns {
-        // Formatted as `pattern NAME := …`, with the declaration explicit
-        // rather than bare: a caller is free to name a pattern `test`, and
-        // `test` is a declaration keyword a *bare* definition cannot take.
+        // Explicit `pattern` keyword allows callers to name a pattern `test`, which is a declaration keyword.
         let pattern_str = format!("pattern {name} := {pattern}.");
         builder
             .add_definition(PatternSource::named(name, &pattern_str))
@@ -109,10 +105,7 @@ pub mod strategies {
     use proptest::collection::vec;
     use proptest::prelude::*;
 
-    /// Strategy for generating valid Japanese test sentences
-    ///
-    /// Uses pre-defined Japanese sentence templates to generate
-    /// linguistically valid input (not random ASCII).
+    /// Generates Japanese test sentences from fixed templates.
     ///
     /// # Example
     /// ```rust
@@ -175,8 +168,6 @@ pub mod strategies {
         vec(japanese_sentence(), size)
     }
 
-    /// Strategy for generating pattern names
-    ///
     /// Generates valid pattern identifier names.
     pub fn pattern_name() -> impl Strategy<Value = String> {
         "[a-z_][a-z0-9_]*"

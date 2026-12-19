@@ -240,7 +240,7 @@ mod tests {
     }
 
     #[test]
-    fn canonical_subtrees_agree_with_the_isomorphism_oracle() {
+    fn canonical_subtree_equality_matches_isomorphism_oracle() {
         let noun = tree(&["N"], vec![]);
         let noun_with_local = |relation| tree(&["N"], vec![(relation, noun.clone())]);
         let trees = [

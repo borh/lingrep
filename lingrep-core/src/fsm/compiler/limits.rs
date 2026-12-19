@@ -32,18 +32,6 @@ impl CompileLimitError {
     }
 }
 
-// Supported untrusted-input policy. The closest
-// stress probes retain 1.33x depth, 4x expansion-work, 7.94x generated-owned-
-// byte, 8x state, and 16x transition headroom; the retained sfe.lx usage has
-// substantially more.
-//
-// `token_test_branches` and `resolved_test_nodes` are not part of that
-// measurement set — they are the Boolean token-test compile budgets, carried
-// over unchanged from the fixed constants `token_test::MAX_TOKEN_TEST_BRANCHES`
-// and `bind::MAX_RESOLVED_TEST_NODES` that declared them before this field
-// existed. Every tracked catalog's widest `[…]` holds ten attributes and no
-// `test` chain nests more than a handful of levels, so both defaults are
-// already generous by orders of magnitude over real usage.
 const SUPPORTED_DEFAULTS: TightenedCompileLimits = TightenedCompileLimits {
     max_source_bytes: 1 << 20,
     max_definitions: 4_096,
@@ -61,15 +49,9 @@ const SUPPORTED_DEFAULTS: TightenedCompileLimits = TightenedCompileLimits {
     max_resolved_test_nodes: 4_096,
 };
 
-// A separately reviewed implementation ceiling. Most budgets are fixed at 4x
-// their supported defaults. Nesting depth is intentionally only 2x (256 ->
-// 512): unlike the size/work counters, depth consumes parser/compiler stack.
-// The 192-depth probe leaves only 1.33x default headroom and does not justify
-// extrapolating to a 4x (1,024) ceiling. Do not raise the ceiling without
-// dedicated parser and compiler stack evidence.
-// No public constructor raises limits: callers can only tighten the supported
-// defaults. Keeping the ceiling distinct documents the absolute bound for any
-// future internal policy without turning it into a CLI/web knob.
+// `max_nesting_depth` is capped at 512 (2x default rather than 4x) because
+// nesting consumes parser and compiler call stack; do not raise without
+// stack-usage evidence.
 const HARD_CEILING: TightenedCompileLimits = TightenedCompileLimits {
     max_source_bytes: 1 << 22,
     max_definitions: 16_384,
@@ -119,14 +101,10 @@ pub struct TightenedCompileLimits {
     pub max_metadata_bytes: usize,
     pub max_regex_bytes: usize,
     pub max_reference_edges: usize,
-    /// Maximum expression/reference visits performed by NFA lowering.
+    /// Maximum expression and reference visits during NFA lowering.
     ///
-    /// It seeds a second budget it is not named for: the catalog-wide count of
-    /// resolved nodes a document's token tests may expand to once their `test`
-    /// references are substituted. Substitution is expression-visit work of the
-    /// kind this budget already bounds, and giving it a budget of its own would
-    /// let a caller tighten one path while leaving the other wide. Tightening
-    /// this therefore tightens `test` substitution too.
+    /// Also bounds catalog-wide resolved nodes produced by `test` reference
+    /// substitution.
     pub max_expansion_work: usize,
     /// Maximum source-derived bytes owned by generated compatibility values,
     /// transition payloads, catalog names, and catalog metadata clones.
@@ -166,7 +144,6 @@ impl CompileLimits {
         self.values.max_source_bytes
     }
 
-    /// Returns the maximum number of source definitions.
     pub(crate) fn max_definitions(&self) -> usize {
         self.values.max_definitions
     }
@@ -175,20 +152,16 @@ impl CompileLimits {
         self.values.max_lexicon_members
     }
 
-    /// Returns the maximum number of parsed expression nodes.
     pub(crate) fn max_expression_nodes(&self) -> usize {
         self.values.max_expression_nodes
     }
 
-    /// Returns the compatibility-expansion work ceiling.
-    ///
     /// Every expanded expression or reference visit consumes one unit,
     /// including repeated visits through a reference DAG.
     pub(crate) fn max_expansion_work(&self) -> usize {
         self.values.max_expansion_work
     }
 
-    /// Returns the generated owned-payload byte ceiling.
     pub(crate) fn max_generated_owned_bytes(&self) -> usize {
         self.values.max_generated_owned_bytes
     }
@@ -204,49 +177,36 @@ impl CompileLimits {
         self
     }
 
-    /// Returns the maximum allowed expression nesting depth.
     pub(crate) fn max_nesting_depth(&self) -> usize {
         self.values.max_nesting_depth
     }
 
-    /// Returns the maximum total metadata bytes.
     pub(crate) fn max_metadata_bytes(&self) -> usize {
         self.values.max_metadata_bytes
     }
 
-    /// Returns the maximum total regex pattern bytes.
     pub(crate) fn max_regex_bytes(&self) -> usize {
         self.values.max_regex_bytes
     }
 
-    /// Returns the maximum number of bound reference edges.
     pub(crate) fn max_reference_edges(&self) -> usize {
         self.values.max_reference_edges
     }
 
-    /// Returns the maximum number of generated NFA states.
     pub(crate) fn max_nfa_states(&self) -> usize {
         self.values.max_nfa_states
     }
 
-    /// Returns the maximum number of generated NFA transitions.
     pub(crate) fn max_transitions(&self) -> usize {
         self.values.max_transitions
     }
 
-    /// Returns the maximum branches a token test's disjunctive normal form
-    /// may distribute to.
     pub(crate) fn max_token_test_branches(&self) -> usize {
         self.values.max_token_test_branches
     }
 
-    /// Returns the maximum resolved-tree nodes a token test may expand to
-    /// once its `test` references are substituted.
-    ///
-    /// Checked before distribution runs, and bounds a different blow-up than
-    /// [`Self::max_token_test_branches`]: a `test` chain that names another
-    /// test twice doubles this count at every level without ever widening a
-    /// branch.
+    /// Checked before DNF distribution to bound `test` substitution expansion
+    /// independently of [`Self::max_token_test_branches`].
     pub(crate) fn max_resolved_test_nodes(&self) -> usize {
         self.values.max_resolved_test_nodes
     }

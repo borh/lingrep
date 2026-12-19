@@ -1,11 +1,4 @@
-//! Documented claims are checked against what a catalog PUBLISHES, not only
-//! against what it matches and publishes.
-//!
-//! The raw pass answers "does this definition match its example?". A reader of
-//! the output has a different question: "does this example produce a record?"
-//! Those answers diverge exactly where policy acts, and before this they could
-//! diverge silently — a catalog could document behaviour its own published
-//! output contradicted, and every check passed.
+//! Tests for raw and post-policy example verification in `verify_examples`.
 
 use lingrep_core::fsm::{
     CompileLimits, CompiledCatalog, ExampleFailureKind, PatternSource, compile_catalog,
@@ -28,9 +21,6 @@ fn report(text: &str) -> lingrep_core::fsm::ExampleReport {
 
 #[test]
 fn a_renamed_definition_still_verifies_against_its_published_name() {
-    // A rename is not a failure: the claim is judged against the name the
-    // definition publishes under. Getting this wrong would make every
-    // `output_name` catalog fail verification wholesale.
     let report = report(
         r#"
 output_name: "published"
@@ -50,10 +40,6 @@ authored := [text=研究].
 
 #[test]
 fn an_example_whose_record_policy_suppresses_fails_post_policy_only() {
-    // An `admit` against the raw
-    // sentence end accepts only sentence-final records; the example ends
-    // mid-sentence, so the definition matches it and publishes nothing for it.
-    // The raw pass cannot see that.
     let report = report(
         r#"
 examples: ["研究が進む"]
@@ -79,9 +65,6 @@ end
 
 #[test]
 fn a_counterexample_that_policy_suppresses_passes_post_policy() {
-    // The mirror: a counterexample claims the definition publishes nothing for
-    // the text. Policy suppressing the record satisfies that claim, so the
-    // post-policy pass must not report it.
     let report = report(
         r#"
 counterexamples: ["研究が進む"]
@@ -94,17 +77,12 @@ end
     );
     assert_eq!(report.post_policy_failures, Vec::new(), "{report:#?}");
     assert_eq!(report.post_policy_checked, 1);
-    // Raw disagrees — the definition does match — which is exactly the
-    // divergence the two passes exist to expose.
     assert_eq!(report.failures.len(), 1, "{report:#?}");
     assert_eq!(report.failures[0].kind, ExampleFailureKind::UnexpectedMatch);
 }
 
 #[test]
 fn a_catalog_with_no_policy_runs_no_second_pass() {
-    // Not merely "no failures": running a pass that cannot disagree would
-    // report coverage that means nothing, and a vacuous count is what this
-    // module's `checked` field exists to prevent.
     let report = report(
         r#"
 examples: ["研究"]
@@ -118,8 +96,6 @@ plain := [text=研究].
 
 #[test]
 fn a_malformed_claim_is_reported_once_not_twice() {
-    // The raw pass owns malformed values. Reporting them again post-policy
-    // would double-count one broken claim and overstate the failure list.
     let report = report(
         r#"
 output_name: "published"
@@ -135,7 +111,6 @@ broken := [text=研究].
 #[test]
 fn a_limit_checks_the_first_entries_in_catalog_order_and_counts_the_rest() {
     use lingrep_core::fsm::{declared_claims, try_verify_examples_within};
-    // The second definition's example fails; it is past a limit of three.
     let matcher = matcher(
         r#"
 output_name: "published"

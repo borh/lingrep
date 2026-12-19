@@ -49,9 +49,8 @@ pub fn fallback_dictionary_path() -> Option<PathBuf> {
         })
 }
 
-/// Shared corpus-input arguments: an optional `--input` path (stdin when
-/// omitted) and an optional `--input-format` override, resolved by the pure
-/// [`lingrep_core::corpus::resolve_input_format`] rule.
+/// Shared `--input` and `--input-format` arguments, resolved by
+/// [`lingrep_core::corpus::resolve_input_format`].
 #[derive(Args, Debug, Clone)]
 pub struct CorpusInputArgs {
     /// Input corpus file or directory; reads from stdin when omitted.

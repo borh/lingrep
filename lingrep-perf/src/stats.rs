@@ -1,18 +1,12 @@
-//! The paired estimator and its critical value.
+//! Paired ratio estimation and union-bound critical values over balanced ABBA blocks.
 //!
-//! Everything here is a pure function of the observations, with no dependency
-//! on `lingrep-core`, so a campaign's arithmetic can be tested against hand-computed
-//! values rather than against a measurement.
-//!
-//! Two decisions are load-bearing and are argued where they are implemented:
-//! the unit of differencing is the **block**, not the pair, and the critical
-//! value spends alpha across the declared looks by the **union bound**.
+//! Differences are computed per block (`ln(mean(B) / mean(A))`) and family-wise alpha is
+//! split across simultaneous decisions by the Bonferroni union bound.
 
-/// Two-sided alpha for a campaign. Not configurable: a campaign that wants a
-/// different error rate wants a different decision rule, not a knob.
+/// Two-sided family-wise significance level for campaign intervals.
 pub const ALPHA: f64 = 0.05;
 
-/// A paired effect on the ratio scale, with `r < 1` better.
+/// Paired effect on the ratio scale, where `r < 1` indicates improvement.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Effect {
     /// Geometric mean of the per-block ratios.
@@ -21,26 +15,25 @@ pub struct Effect {
     pub low: f64,
     /// Upper interval bound, or `ratio` when there is only a point estimate.
     pub high: f64,
-    /// Blocks behind the estimate. `1` means a screen pair: a point estimate
-    /// with no interval, which the verdict rules treat differently.
+    /// Number of blocks in the estimate; `1` denotes a screen pair without a confidence interval.
     pub blocks: usize,
 }
 
 impl Effect {
-    /// Whether this is a point estimate with no spread.
+    /// Returns `true` when `blocks < 2` (point estimate without a confidence interval).
     #[must_use]
     pub fn is_screen(&self) -> bool {
         self.blocks < 2
     }
 
-    /// The effect as a percentage change, negative being an improvement.
+    /// Percentage change `(ratio - 1.0) * 100.0`, where negative values indicate improvement.
     #[must_use]
     pub fn percent(&self) -> f64 {
         (self.ratio - 1.0) * 100.0
     }
 }
 
-/// One balanced ABBA block: the two A runs and the two B runs it contains.
+/// One balanced ABBA block containing two A measurements and two B measurements.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Block {
     pub a: [f64; 2],
@@ -48,18 +41,8 @@ pub struct Block {
 }
 
 impl Block {
-    /// The drift-corrected log ratio for this block.
-    ///
-    /// `ln( mean(B) / mean(A) )`. Averaging within the block before taking the
-    /// ratio is what cancels drift that is linear across the block, and that
-    /// cancellation is the entire reason for the ABBA ordering. Treating the
-    /// two inner pairs as two independent observations would claim degrees of
-    /// freedom the balancing was spent to buy.
+    /// Drift-corrected log ratio `ln(mean(B) / mean(A))`, canceling linear drift across the block.
     fn log_ratio(&self) -> Option<f64> {
-        // Every one of the four runs is checked individually, before any
-        // averaging. Validating only the block means would let a `0.00s` run
-        // be averaged away by its partner — which is exactly the rig failure
-        // this check exists for, and is what a test of this function caught.
         if self
             .a
             .iter()
@@ -74,28 +57,22 @@ impl Block {
     }
 }
 
-/// Why an effect could not be estimated.
+/// Failure reasons for [`paired_effect`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EstimateError {
-    /// No blocks at all.
     NoBlocks,
-    /// A measurement was zero, negative, or not finite. Never silently
-    /// dropped: a run that produced a nonsense time is a rig failure, and
-    /// averaging around it would hide exactly the `0.00s` row that made this
-    /// tooling necessary.
+    /// At least one measurement in a block was zero, negative, or non-finite.
     NonPositiveMeasurement,
 }
 
-/// Estimate the paired effect over `blocks`, against `decisions` simultaneous
-/// decisions.
+/// Estimates the paired ratio effect over `blocks` for `decisions` simultaneous decisions.
 ///
-/// With one block the result is a point estimate and `low == high == ratio`;
-/// the caller must not read that as an interval.
+/// When `blocks.len() == 1`, returns a point estimate with `low == high == ratio`.
 ///
 /// # Errors
 ///
-/// [`EstimateError`] when there are no blocks, or when any measurement is not
-/// a positive finite number.
+/// Returns [`EstimateError::NoBlocks`] when `blocks` is empty, or
+/// [`EstimateError::NonPositiveMeasurement`] when any measurement is not positive and finite.
 pub fn paired_effect(blocks: &[Block], decisions: usize) -> Result<Effect, EstimateError> {
     if blocks.is_empty() {
         return Err(EstimateError::NoBlocks);
@@ -141,11 +118,8 @@ pub fn paired_effect(blocks: &[Block], decisions: usize) -> Result<Effect, Estim
     })
 }
 
-/// The equal-weight geometric mean of several catalogs' effects.
-///
-/// Geometric because the per-catalog quantities are ratios, and the same
-/// operation as the per-catalog estimate because both live in log space —
-/// which is why log space is the representation rather than a convenience.
+/// Equal-weight geometric mean of positive ratios, or `None` if `ratios` is empty or contains a
+/// non-positive value.
 #[must_use]
 pub fn geometric_mean(ratios: &[f64]) -> Option<f64> {
     if ratios.is_empty() || ratios.iter().any(|ratio| *ratio <= 0.0) {
@@ -159,31 +133,11 @@ pub fn geometric_mean(ratios: &[f64]) -> Option<f64> {
     Some((ratios.iter().map(|ratio| ratio.ln()).sum::<f64>() / count).exp())
 }
 
-/// The critical value for one of `decisions` simultaneous decisions at `df`
-/// degrees of freedom.
+/// Two-sided Bonferroni critical value for `decisions` simultaneous decisions at `df` degrees of
+/// freedom.
 ///
-/// Alpha is split across them by the **union bound**: `P(∪ᵢ Eᵢ) ≤ Σᵢ P(Eᵢ)`
-/// holds whatever the dependence between them, so this is valid by proof
-/// rather than by simulation, and it stays valid when catalogs escalate
-/// independently and therefore sit at different looks.
-///
-/// `decisions` is `ladder x |VERDICT_BEARING|`, not the ladder alone. The
-/// ladder prices escalation — each rung is another look at the same data —
-/// and the metric family prices selection, because every verdict-bearing
-/// metric is computed and reported on every run whether or not the campaign
-/// declared it. See [`crate::campaign::Campaign::decisions`].
-///
-/// Uses Bonferroni correction rather than group-sequential boundaries: a
-/// Pocock boundary is not determined by the look count alone — it depends on
-/// the correlation between cumulative looks, normally parameterized by
-/// information fractions — so "the Pocock constant for K" is not a
-/// specification an implementer can follow, and no amount of monotonicity
-/// testing would establish its coverage. The cost is width: at three
-/// decisions this uses a 98.33% interval where Pocock would use about 97.8%.
-///
-/// The remaining approximation is the `t` quantile's own normality assumption
-/// about the per-block log ratios. That is an assumption about the data, not
-/// about the sequential procedure, and escalation does not affect it.
+/// Splits [`ALPHA`] equally across `decisions.max(1)` decisions via the union bound; see
+/// [`crate::campaign::Campaign::decisions`].
 #[must_use]
 pub fn critical_value(decisions: usize, df: usize) -> f64 {
     #[expect(
@@ -194,20 +148,19 @@ pub fn critical_value(decisions: usize, df: usize) -> f64 {
     student_t_quantile(1.0 - ALPHA / (2.0 * decisions), df)
 }
 
-/// The `p`-quantile of Student's t with `df` degrees of freedom.
+/// Upper `p`-quantile of Student's t-distribution with `df` degrees of freedom.
 ///
-/// Computed rather than tabulated so any `(looks, df)` a ladder can reach is
-/// covered; pinned reference values guard the implementation.
+/// # Panics
+///
+/// Panics if `df == 0` or `p` is not in `(0.5, 1.0)`.
 #[must_use]
 pub fn student_t_quantile(p: f64, df: usize) -> f64 {
-    assert!(df >= 1, "a t quantile needs at least one degree of freedom");
+    assert!(df >= 1, "student_t_quantile requires df >= 1");
     assert!(
         p > 0.5 && p < 1.0,
-        "this quantile is used for upper tails only"
+        "student_t_quantile requires p in (0.5, 1.0)"
     );
 
-    // Bisection on a monotone CDF. The upper bracket is generous: at df = 1
-    // and p = 0.9999 the quantile is already in the thousands.
     let (mut low, mut high) = (0.0_f64, 1.0e7_f64);
     for _ in 0..200 {
         let mid = f64::midpoint(low, high);
@@ -345,8 +298,6 @@ mod tests {
 
     #[test]
     fn the_t_quantile_matches_published_table_values() {
-        // Standard two-sided 95% and 99% points. If this drifts, every
-        // interval the adjudicator prints is wrong by the same factor.
         for (p, df, expected) in [
             (0.975, 1, 12.7062),
             (0.975, 2, 4.302_65),
@@ -366,8 +317,6 @@ mod tests {
 
     #[test]
     fn the_critical_value_widens_with_looks_and_narrows_with_blocks() {
-        // Monotonicity does not establish coverage — the union bound does —
-        // but it catches an implementation that silently narrows an interval.
         for df in [2_usize, 5, 20] {
             let one = critical_value(1, df);
             let three = critical_value(3, df);
@@ -387,7 +336,6 @@ mod tests {
 
     #[test]
     fn three_looks_use_the_bonferroni_split_not_the_nominal_level() {
-        // alpha/K = 0.05/3, so each look is a 98.33% interval.
         assert!(close(
             critical_value(3, 10),
             student_t_quantile(1.0 - 0.05 / 6.0, 10),
@@ -398,9 +346,6 @@ mod tests {
 
     #[test]
     fn a_block_differences_the_means_not_the_pairs() {
-        // Drift rising across the block: A=10, B=11, B=12, A=13. Pairing
-        // (B-A) naively would give +10% and -8%; the drift-corrected block
-        // ratio is 11.5/11.5 = 1.0 exactly.
         let block = Block {
             a: [10.0, 13.0],
             b: [11.0, 12.0],
@@ -428,7 +373,6 @@ mod tests {
 
     #[test]
     fn a_hand_computed_three_block_effect_matches() {
-        // Ratios 0.90, 0.95, 1.00; mean log = (ln .9 + ln .95 + ln 1)/3.
         let blocks = [
             Block {
                 a: [10.0, 10.0],
@@ -449,7 +393,6 @@ mod tests {
         assert!(close(effect.ratio, expected_mean.exp(), 1.0e-12));
         assert_eq!(effect.blocks, 3);
 
-        // Interval brackets the point estimate and, at three blocks, is wide.
         assert!(effect.low < effect.ratio && effect.ratio < effect.high);
         assert!(
             effect.high - effect.low > 0.05,
@@ -476,11 +419,7 @@ mod tests {
     }
 
     #[test]
-    fn a_nonsense_measurement_is_refused_rather_than_averaged_around() {
-        // The `0.00s` row that made this tooling necessary. Note the partner
-        // run is healthy: validating the block mean would let 0.0 and 10.0
-        // average to a perfectly plausible 5.0, so the check has to be
-        // per-run. This assertion is what found that bug.
+    fn non_positive_or_non_finite_measurement_is_rejected() {
         for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
             assert_eq!(
                 paired_effect(
@@ -500,8 +439,6 @@ mod tests {
 
     #[test]
     fn the_aggregate_is_geometric_not_arithmetic() {
-        // 0.5 and 2.0 cancel on the ratio scale; an arithmetic mean would
-        // report 1.25 and claim a regression that is not there.
         assert!(close(
             geometric_mean(&[0.5, 2.0]).expect("positive ratios"),
             1.0,

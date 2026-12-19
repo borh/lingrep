@@ -1,7 +1,5 @@
 #![allow(clippy::unwrap_used)]
-//! Contracts for the one scan behind both build reuse and `corpus variants`.
-//!
-//! Matching current artifacts are reused; differing analyses remain siblings.
+//! Contract tests for sibling artifact scanning and build-reuse classification.
 
 use std::{fs, path::Path, path::PathBuf, sync::Arc};
 
@@ -22,11 +20,6 @@ use lingrep_corpus::{
 use crate::artifact::{add_document, discovery_for};
 use crate::support::source_document;
 
-/// A descriptor differing from the fixture only in output configuration.
-///
-/// Identical resources, different emitted segmentation — the shape of a
-/// Sudachi split mode, which a dictionary fingerprint alone cannot
-/// distinguish.
 fn variant_descriptor() -> AnalyzerDescriptor {
     AnalyzerDescriptor::new(
         AnalyzerFamily::Vibrato,
@@ -59,13 +52,6 @@ struct Built {
     source: SourceIdentity,
 }
 
-/// Builds one artifact and moves it to the canonical name for `scheme`.
-///
-/// The name is derived from the identity the build recorded, so the fixture
-/// exercises real addressing rather than a hand-placed directory. A current
-/// fixture is produced by editing the published manifest: nothing in this
-/// package derives a current identity, so a stored current shape is the only
-/// way one exists.
 async fn build_realization(
     directory: &Path,
     root: &Path,
@@ -126,10 +112,6 @@ fn request<'a>(
     }
 }
 
-/// `Path::parent` returns `Some("")` for a bare relative name, not `None`, so
-/// an `unwrap_or(".")` fallback never fires and the scan is handed a path that
-/// cannot be opened. Both callers hit this the first time anyone ran a command
-/// from the corpus's own directory.
 #[test]
 fn a_bare_relative_name_resolves_to_the_current_directory() {
     use lingrep_corpus::containing_directory;
@@ -149,14 +131,10 @@ fn a_bare_relative_name_resolves_to_the_current_directory() {
     assert_eq!(containing_directory(Path::new("/")), Path::new("."));
 }
 
-/// A canonical destination this request would publish to but which does not
-/// exist, so classification is decided by what the scan found.
 fn fresh_destination(directory: &Path) -> PathBuf {
     directory.join("absent.g6.a1.aa.locally-executed.lingcorpus")
 }
 
-/// The property the whole stream exists for: a current artifact whose analyzer
-/// is unchanged is reused, at its own current path.
 #[tokio::test]
 async fn an_exact_current_realization_is_reused_at_its_current_path() {
     let directory = tempfile::tempdir().unwrap();
@@ -181,7 +159,6 @@ async fn an_exact_current_realization_is_reused_at_its_current_path() {
     }
 }
 
-/// A current artifact whose recorded analyzer differs is a sibling, never reuse.
 #[tokio::test]
 async fn a_current_realization_with_a_different_analyzer_is_never_reused() {
     let directory = tempfile::tempdir().unwrap();
@@ -210,16 +187,12 @@ async fn a_current_realization_with_a_different_analyzer_is_never_reused() {
     }
 }
 
-/// Different source content at the same local name is an older snapshot, not a
-/// sibling of this analysis.
 #[tokio::test]
 async fn changed_source_content_requires_a_fresh_realization() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().join("corpus.jsonl");
     let descriptor = vibrato_fixture_descriptor();
     build_realization(directory.path(), &root, &descriptor, b"alpha").await;
-    // A second observation of different bytes: the identity a build over the
-    // edited source would carry.
     let elsewhere = tempfile::tempdir().unwrap();
     let other = build_realization(
         elsewhere.path(),
@@ -242,9 +215,6 @@ async fn changed_source_content_requires_a_fresh_realization() {
     }
 }
 
-/// One malformed sibling must not blind the scan to every realization beside
-/// it. A single truncated directory would otherwise turn into a silent rebuild
-/// of a corpus that is present and fine.
 #[tokio::test]
 async fn a_damaged_sibling_is_a_diagnostic_and_the_rest_still_appear() {
     let directory = tempfile::tempdir().unwrap();
@@ -270,7 +240,6 @@ async fn a_damaged_sibling_is_a_diagnostic_and_the_rest_still_appear() {
     assert_eq!(report.diagnostics.len(), 1);
     assert_eq!(report.diagnostics[0].0, damaged.path);
 
-    // And the good one is still reusable despite its damaged neighbour.
     let analysis = inputs(&descriptor);
     let analyzer = AnalyzerRecord::from_descriptor(&descriptor);
     let destination = fresh_destination(directory.path());
@@ -283,9 +252,6 @@ async fn a_damaged_sibling_is_a_diagnostic_and_the_rest_still_appear() {
     ));
 }
 
-/// A manifest that parses is not an artifact that opens. Reuse runs structural
-/// admission on the one candidate it is about to hand back, so a missing or
-/// truncated token component is not reuse.
 #[tokio::test]
 async fn a_sibling_whose_component_is_truncated_is_not_reuse() {
     let directory = tempfile::tempdir().unwrap();
@@ -301,7 +267,7 @@ async fn a_sibling_whose_component_is_truncated_is_not_reuse() {
     assert_eq!(
         report.realizations.len(),
         1,
-        "its manifest still parses, which is exactly the trap"
+        "manifest still parses despite truncated token component"
     );
 
     let analysis = inputs(&descriptor);
@@ -319,8 +285,6 @@ async fn a_sibling_whose_component_is_truncated_is_not_reuse() {
     );
 }
 
-/// Reuse decides on manifests and one structural admission. It does not hash
-/// components; that stays `corpus inspect --verify`.
 #[tokio::test]
 async fn reuse_does_not_hash_components() {
     let directory = tempfile::tempdir().unwrap();
@@ -328,12 +292,7 @@ async fn reuse_does_not_hash_components() {
     let descriptor = vibrato_fixture_descriptor();
     let built = build_realization(directory.path(), &root, &descriptor, b"alpha").await;
 
-    // Corrupt a lazily-decoded token block while preserving the component's
-    // recorded length and its fixed headers. A hashing reuse check would
-    // reject this; a structural one admits it, and `corpus inspect --verify`
-    // is what catches it. This is the same mutation the adversarial-state
-    // suite files under `component_checksum_mismatch` — there it is run
-    // through open *and* verify, and only verify rejects it.
+    // Flip a byte in the lazily-decoded token block payload without changing file length or headers.
     let tokens = built.path.join("tokens.v1.zst");
     let mut bytes = fs::read(&tokens).unwrap();
     let schema_len = u32::from_le_bytes(bytes[20..24].try_into().unwrap()) as usize;
@@ -353,10 +312,8 @@ async fn reuse_does_not_hash_components() {
     ));
 }
 
-/// A canonical destination that exists while nothing matches the request is a
-/// contradiction, and a build must fail rather than overwrite.
 #[tokio::test]
-async fn an_occupied_destination_with_a_contradictory_identity_is_refused() {
+async fn an_occupied_destination_with_a_contradictory_identity_is_rejected() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().join("corpus.jsonl");
     let stored = variant_descriptor();
@@ -371,12 +328,12 @@ async fn an_occupied_destination_with_a_contradictory_identity_is_refused() {
         &report,
     ) {
         BuildOutcome::ContradictoryDestination(path) => assert_eq!(path, built.path),
-        other => panic!("expected a refusal, got {other:?}"),
+        other => panic!("expected ContradictoryDestination, got {other:?}"),
     }
 }
 
 #[tokio::test]
-async fn the_scan_is_bounded_non_recursive_and_refuses_a_symlinked_root() {
+async fn the_scan_is_bounded_non_recursive_and_rejects_a_symlinked_root() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().join("corpus.jsonl");
     let descriptor = vibrato_fixture_descriptor();

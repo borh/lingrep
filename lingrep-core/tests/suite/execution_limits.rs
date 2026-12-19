@@ -20,7 +20,6 @@ fn defaults_and_validation_are_explicit() {
         }
     );
     assert_eq!(DEFAULT_MAX_SENTENCE_BYTES, DEFAULT_MAX_INPUT_RECORD_BYTES);
-    // Wide enough that the byte cap below normally decides the retained batch.
     assert_eq!(DEFAULT_MAX_STAGE_SENTENCES, 2048);
     assert_eq!(DEFAULT_MAX_STAGE_INPUT_BYTES, 128 * 1024);
     assert_eq!(DEFAULT_MAX_TOKENIZED_BYTES, 32 * 1024 * 1024);
@@ -57,8 +56,6 @@ fn defaults_and_validation_are_explicit() {
     assert!(limits.validate().is_ok());
 }
 
-/// The record bound scopes a document; the stage bound scopes a batch. They
-/// default apart, so neither can be silently read as the other.
 #[test]
 fn the_record_bound_and_the_stage_bound_are_distinct_quantities() {
     let defaults = ExecutionLimits::default();
@@ -76,7 +73,6 @@ fn the_record_bound_and_the_stage_bound_are_distinct_quantities() {
         defaults.max_stage_input_bytes
     );
 
-    // A record larger than a whole stage is admissible: it simply feeds several.
     let spanning = ExecutionLimits {
         max_input_record_bytes: defaults.max_stage_input_bytes * 8,
         ..defaults

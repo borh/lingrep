@@ -42,7 +42,6 @@ fn plaintext_compatibility_uses_the_single_whitespace_admission_boundary() {
     assert_eq!(units, ["一。", "二。"])
 }
 
-/// V1 moves this unconditional Japanese framing behind analyzer segmentation.
 #[test]
 fn plaintext_currently_splits_japanese_sentences_within_one_physical_line() {
     let units = stream_input_reader(

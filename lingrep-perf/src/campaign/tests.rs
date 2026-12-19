@@ -1,14 +1,7 @@
-//! Every rejection and every verdict, on synthetic campaigns.
-//!
-//! Synthetic on purpose: the point of a pure adjudicator is that its decisions
-//! can be checked without producing twenty minutes of measurement first.
+//! Unit tests for campaign validation and adjudication on synthetic campaigns.
 
 use super::*;
 
-/// Stamp a campaign with the digest of its own manifest.
-///
-/// Every observation carries it too, so tests that edit a manifest must
-/// reseal explicitly; `ManifestAltered` verifies this invariant.
 pub(crate) fn seal(mut campaign: Campaign) -> Campaign {
     let digest = campaign
         .manifest
@@ -116,7 +109,6 @@ fn manifest() -> Manifest {
     }
 }
 
-/// One run at an explicit position, for tests that drive the state machine.
 pub(crate) fn run_at(
     catalog: &str,
     arm: ArmId,
@@ -125,13 +117,10 @@ pub(crate) fn run_at(
     wall: f64,
 ) -> Observation {
     let mut observation = run(catalog, arm, block, order, wall);
-    // Sealed campaigns stamp this; a test appending to one must carry the
-    // digest already in force.
     observation.manifest_digest = manifest().digest().expect("encodes");
     observation
 }
 
-/// One run, healthy by default.
 fn run(catalog: &str, arm: ArmId, block: usize, order: usize, wall: f64) -> Observation {
     Observation {
         manifest_digest: String::new(),
@@ -151,12 +140,9 @@ fn run(catalog: &str, arm: ArmId, block: usize, order: usize, wall: f64) -> Obse
     }
 }
 
-/// `count` balanced ABBA blocks where B is `ratio` times A.
 fn blocks(catalog: &str, count: usize, ratio: f64) -> Vec<Observation> {
     let mut observations = Vec::new();
     for index in 0..count {
-        // A tiny per-block level shift, so the estimator sees real variation
-        // rather than a degenerate zero-variance sample.
         let base = 10.0 + f64::from(u32::try_from(index).expect("small")) * 0.1;
         observations.push(run(catalog, ArmId::A, index, 0, base));
         observations.push(run(catalog, ArmId::B, index, 1, base * ratio));
@@ -166,8 +152,6 @@ fn blocks(catalog: &str, count: usize, ratio: f64) -> Vec<Observation> {
     observations
 }
 
-/// `count` blocks whose per-block ratios cycle through `ratios`, so the
-/// estimator sees real spread and the interval can straddle a landmark.
 fn noisy_blocks(catalog: &str, count: usize, ratios: &[f64]) -> Vec<Observation> {
     let mut observations = Vec::new();
     for index in 0..count {
@@ -181,8 +165,6 @@ fn noisy_blocks(catalog: &str, count: usize, ratios: &[f64]) -> Vec<Observation>
     observations
 }
 
-/// One block per entry in `ratios`, so a test can shape a catalog's history
-/// across looks rather than only its final estimate.
 fn blocks_with_ratios(catalog: &str, ratios: &[f64]) -> Vec<Observation> {
     let mut observations = Vec::new();
     for (index, ratio) in ratios.iter().enumerate() {
@@ -195,7 +177,6 @@ fn blocks_with_ratios(catalog: &str, ratios: &[f64]) -> Vec<Observation> {
     observations
 }
 
-/// One A/B screen pair.
 fn screen(catalog: &str, ratio: f64) -> Vec<Observation> {
     vec![
         run(catalog, ArmId::A, 0, 0, 10.0),
@@ -203,7 +184,6 @@ fn screen(catalog: &str, ratio: f64) -> Vec<Observation> {
     ]
 }
 
-/// A campaign whose primary wins cleanly and whose guardrails are flat.
 pub(crate) fn campaign_with(primary_ratio: f64) -> Campaign {
     let mut observations = blocks("patterns/primary.lx", 3, primary_ratio);
     observations.extend(blocks("patterns/affected.lx", 3, 1.0));
@@ -221,13 +201,8 @@ fn adjudicated(campaign: &Campaign) -> Adjudication {
     adjudicate(campaign).expect("a valid campaign adjudicates")
 }
 
-// ---------------------------------------------------------------- coverage
-
 #[test]
-fn tier_two_gives_blocks_to_the_primary_and_affected_and_a_screen_pair_to_the_rest() {
-    // The contract this design originally contradicted: requiring blocks
-    // everywhere would make Tier 2 far more expensive than the repository
-    // rule, which is the opposite of the point.
+fn tier_two_assigns_blocks_to_primary_and_affected_and_screen_pair_to_rest() {
     let manifest = manifest();
     let catalogs = catalogs();
 
@@ -250,7 +225,7 @@ fn tier_two_gives_blocks_to_the_primary_and_affected_and_a_screen_pair_to_the_re
 }
 
 #[test]
-fn tier_three_gives_blocks_to_every_substantive_catalog() {
+fn tier_three_assigns_blocks_to_every_substantive_catalog() {
     let mut manifest = manifest();
     manifest.tier = Tier::Three;
     manifest.escalation_ladder = vec![5, 12, 30];
@@ -289,10 +264,8 @@ fn a_tier_two_campaign_with_one_screen_pair_on_an_unaffected_catalog_is_accepted
     assert_eq!(adjudication.verdict, Verdict::Win);
 }
 
-// ---------------------------------------------------------------- refusals
-
 #[test]
-fn a_failed_run_is_refused_rather_than_adjudicated() {
+fn failed_run_is_rejected() {
     let mut campaign = campaign_with(0.95);
     campaign.observations[0].ok = false;
     assert!(matches!(
@@ -302,8 +275,7 @@ fn a_failed_run_is_refused_rather_than_adjudicated() {
 }
 
 #[test]
-fn a_zero_second_run_is_refused() {
-    // Failure mode 3: a rig bug that printed a well-formed `0.00s` row.
+fn zero_second_run_is_rejected() {
     let mut campaign = campaign_with(0.95);
     campaign.observations[0].wall_s = 0.0;
     assert!(matches!(
@@ -313,10 +285,7 @@ fn a_zero_second_run_is_refused() {
 }
 
 #[test]
-fn editing_the_manifest_after_the_runs_is_refused() {
-    // The digest is recomputed, not merely compared to itself. Loosening the
-    // minimum useful effect after seeing the numbers is the specific edit this
-    // exists to catch, and it leaves no other trace.
+fn altered_manifest_is_rejected() {
     let mut campaign = campaign_with(0.95);
     campaign.manifest.minimum_useful_effect_pct = 0.1;
     assert!(matches!(
@@ -326,9 +295,7 @@ fn editing_the_manifest_after_the_runs_is_refused() {
 }
 
 #[test]
-fn an_observation_bound_to_another_manifest_is_refused() {
-    // A block appended from a different campaign directory: the manifest is
-    // intact, but this run was not measured under it.
+fn observation_with_mismatched_manifest_digest_is_rejected() {
     let mut campaign = campaign_with(0.95);
     campaign.observations[0].manifest_digest = "blake3:somewhere-else".to_owned();
     assert!(matches!(
@@ -339,9 +306,6 @@ fn an_observation_bound_to_another_manifest_is_refused() {
 
 #[test]
 fn the_manifest_digest_covers_every_field_that_changes_a_verdict() {
-    // Not a tautology: `digest` hashes the encoding, so a field the encoder
-    // skipped would silently fall outside the seal. Each of these has moved a
-    // verdict in the tests above.
     let base = manifest().digest().expect("encodes");
     for edit in [
         |m: &mut Manifest| m.minimum_useful_effect_pct = 0.1,
@@ -358,16 +322,13 @@ fn the_manifest_digest_covers_every_field_that_changes_a_verdict() {
         assert_ne!(
             base,
             edited.digest().expect("encodes"),
-            "an edit that changes what a campaign means must change its digest"
+            "an edit that changes verdict inputs must change the manifest digest"
         );
     }
 }
 
 #[test]
-fn a_non_finite_threshold_is_refused_rather_than_never_matching() {
-    // A NaN bar makes every comparison against it false, so the campaign
-    // would adjudicate confidently and wrongly. It is also invisible in the
-    // encoding, which writes non-finite numbers as null.
+fn non_finite_threshold_is_rejected() {
     for edit in [
         |m: &mut Manifest| m.minimum_useful_effect_pct = f64::NAN,
         |m: &mut Manifest| {
@@ -384,12 +345,7 @@ fn a_non_finite_threshold_is_refused_rather_than_never_matching() {
 }
 
 #[test]
-fn an_input_swapped_between_the_two_arms_is_refused() {
-    // `ExecFingerprintDiffers` structurally cannot catch this: it covers the
-    // binary, so the arms differ by construction and it is only ever compared
-    // within one arm. A one-pair screen therefore had no cross-arm identity
-    // check at all, and output parity is not one — different inputs can yield
-    // identical matches at very different cost.
+fn mismatched_input_fingerprint_across_arms_is_rejected() {
     let mut campaign = campaign_with(0.95);
     let swapped = campaign
         .observations
@@ -404,9 +360,7 @@ fn an_input_swapped_between_the_two_arms_is_refused() {
 }
 
 #[test]
-fn a_campaign_declaring_no_workload_is_refused() {
-    // Without this the workload was identified only by a path inside argv,
-    // and a path is not an identity.
+fn empty_workload_is_rejected() {
     let mut campaign = campaign_with(0.95);
     campaign.manifest.workload.clear();
     assert_eq!(
@@ -416,7 +370,7 @@ fn a_campaign_declaring_no_workload_is_refused() {
 }
 
 #[test]
-fn swapping_a_binary_or_input_between_blocks_is_refused() {
+fn mismatched_exec_fingerprint_within_arm_is_rejected() {
     let mut campaign = campaign_with(0.95);
     campaign.observations[1].exec_fingerprint = "different-binary".to_owned();
     assert!(matches!(
@@ -426,7 +380,7 @@ fn swapping_a_binary_or_input_between_blocks_is_refused() {
 }
 
 #[test]
-fn arms_that_disagree_on_output_are_refused() {
+fn mismatched_output_digests_are_rejected() {
     let mut campaign = campaign_with(0.95);
     campaign.observations[1].output_digest = "different-output".to_owned();
     assert!(matches!(
@@ -436,11 +390,8 @@ fn arms_that_disagree_on_output_are_refused() {
 }
 
 #[test]
-fn an_unbalanced_block_is_refused() {
+fn unbalanced_block_is_rejected() {
     let mut campaign = campaign_with(0.95);
-    // Three A runs and one B, rather than ABBA. The fingerprint moves with the
-    // arm so that the balance check is what this exercises rather than the
-    // execution-identity check, which would otherwise fire first.
     campaign.observations[1].arm = ArmId::A;
     campaign.observations[1].exec_fingerprint = "patterns/primary.lx:a".to_owned();
     assert!(matches!(
@@ -450,7 +401,7 @@ fn an_unbalanced_block_is_refused() {
 }
 
 #[test]
-fn short_coverage_is_refused() {
+fn short_coverage_is_rejected() {
     let mut campaign = campaign_with(0.95);
     campaign.observations.retain(|observation| {
         !(observation.catalog == "patterns/primary.lx" && observation.block == 2)
@@ -462,7 +413,7 @@ fn short_coverage_is_refused() {
 }
 
 #[test]
-fn a_catalog_in_the_suite_that_was_never_measured_is_refused() {
+fn unmeasured_suite_catalog_is_rejected() {
     let mut campaign = campaign_with(0.95);
     campaign
         .observations
@@ -474,7 +425,7 @@ fn a_catalog_in_the_suite_that_was_never_measured_is_refused() {
 }
 
 #[test]
-fn an_invalid_ladder_is_refused() {
+fn invalid_ladder_is_rejected() {
     for ladder in [vec![], vec![2, 8], vec![8, 3]] {
         let mut campaign = campaign_with(0.95);
         campaign.manifest.escalation_ladder = ladder;
@@ -498,7 +449,7 @@ fn a_dev_build_invalidates_the_whole_campaign() {
 }
 
 #[test]
-fn a_bound_with_no_profile_behind_it_is_refused() {
+fn missing_or_blank_profile_evidence_is_rejected() {
     for evidence in [None, Some(String::new()), Some("   ".to_owned())] {
         let mut campaign = campaign_with(0.95);
         campaign.manifest.profile_evidence = evidence;
@@ -511,7 +462,7 @@ fn a_bound_with_no_profile_behind_it_is_refused() {
 }
 
 #[test]
-fn a_tier_one_campaign_missing_a_declared_mode_is_refused() {
+fn tier_one_missing_declared_mode_is_rejected() {
     let mut campaign = campaign_with(0.95);
     campaign.manifest.tier = Tier::One;
     campaign.manifest.escalation_ladder = vec![1];
@@ -529,7 +480,7 @@ fn a_tier_one_campaign_missing_a_declared_mode_is_refused() {
 }
 
 #[test]
-fn a_primary_catalog_outside_the_suite_is_refused() {
+fn primary_catalog_outside_suite_is_rejected() {
     let mut campaign = campaign_with(0.95);
     campaign.manifest.primary_catalog = "patterns/not-in-suite.lx".to_owned();
     let campaign = seal(campaign);
@@ -539,8 +490,6 @@ fn a_primary_catalog_outside_the_suite_is_refused() {
     ));
 }
 
-// ---------------------------------------------------------------- verdicts
-
 #[test]
 fn a_clear_improvement_beyond_the_minimum_is_a_win() {
     assert_eq!(adjudicated(&campaign_with(0.90)).verdict, Verdict::Win);
@@ -548,7 +497,6 @@ fn a_clear_improvement_beyond_the_minimum_is_a_win() {
 
 #[test]
 fn an_improvement_short_of_the_minimum_is_reverted_not_kept() {
-    // 0.5% better against a 1% minimum: real, and not worth its permanent cost.
     assert_eq!(
         adjudicated(&campaign_with(0.995)).verdict,
         Verdict::RevertBelowMinimum
@@ -557,9 +505,6 @@ fn an_improvement_short_of_the_minimum_is_reverted_not_kept() {
 
 #[test]
 fn a_primary_that_regressed_is_its_own_verdict_not_inconclusive() {
-    // Entirely on the worse side of parity but inside the guardrail ceiling.
-    // Calling this inconclusive would invite more blocks for a change already
-    // known not to help.
     let campaign = campaign_with(1.015);
     let mut manifest = campaign.manifest.clone();
     manifest.guardrail_ceilings_pct.insert(Metric::Wall, 10.0);
@@ -576,8 +521,6 @@ fn a_primary_that_regressed_is_its_own_verdict_not_inconclusive() {
 
 #[test]
 fn a_guardrail_past_its_ceiling_outranks_a_primary_win() {
-    // The precedence rule: guardrails are step 2 and the primary is step 3, so
-    // a change that wins on the primary and wrecks a guardrail is rejected.
     let mut observations = blocks("patterns/primary.lx", 3, 0.80);
     observations.extend(blocks("patterns/affected.lx", 3, 1.20));
     observations.extend(screen("patterns/unaffected.lx", 1.0));
@@ -597,9 +540,6 @@ fn a_guardrail_past_its_ceiling_outranks_a_primary_win() {
 
 #[test]
 fn a_screen_pair_over_its_ceiling_escalates_and_never_rejects() {
-    // Rule 5 is interval-based, and a screen pair has no interval, so it
-    // cannot be adjudicated as a rejection. This is the `sketch-grammar` path:
-    // a screen said "possibly over", and blocks were what settled it.
     let mut observations = blocks("patterns/primary.lx", 3, 0.95);
     observations.extend(blocks("patterns/affected.lx", 3, 1.0));
     observations.extend(screen("patterns/unaffected.lx", 1.30));
@@ -642,8 +582,6 @@ fn a_screen_pair_within_its_ceiling_is_marked_screened_not_passed() {
     assert!(adjudication.aggregate_includes_screens);
 }
 
-// ---------------------------------------------------------------- aggregate
-
 #[test]
 fn the_aggregate_covers_substantive_catalogs_and_excludes_the_floor() {
     let adjudication = adjudicated(&campaign_with(0.90));
@@ -651,7 +589,6 @@ fn the_aggregate_covers_substantive_catalogs_and_excludes_the_floor() {
         .aggregate
         .expect("substantive catalogs measured");
 
-    // Three substantive catalogs at 0.90, 1.0 and 1.0.
     let expected = (0.90_f64.ln() / 3.0).exp();
     assert!(
         (aggregate - expected).abs() < 1.0e-6,
@@ -660,14 +597,9 @@ fn the_aggregate_covers_substantive_catalogs_and_excludes_the_floor() {
 }
 
 #[test]
-fn an_aggregate_containing_a_screen_says_so() {
-    // An equal-weight mean over three-block estimates and one-pair screens is
-    // as strong as its weakest component, and printing it unmarked would
-    // overstate the campaign.
+fn aggregate_flags_when_screens_are_included() {
     assert!(adjudicated(&campaign_with(0.95)).aggregate_includes_screens);
 }
-
-// ---------------------------------------------------------------- target
 
 #[test]
 fn no_declared_target_emits_no_target_met() {
@@ -682,7 +614,6 @@ fn a_declared_target_is_computed_not_asserted() {
         metric: Metric::Wall,
         below: 6.0,
     });
-    // Candidate arm runs at about 5.0-5.1s against a 6.0s target.
     assert_eq!(adjudicated(&seal(campaign.clone())).target_met, Some(true));
 
     campaign.manifest.target = Some(Target {
@@ -693,8 +624,6 @@ fn a_declared_target_is_computed_not_asserted() {
     assert_eq!(adjudicated(&seal(campaign)).target_met, Some(false));
 }
 
-/// A campaign whose affected catalog is unresolved at three blocks: its
-/// interval admits a regression past the ceiling while its mean passes.
 pub(crate) fn campaign_with_unresolved_guardrail() -> Campaign {
     let mut observations = blocks("patterns/primary.lx", 3, 0.80);
     observations.extend(noisy_blocks("patterns/affected.lx", 3, &[0.98, 1.02, 1.00]));
@@ -708,14 +637,6 @@ pub(crate) fn campaign_with_unresolved_guardrail() -> Campaign {
     })
 }
 
-/// A campaign with two blocking catalogs, one of which can never resolve.
-///
-/// `affected` sits at the ladder's last rung with an interval still straddling
-/// its ceiling — the shape campaign `blake3:909e124d` reached on
-/// `patterns/constructions/collexemes.lx`, 1.0220 across [1.0160, 1.0280] after twenty
-/// blocks. `unaffected` screens over its ceiling and has never been promoted.
-/// A planner that takes its escalation set from the verdict names only the
-/// first, which owes nothing further, and reports the campaign complete.
 pub(crate) fn campaign_with_a_stuck_catalog_beside_a_blocking_one() -> Campaign {
     let mut observations = blocks("patterns/primary.lx", 3, 0.80);
     observations.extend(noisy_blocks(
@@ -733,8 +654,6 @@ pub(crate) fn campaign_with_a_stuck_catalog_beside_a_blocking_one() -> Campaign 
     })
 }
 
-/// A campaign whose unaffected catalog screens over its ceiling, so the report
-/// must ask for escalation on that catalog by name.
 pub(crate) fn campaign_with_escalating_screen() -> Campaign {
     let mut observations = blocks("patterns/primary.lx", 3, 0.95);
     observations.extend(blocks("patterns/affected.lx", 3, 1.0));
@@ -748,13 +667,8 @@ pub(crate) fn campaign_with_escalating_screen() -> Campaign {
     })
 }
 
-// ------------------------------------------------------------------- ladder
-
 #[test]
 fn the_current_look_is_derived_from_blocks_not_from_the_ladder_length() {
-    // Conflating these made `InconclusiveExhausted` unreachable and made every
-    // report claim the ladder was already spent. Found by reading real output,
-    // not by these tests, which is why it is pinned here now.
     let adjudication = adjudicated(&campaign_with(0.90));
     assert_eq!(
         adjudication.look, 1,
@@ -765,8 +679,6 @@ fn the_current_look_is_derived_from_blocks_not_from_the_ladder_length() {
 
 #[test]
 fn a_campaign_at_the_last_rung_is_exhausted_rather_than_merely_inconclusive() {
-    // 20 blocks of a [3, 8, 20] ladder with an effect that straddles parity:
-    // there is no further rung, so the answer is stop, not escalate.
     let mut observations = noisy_blocks("patterns/primary.lx", 20, &[0.98, 1.02, 0.99, 1.01]);
     observations.extend(blocks("patterns/affected.lx", 3, 1.0));
     observations.extend(screen("patterns/unaffected.lx", 1.0));
@@ -785,10 +697,6 @@ fn a_campaign_at_the_last_rung_is_exhausted_rather_than_merely_inconclusive() {
 
 #[test]
 fn a_campaign_at_an_early_rung_is_inconclusive_and_can_still_escalate() {
-    // Spread tight enough to stay inside the 2% guardrail ceiling but wide
-    // enough to straddle both parity and the 0.5% minimum. A looser spread
-    // returns `UnresolvedGuardrail` instead — correctly, because at three
-    // blocks the interval is wide and guardrails outrank the primary.
     let mut observations = noisy_blocks("patterns/primary.lx", 3, &[0.998, 1.002, 1.0]);
     observations.extend(blocks("patterns/affected.lx", 3, 1.0));
     observations.extend(screen("patterns/unaffected.lx", 1.0));
@@ -805,15 +713,8 @@ fn a_campaign_at_an_early_rung_is_inconclusive_and_can_still_escalate() {
     assert_eq!(adjudication.verdict, Verdict::Inconclusive);
 }
 
-// -------------------------------------------------------- guardrail primacy
-
 #[test]
 fn a_screen_over_its_ceiling_outranks_a_winning_primary() {
-    // The failure this pins: the campaign published `Win` while its own
-    // report listed the catalog under "Escalation owed". A screen pair has no
-    // interval, so it is a guardrail nobody has adjudicated — not a passed
-    // one. Missed by every test here for exactly one reason: the existing
-    // screen test asserted the *stream outcome* and never the verdict.
     let mut observations = blocks("patterns/primary.lx", 3, 0.80);
     observations.extend(blocks("patterns/affected.lx", 3, 1.0));
     observations.extend(screen("patterns/unaffected.lx", 1.30));
@@ -838,8 +739,6 @@ fn a_screen_over_its_ceiling_outranks_a_winning_primary() {
 
 #[test]
 fn an_escalate_guardrail_is_never_reported_as_exhausted() {
-    // Escalating a screen means promoting that catalog from one pair to
-    // blocks, which stays available however far the primary's ladder has run.
     let mut observations = blocks("patterns/primary.lx", 20, 0.80);
     observations.extend(blocks("patterns/affected.lx", 3, 1.0));
     observations.extend(screen("patterns/unaffected.lx", 1.30));
@@ -859,20 +758,9 @@ fn an_escalate_guardrail_is_never_reported_as_exhausted() {
     ));
 }
 
-// ------------------------------------------------------- optional stopping
-
 #[test]
 fn a_win_unblocked_by_a_guardrail_clearing_is_not_an_ordinary_win() {
-    // Continuing to measure a guardrail is *not* always conservative. One
-    // that blocked the verdict at an earlier look and clears at a later one
-    // unblocks a win that was previously unavailable, and reporting that as
-    // an ordinary `Win` launders a stopping rule chosen after seeing the
-    // data. Detected by replaying the earlier rung, which a campaign file
-    // supports because it is append-only and every observation carries its
-    // block.
     let mut observations = blocks("patterns/primary.lx", 8, 0.80);
-    // Wide and straddling the 2% ceiling over the first three blocks; tight
-    // and flat over the remaining five, so the eight-block interval clears.
     observations.extend(blocks_with_ratios(
         "patterns/affected.lx",
         &[0.98, 1.02, 1.00, 1.0, 1.0, 1.0, 1.0, 1.0],
@@ -899,8 +787,6 @@ fn a_win_unblocked_by_a_guardrail_clearing_is_not_an_ordinary_win() {
 
 #[test]
 fn a_win_whose_guardrails_were_always_clear_is_an_ordinary_win() {
-    // The other half: replay must not turn every multi-look win into a
-    // pending one.
     let mut observations = blocks("patterns/primary.lx", 8, 0.80);
     observations.extend(blocks("patterns/affected.lx", 8, 1.0));
     observations.extend(screen("patterns/unaffected.lx", 1.0));
@@ -917,9 +803,6 @@ fn a_win_whose_guardrails_were_always_clear_is_an_ordinary_win() {
 
 #[test]
 fn the_target_is_the_candidate_arms_mean_not_its_worst_run() {
-    // These differ, and the difference is a silently stricter contract than
-    // the one written down. Candidate runs here are 8.0 and one outlier at
-    // 12.0, mean 8.8; a maximum-based rule would call a 10.0 target unmet.
     let mut campaign = campaign_with(0.80);
     campaign.manifest.target = Some(Target {
         catalog: "patterns/primary.lx".to_owned(),
@@ -941,14 +824,7 @@ fn the_target_is_the_candidate_arms_mean_not_its_worst_run() {
 
 #[test]
 fn a_guardrail_on_the_primary_catalog_also_gates_a_pending_win() {
-    // Replay skipped the primary *catalog*, which also skipped its peak-RSS
-    // and user-CPU guardrails. A primary whose wall clock wins while its own
-    // RSS was unresolved at look 1 and clears at look 2 is unblocked by
-    // exactly the optional stopping this detects — and it read as an ordinary
-    // win.
     let mut observations = blocks("patterns/primary.lx", 8, 0.80);
-    // Reshape the primary's own RSS: wide across the first three blocks,
-    // flat across the remaining five.
     for observation in &mut observations {
         let spread = match observation.block {
             0 => 0.98,
@@ -992,8 +868,7 @@ fn a_sealed_command_reconstructs_exactly_for_the_catalog_under_measurement() {
             "--limit".to_owned(),
             "all".to_owned(),
         ])),
-        "the hole takes the catalog and every other argument is reproduced \
-         in place",
+        "placeholder substitutes the catalog and preserves all literal arguments",
     );
 }
 
@@ -1054,7 +929,7 @@ fn an_empty_catalog_corpus_map_preserves_the_archived_manifest_encoding() {
     let json: serde_json::Value = serde_json::from_slice(&encoded).expect("the encoding is JSON");
     assert!(
         json.get("catalog_corpora").is_none(),
-        "the default must stay absent so archived manifest digests do not move"
+        "empty catalog_corpora must be omitted so archived manifest digests stay unchanged"
     );
     let decoded: Manifest = serde_json::from_slice(&encoded).expect("manifest round trip");
     assert_eq!(decoded.digest(), manifest.digest());
@@ -1076,31 +951,22 @@ fn changing_a_catalogs_prepared_corpus_changes_the_manifest_seal() {
 }
 
 #[test]
-fn a_campaign_declared_before_the_command_was_sealed_cannot_be_checked() {
+fn empty_command_template_returns_none_from_expected_argv() {
     let mut manifest = manifest();
     manifest.command_template = Vec::new();
     assert_eq!(
         manifest.expected_argv("patterns/argument-structure/double-wo.lx"),
         Ok(None),
-        "`None` is what makes `record` skip the comparison rather than refuse \
-         every archived campaign",
+        "None causes record to skip command comparison for manifests without a template",
     );
 }
 
 #[test]
-fn a_misspelled_template_hole_is_refused_rather_than_taken_as_a_literal() {
+fn misspelled_template_hole_is_rejected() {
     assert!(TemplateArg::parse("{catlog}").is_err());
     assert!(TemplateArg::parse("{}").is_ok(), "not hole-shaped");
-    assert_eq!(
-        TemplateArg::parse("{catalog}"),
-        Ok(TemplateArg::Catalog),
-        "the one hole there is",
-    );
-    assert_eq!(
-        TemplateArg::parse("{corpus}"),
-        Ok(TemplateArg::Corpus),
-        "the prepared corpus is the other sealed per-catalog hole",
-    );
+    assert_eq!(TemplateArg::parse("{catalog}"), Ok(TemplateArg::Catalog));
+    assert_eq!(TemplateArg::parse("{corpus}"), Ok(TemplateArg::Corpus));
     assert_eq!(
         TemplateArg::parse("--limit"),
         Ok(TemplateArg::Literal("--limit".to_owned())),
@@ -1108,14 +974,10 @@ fn a_misspelled_template_hole_is_refused_rather_than_taken_as_a_literal() {
 }
 
 #[test]
-fn a_template_argument_carrying_a_newline_is_refused() {
-    // `lingrep-perf template` prints one argument per line for the runner to read
-    // back, so an argument containing a newline would be read as two.
+fn template_argument_with_newline_or_nul_is_rejected() {
     assert!(TemplateArg::parse("--patterns\nx").is_err());
     assert!(TemplateArg::parse("a\0b").is_err());
 }
-
-// ------------------------------------------------------------- saturation
 
 #[test]
 fn occupancy_is_reported_per_catalog_against_the_sealed_pool() {
@@ -1127,67 +989,55 @@ fn occupancy_is_reported_per_catalog_against_the_sealed_pool() {
         .expect("the primary was measured");
     assert!(
         (primary - 0.375).abs() < 1.0e-9,
-        "the fixture runs at user = 3 x wall on a sealed pool of 8: {primary}",
+        "fixture runs at user = 3 * wall with 8 workers: {primary}",
     );
-    assert_eq!(
-        occupancy.len(),
-        4,
-        "every measured catalog, including the ones that only screened",
-    );
+    assert_eq!(occupancy.len(), 4);
 }
 
-/// The estimate is a planning number and says so. An earlier version of this
-/// rule would have called 11% of user time out of reach on the campaign that
-/// went on to remove 13.3% of it.
 #[test]
-fn a_wall_campaign_is_told_what_its_minimum_implies_about_user_time() {
+fn wall_planning_estimate_reports_implied_user_reduction() {
     let mut campaign = campaign_with(1.0);
     campaign.manifest.minimum_useful_effect_pct = 5.0;
-    let estimate = wall_planning_estimate(&campaign).expect("a wall campaign gets an estimate");
+    let estimate = wall_planning_estimate(&campaign).expect("wall primary produces an estimate");
     assert!(estimate.contains("13%"), "5% / 0.375: {estimate}");
     assert!(estimate.contains("occupancy 0.37"), "{estimate}");
     assert!(
         !estimate.contains("more user time than there is"),
-        "13% of user time is reachable, and the estimate must not claim \
-         otherwise: {estimate}",
+        "13% implied user reduction is below 100%: {estimate}",
     );
 }
 
-/// The one tier that is a claim rather than an estimate, and it follows from
-/// the definition rather than from a chosen threshold.
 #[test]
 fn a_minimum_implying_more_user_time_than_exists_is_stated_as_unreachable() {
     let mut campaign = campaign_with(1.0);
     campaign.manifest.minimum_useful_effect_pct = 40.0;
-    let estimate = wall_planning_estimate(&campaign).expect("a wall campaign gets an estimate");
+    let estimate = wall_planning_estimate(&campaign).expect("wall primary produces an estimate");
     assert!(
         estimate.contains("more user time than there is"),
         "40% / 0.375 is 107%: {estimate}",
     );
     assert!(
         estimate.contains("I/O or decode"),
-        "and it must still not read as a refusal: {estimate}",
+        "must distinguish I/O or decode bounds: {estimate}",
     );
 }
 
 #[test]
-fn a_campaign_that_is_not_measured_on_wall_gets_no_estimate() {
+fn non_wall_or_unsealed_worker_campaign_returns_no_wall_planning_estimate() {
     let mut campaign = campaign_with(1.0);
     campaign.manifest.primary_metric = Metric::User;
     assert!(
         wall_planning_estimate(&campaign).is_none(),
-        "the estimate answers a question only a wall campaign is asking",
+        "planning estimate applies only when primary metric is wall",
     );
 
     campaign.manifest.primary_metric = Metric::Wall;
     campaign.manifest.workers = None;
     assert!(
         wall_planning_estimate(&campaign).is_none(),
-        "and it has no denominator without a sealed pool",
+        "planning estimate requires a sealed worker count",
     );
 }
-
-// ----------------------------------------------------------- alpha budget
 
 #[test]
 fn the_budget_prices_the_metric_family_and_not_the_ladder_alone() {
@@ -1196,21 +1046,11 @@ fn the_budget_prices_the_metric_family_and_not_the_ladder_alone() {
     assert_eq!(
         campaign.decisions(),
         9,
-        "three looks x three verdict-bearing metrics. Every one of them is \
-         computed for every catalog and printed, so the family available for \
-         post-hoc selection is that size whatever the campaign declared.",
+        "three looks * three verdict-bearing metrics",
     );
-    assert_eq!(
-        adjudicated(&campaign).decisions,
-        9,
-        "and the adjudication reports what it charged",
-    );
+    assert_eq!(adjudicated(&campaign).decisions, 9);
 }
 
-/// The budget is a property of what the report exposes, not of what anyone
-/// recorded. Pricing recorded selections would let an operator inspect three
-/// and pay for one, and would count `wall -> user -> wall` as three
-/// hypotheses when there are two.
 #[test]
 fn recording_a_selection_does_not_change_the_budget() {
     let mut campaign = campaign_with(0.9);
@@ -1221,7 +1061,7 @@ fn recording_a_selection_does_not_change_the_budget() {
 }
 
 #[test]
-fn a_reselection_moves_the_metric_the_verdict_turns_on() {
+fn reselect_updates_effective_primary_metric_without_changing_manifest() {
     let mut campaign = campaign_with(0.9);
     assert_eq!(campaign.effective_primary_metric(), Metric::Wall);
 
@@ -1230,14 +1070,13 @@ fn a_reselection_moves_the_metric_the_verdict_turns_on() {
     assert_eq!(
         campaign.manifest.primary_metric,
         Metric::Wall,
-        "the manifest still says what was declared; the selection sits \
-         outside it because it was made after sealing",
+        "manifest preserves the originally declared primary metric",
     );
     assert_eq!(adjudicated(&campaign).primary_metric, Metric::User);
 }
 
 #[test]
-fn a_selection_that_learns_nothing_or_says_nothing_is_refused() {
+fn reselect_rejects_repeated_metric_and_blank_reason() {
     let mut campaign = campaign_with(0.9);
     assert_eq!(
         reselect(&mut campaign, Metric::Wall, "no reason to"),
@@ -1248,19 +1087,10 @@ fn a_selection_that_learns_nothing_or_says_nothing_is_refused() {
     assert_eq!(
         reselect(&mut campaign, Metric::User, "   "),
         Err(Refusal::SelectionReasonEmpty),
-        "a selection without a stated reason is the artifact this log exists \
-         to make visible",
     );
-    assert!(campaign.selections.is_empty(), "neither was recorded");
+    assert!(campaign.selections.is_empty());
 }
 
-// ------------------------------------------------- externally paced wall
-
-/// `count` balanced blocks whose wall and user ratios differ.
-///
-/// The shape a rate limiter outside the measured process produces: the
-/// candidate arm does materially less CPU work and finishes at the same wall
-/// clock, because something neither arm controls is setting the pace.
 fn paced_blocks(catalog: &str, count: usize, wall_ratio: f64, user_ratio: f64) -> Vec<Observation> {
     let mut observations = Vec::new();
     for index in 0..count {
@@ -1295,11 +1125,7 @@ fn paced_campaign(wall_ratio: f64, user_ratio: f64) -> Campaign {
 }
 
 #[test]
-fn a_flat_wall_beside_a_moving_user_is_reported_as_externally_paced() {
-    // The recorded case: a `--stream-output` campaign put four catalogs at
-    // wall 0.99-1.01 while their user sat between 0.67 and 0.89, and the
-    // verdict read them as neutral. They were not neutral; the hasher was
-    // setting the pace for both arms.
+fn flat_wall_with_improved_user_is_reported_as_externally_paced() {
     let campaign = paced_campaign(1.0, 0.7);
     let adjudication = adjudicated(&campaign);
 
@@ -1312,28 +1138,19 @@ fn a_flat_wall_beside_a_moving_user_is_reported_as_externally_paced() {
 }
 
 #[test]
-fn a_catalog_whose_wall_moved_with_its_user_is_not_paced() {
-    // The ordinary case, and the one that must never be flagged: wall and
-    // user agree that the change did something, so nothing outside the
-    // process is setting the rate.
+fn matching_wall_and_user_improvement_is_not_externally_paced() {
     let campaign = paced_campaign(0.7, 0.7);
     assert!(adjudicated(&campaign).externally_paced.is_empty());
 }
 
 #[test]
 fn a_user_regression_beside_a_flat_wall_is_not_paced() {
-    // Only the improving direction. User rising while wall stays put is a
-    // different phenomenon — work moved off the critical path, or onto more
-    // threads — and calling it "paced" would file it under the wrong cause.
     let campaign = paced_campaign(1.0, 1.4);
     assert!(adjudicated(&campaign).externally_paced.is_empty());
 }
 
 #[test]
 fn a_screen_pair_is_never_paced() {
-    // A point estimate has no interval, so it cannot disagree with another
-    // interval about parity. `unaffected` and `floor` are screens in every
-    // campaign here and must stay out of the list whatever their ratios.
     let campaign = paced_campaign(1.0, 0.7);
     let adjudication = adjudicated(&campaign);
     assert!(

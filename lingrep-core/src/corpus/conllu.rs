@@ -17,10 +17,7 @@ use crate::token_match::{
     ProjectedAttributeValue, SchemaAttribute, SentenceSpan, TokenSchema,
 };
 
-// CoNLL-U sentences span records, so the per-record reader bound alone cannot
-// cap their accumulation. This is a format safety ceiling, not an execution
-// batch target; ordinary configurable sentence/token residency limits still
-// apply after decoding.
+// Format ceiling for multi-line CoNLL-U sentences; per-sentence residency limits still apply after decoding.
 const MAX_SENTENCE_SOURCE_BYTES: usize = 64 << 20;
 /// Maximum JSON payload in a `lingrep_spans` sentence comment.
 pub const MAX_SPAN_COMMENT_BYTES: usize = 1 << 20;
@@ -28,12 +25,10 @@ const SPAN_COMMENT: &str = "# lingrep_spans = ";
 const RELATION_COMMENT: &str = "# lingrep_relations = ";
 use super::document_relations::{MAX_RELATION_COMMENT_BYTES, SentenceRelations};
 
-/// The metadata keys this reader carries at **sentence** grain — the UD
-/// `# sent_id` comment, under UD's own bare spelling. Declared statically so
-/// `--where 'sent_id = …'` is answered per sentence even over a file that
-/// never wrote the comment, keeping the direct and prepared paths on one
-/// grain. `newdoc id` is excluded because it maps to document metadata
-/// (`newdoc_id`) rather than sentence metadata.
+/// Sentence-grain metadata keys emitted by the CoNLL-U reader.
+///
+/// Declared statically so `--where 'sent_id = ...'` evaluates at sentence grain even
+/// when a file omits `# sent_id`. `# newdoc id` maps to document metadata (`newdoc_id`).
 pub const SENTENCE_METADATA_KEYS: [&str; 1] = ["sent_id"];
 
 /// The UD v2 feature inventory used by the in-process reader and checked
@@ -142,9 +137,7 @@ pub fn token_schema() -> TokenSchema {
     .expect("canonical CoNLL-U schema must be valid")
 }
 
-/// Implementation component of the CoNLL-U analyzer identity. Replace it only
-/// when decoded tokens change. The value is the BLAKE3 of this file as released
-/// in 0.3.2, so artifacts prepared by 0.3.x keep their identity.
+/// Implementation component of the CoNLL-U analyzer identity; replace only when decoded tokens change.
 const DECODER_REVISION: [u8; 32] = [
     0x9c, 0x2a, 0x93, 0xee, 0xa5, 0x83, 0x93, 0xeb, 0xc8, 0xde, 0xd0, 0x64, 0xde, 0x43, 0xec, 0xff,
     0x4e, 0xa0, 0x62, 0x1f, 0x13, 0x61, 0xbf, 0x2e, 0xda, 0x8a, 0x87, 0xe9, 0xe5, 0x48, 0xb3, 0x3f,
@@ -172,8 +165,7 @@ pub(crate) fn decode_knp_misc(value: &str) -> CompactString {
     }
 }
 
-/// Semantic identity of canonical CoNLL-U decoding. The format supplies the
-/// analysis, so this describes decoding rather than an NLP model invocation.
+/// Semantic identity of canonical CoNLL-U decoding.
 pub fn analyzer_descriptor() -> crate::analysis::AnalyzerDescriptor {
     use crate::analysis::{
         AnalyzerDescriptor, AnalyzerFamily, ExtractionProfile, NormalizationPolicy,
@@ -305,7 +297,7 @@ pub struct EnhancedEdgeData {
     pub relation: String,
 }
 
-/// An enhanced empty node and the source attributes graph predicates may read.
+/// An enhanced empty node and the source attributes that graph predicates may read.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct EnhancedEmptyNode {
     id: EnhancedNodeId,
@@ -390,7 +382,7 @@ struct EnhancedGraphData {
 }
 
 impl EnhancedGraph {
-    /// Returns the integer-word count this sentence graph was validated against.
+    /// Returns the integer-word count against which this sentence graph was validated.
     #[must_use]
     pub const fn word_count(&self) -> usize {
         self.0.word_count
@@ -617,11 +609,10 @@ impl EnhancedGraphObservation {
     }
 }
 
-/// One decoded syntactic sentence. Original CoNLL-U token IDs are omitted:
-/// integer word rows are validated as `1..=n`, so matcher ordinals plus one
-/// yield the same identity without publishing a second identifier. The
-/// sentence-level `# sent_id` comment is a *sentence* identity, not a token
-/// one, and is carried.
+/// One decoded syntactic sentence.
+///
+/// Integer word rows are validated as `1..=n`, so zero-based token indices plus one
+/// equal the original CoNLL-U word IDs. `# sent_id` is retained as sentence metadata.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Sentence {
     text: String,
@@ -666,7 +657,7 @@ impl Sentence {
         self.sent_id.as_deref()
     }
 
-    /// The document boundary this sentence begins, when the source marked one.
+    /// The document boundary that this sentence begins, when the source marked one.
     #[must_use]
     pub const fn newdoc(&self) -> Option<&NewdocBoundary> {
         self.newdoc.as_ref()
@@ -829,9 +820,6 @@ impl Sentence {
                     .with_spans(self.spans())
                     .map_err(crate::token_match::BoundTokenError::InvalidSpans)
             })
-            // The offsets ride with the words rather than as a separate event
-            // field, because that is the path every consumer already takes and
-            // because an offset is a fact about a token, not about the run.
             .map(|sentence| {
                 sentence.with_char_offsets(
                     self.char_offsets
@@ -1209,9 +1197,6 @@ fn parse_sentence(
         ));
     }
     let (reconstructed, derived_offsets) = reconstruct_with_offsets(&words, &multiword);
-    // `# text` is the sentence text when present. Offsets derived from the
-    // rows address it only when the two are equal; otherwise the forms are
-    // located in it, and offsets are withdrawn when they are not all there.
     let char_offsets = match text.as_deref() {
         Some(declared) if declared != reconstructed => {
             locate_in_declared_text(declared, &words, &multiword)
@@ -1405,9 +1390,8 @@ fn split_set(value: &str, separator: char) -> Box<[CompactString]> {
     }
 }
 
-/// The surface forms of a sentence in order: each multiword token once, and
-/// each word outside one. Yields the form, the index after the last word it
-/// covers, and whether a space follows it by `SpaceAfter`.
+/// Yields each surface form in order with the word-end index that it covers
+/// and whether a space follows according to `SpaceAfter`.
 fn surface_forms<'a>(
     words: &'a [Word],
     multiword: &'a [(std::ops::Range<usize>, String, bool)],
@@ -1429,11 +1413,7 @@ fn surface_forms<'a>(
     })
 }
 
-/// The sentence text the rows state, and each token's code-point span within
-/// it.
-///
-/// The separator is removed only when one was appended, so the final
-/// character of a sentence whose last token carries `SpaceAfter=No` is kept.
+/// Reconstructs sentence text and per-word code-point spans from CoNLL-U rows.
 fn reconstruct_with_offsets(
     words: &[Word],
     multiword: &[(std::ops::Range<usize>, String, bool)],
@@ -1459,9 +1439,8 @@ fn reconstruct_with_offsets(
     (text, spans.into_boxed_slice())
 }
 
-/// Each token's code-point span within `declared`, a `# text` comment, when
-/// the surface forms occur in it in order with only whitespace before, between
-/// and after them. `SpaceAfter` is not consulted.
+/// Locates each token's code-point span within a `# text` comment when surface
+/// forms match in order separated only by whitespace.
 fn locate_in_declared_text(
     declared: &str,
     words: &[Word],
@@ -1529,10 +1508,6 @@ mod tests {
         }
     }
 
-    /// A sentence with no `# text` whose last token carries `SpaceAfter=No`.
-    ///
-    /// The reader falls back to reconstruction here, and the reconstruction is
-    /// what any derived character offset has to describe.
     #[test]
     fn reconstructed_text_keeps_the_final_token_when_nothing_follows_it() {
         let input = "1\t\u{592a}\u{90ce}\t_\tPROPN\t_\t_\t2\tnsubj\t_\tSpaceAfter=No\n2\t\u{8d70}\u{308b}\t_\tVERB\t_\t_\t0\troot\t_\tSpaceAfter=No\n3\t\u{3002}\t_\tPUNCT\t_\t_\t2\tpunct\t_\tSpaceAfter=No\n\n";
@@ -1543,8 +1518,6 @@ mod tests {
         assert_eq!(sentence.text(), "\u{592a}\u{90ce}\u{8d70}\u{308b}\u{3002}");
     }
 
-    /// Offsets index the sentence's own text, and `SpaceAfter=No` is exactly
-    /// what a naive cumulative token length cannot see.
     #[test]
     fn char_offsets_address_the_sentence_text_across_a_space() {
         let input = "# text = the dog\n1\tthe\tthe\tDET\tDT\t_\t2\tdet\t_\t_\n2\tdog\tdog\tNOUN\tNN\t_\t0\troot\t_\tSpaceAfter=No\n\n";
@@ -1553,7 +1526,7 @@ mod tests {
             .expect("one sentence")
             .expect("parses");
         let text: Vec<char> = sentence.text().chars().collect();
-        let offsets = sentence.char_offsets().expect("text agrees with the rows");
+        let offsets = sentence.char_offsets().expect("text matches the rows");
         let slice = |span: &CharSpan| -> String {
             text[span.start as usize..span.end as usize]
                 .iter()
@@ -1561,14 +1534,9 @@ mod tests {
         };
         assert_eq!(slice(&offsets[0]), "the");
         assert_eq!(slice(&offsets[1]), "dog");
-        // 4, not 3: the separator after `the` is a character of the sentence,
-        // which is the whole reason a cumulative token length is not an offset.
         assert_eq!(offsets[1].start, 4);
     }
 
-    /// The direct path projects, then reprojects onto the run's projection.
-    /// Offsets do not depend on which attributes were selected, so they must
-    /// survive that second hop — it is where they would silently vanish.
     #[test]
     fn char_offsets_survive_projection_and_reprojection() {
         let input = "# text = the dog\n1\tthe\tthe\tDET\tDT\t_\t2\tdet\t_\t_\n2\tdog\tdog\tNOUN\tNN\t_\t0\troot\t_\tSpaceAfter=No\n\n";
@@ -1695,7 +1663,7 @@ mod tests {
     }
 
     #[test]
-    fn malformed_multiword_ranges_are_refused() {
+    fn malformed_multiword_ranges_are_rejected() {
         for range in ["1-1", "0-2", "1-4", "2-3", "1-x"] {
             let input = format!(
                 "{range}\tcan't\t_\t_\t_\t_\t_\t_\t_\t_\n1\tca\t_\tX\t_\t_\t0\troot\t_\t_\n2\tn't\t_\tX\t_\t_\t1\tdep\t_\t_\n\n"
@@ -1710,8 +1678,6 @@ mod tests {
         }
     }
 
-    /// Non-BMP characters are where a code-point count and a UTF-16 or byte
-    /// count disagree, so an all-BMP fixture cannot prove the unit.
     #[test]
     fn char_offsets_count_code_points_not_utf16_units_or_bytes() {
         let input = "# text = \u{1f600}\u{3042}\n1\t\u{1f600}\t_\tX\t_\t_\t0\troot\t_\tSpaceAfter=No\n2\t\u{3042}\t_\tX\t_\t_\t1\tdep\t_\tSpaceAfter=No\n\n";
@@ -1719,8 +1685,7 @@ mod tests {
             .next()
             .expect("one sentence")
             .expect("parses");
-        let offsets = sentence.char_offsets().expect("text agrees with the rows");
-        // One code point, though it is two UTF-16 units and four UTF-8 bytes.
+        let offsets = sentence.char_offsets().expect("text matches the rows");
         assert_eq!(offsets[0], CharSpan::new(0, 1));
         assert_eq!(offsets[1], CharSpan::new(1, 2));
     }
@@ -1738,22 +1703,18 @@ mod tests {
 
     #[test]
     fn forms_found_in_a_differing_declared_text_take_their_offsets_from_it() {
-        // No `SpaceAfter=No`, although the text has no space before the comma.
         assert_eq!(
             text_and_offsets(
                 "# text = Hi, you\n1\tHi\t_\tX\t_\t_\t0\troot\t_\t_\n2\t,\t_\tX\t_\t_\t1\tdep\t_\t_\n3\tyou\t_\tX\t_\t_\t1\tdep\t_\t_\n\n"
             ),
             ("Hi, you".to_owned(), Some(vec![(0, 2), (2, 3), (4, 7)]))
         );
-        // `SpaceAfter=No`, although the text has a space.
         assert_eq!(
             text_and_offsets(
                 "# text = a b\n1\ta\t_\tX\t_\t_\t0\troot\t_\tSpaceAfter=No\n2\tb\t_\tX\t_\t_\t1\tdep\t_\t_\n\n"
             ),
             ("a b".to_owned(), Some(vec![(0, 1), (2, 3)]))
         );
-        // Whitespace around the forms and a run between them; the words of the
-        // multiword token share its span.
         assert_eq!(
             text_and_offsets(
                 "# text =  can't \t go \n1-2\tcan't\t_\t_\t_\t_\t_\t_\t_\t_\n1\tca\tcan\tAUX\tMD\t_\t3\taux\t_\t_\n2\tn't\tnot\tPART\tRB\t_\t3\tadvmod\t_\t_\n3\tgo\tgo\tVERB\tVB\t_\t0\troot\t_\t_\n\n"
@@ -1765,12 +1726,9 @@ mod tests {
         );
     }
 
-    /// Offsets into a text that lacks the forms would address other
-    /// characters, so there are none.
     #[test]
     fn a_declared_text_without_the_forms_keeps_the_text_and_has_no_offsets() {
         for declared in [
-            // A character between the forms, after them, and a missing form.
             "\u{592a}\u{90ce}\u{304c}\u{8d70}\u{308b}",
             "\u{592a}\u{90ce}\u{8d70}\u{308b}\u{3002}",
             "\u{592a}\u{90ce}",
@@ -1869,8 +1827,6 @@ mod tests {
 
     #[test]
     fn unrecognized_comments_stay_ignored() {
-        // `# parallel_id` and producer annotations are not consumed: only the
-        // two UD identity comments are, per the scoping decision.
         let input = "# parallel_id = jagsd/test6\n# meta::genre = news\n# text = 猫\n1\t猫\t猫\tNOUN\t名詞\t_\t0\troot\t_\t_\n\n";
         let sentence = Reader::new(input.as_bytes(), "other.conllu")
             .next()
@@ -2068,7 +2024,7 @@ mod tests {
     }
 
     #[test]
-    fn malformed_enhanced_graph_sources_are_refused_at_admission() {
+    fn malformed_enhanced_graph_sources_are_rejected_at_admission() {
         let cases = [
             (
                 "empty node without DEPS",

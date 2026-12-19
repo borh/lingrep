@@ -98,9 +98,6 @@ impl CorpusArtifact {
         &self,
         locations: &MappedLocations,
     ) -> Result<(), CorpusError> {
-        // locations.v1 remains the sole per-document location authority. The
-        // manifest retains only an independently produced logical summary and
-        // digest; physical discovery inventory remains a separate contract.
         let mut groups = HashMap::<u64, u64>::new();
         let mut external_targets = 0_u64;
         let mut digest = AdmittedInventoryHasher::new();
@@ -165,8 +162,8 @@ impl CorpusArtifact {
         .fetch_one(&mut connection)
         .await
         .map_err(database)?;
-        // The provenance open proves that these ranges tile the sentence rows
-        // and that every sentence names its range's document.
+        // ProvenanceView::open verifies that document_metadata ranges partition
+        // sentence_provenance and that every sentence matches its range's document_id.
         let statement = if has_noninteger_ids {
             "SELECT sentence_id, document_id, 1 AS sentence_count
              FROM sentence_provenance ORDER BY sentence_id"

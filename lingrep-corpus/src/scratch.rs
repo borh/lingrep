@@ -9,7 +9,6 @@ use lingrep_core::spill::{TempBudget, TempReservation};
 
 use crate::CorpusError;
 
-/// One exact private scratch file charged to a shared temporary-storage budget.
 pub(crate) struct BudgetedScratch {
     path: PathBuf,
     file: Option<File>,

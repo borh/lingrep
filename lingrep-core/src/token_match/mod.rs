@@ -129,15 +129,8 @@ pub struct TokenInfo {
 }
 
 impl Default for TokenInfo {
-    /// Spelled as an inline-const repeat rather than `array::from_fn`, and the
-    /// difference is measured, not stylistic.
-    ///
-    /// `from_fn` builds through a closure behind a panic-safety drop guard, and
-    /// LLVM then cannot see that every slot is `None`. The decode path allocates
-    /// with `vec![TokenInfo::default(); n]`, whose clone of an opaque value
-    /// becomes a 32-way branch per token. A const repeat lets the clone fold
-    /// through the value.
     fn default() -> Self {
+        // Inline-const repeat lets LLVM fold `vec![TokenInfo::default(); n]` without per-slot checks.
         Self {
             values: [const { None }; TokenAttributeIndex::COUNT],
         }
@@ -166,12 +159,7 @@ impl TokenInfo {
         Some(output)
     }
 
-    /// Returns every attribute in [`TokenAttributeIndex::ALL`] order.
-    ///
-    /// Residency accounting traverses this on the matching hot path. It is a
-    /// borrow rather than a constructed array: building one cost six of the
-    /// hottest instructions in `estimate_token_info_bytes`, all of them stack
-    /// stores.
+    /// Returns all attribute slots in [`TokenAttributeIndex::ALL`] order.
     #[inline]
     #[must_use]
     pub(crate) fn attribute_values(&self) -> &[Option<CompactString>; TokenAttributeIndex::COUNT] {
@@ -296,20 +284,14 @@ static SURFACE_KEY: std::sync::LazyLock<AttributeKey> =
 static TEXT_KEY: std::sync::LazyLock<AttributeKey> =
     std::sync::LazyLock::new(|| AttributeKey::new("text").expect("text is canonical"));
 
-/// The token's text as output displays it: `surface` when the token carries
-/// one, otherwise `text`.
-///
-/// `text` can differ from the source (full-width ASCII folds to ASCII), and
-/// `surface` is the exact source slice. Schemas without `surface` — 0.8
-/// artifacts, Sudachi, external analyzers, CoNLL-U — display `text`.
+/// Returns `surface` when present, falling back to `text` for schemas without `surface`.
 pub fn display_surface<S: TokenSequence + ?Sized>(tokens: &S, index: usize) -> Option<&str> {
     tokens
         .scalar_key(index, &SURFACE_KEY)
         .or_else(|| tokens.scalar_key(index, &TEXT_KEY))
 }
 
-/// The attributes [`display_surface`] reads that `schema` carries, for a
-/// caller that binds a projection against a known schema.
+/// Returns the subset of `["surface", "text"]` present in `schema`, for projections that call [`display_surface`].
 #[must_use]
 pub fn display_surface_attributes(schema: &TokenSchema) -> Vec<AttributeKey> {
     [&*SURFACE_KEY, &*TEXT_KEY]
@@ -404,12 +386,9 @@ pub fn display_text<S: TokenSequence + ?Sized>(tokens: &S, span: std::ops::Range
     text
 }
 
-/// One sentence of [`TokenInfo`] together with the source spans recorded for
-/// its tokens.
+/// Sentence of [`TokenInfo`] paired with optional per-token [`CharSpan`] offsets.
 ///
-/// A bare `Vec<TokenInfo>` cannot answer [`TokenSequence::char_span`], so
-/// [`display_space_before`] can only guess over one. Dereferences to the
-/// token slice.
+/// Implements [`TokenSequence::char_span`] when offsets are present and dereferences to `[TokenInfo]`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TokenInfoSentence {
     tokens: Vec<TokenInfo>,
@@ -546,7 +525,7 @@ mod tests {
     }
 
     #[test]
-    fn display_text_without_spans_guesses_from_the_script() {
+    fn display_text_without_spans_infers_spacing_from_script() {
         let words = ["前", "DNA", "machine", "learning", "解析"]
             .map(|word| TokenInfo::default().with_orth(word));
         assert_eq!(
@@ -566,9 +545,6 @@ mod tests {
         assert_eq!(TokenAttributeIndex::ALL.len(), 33);
     }
 
-    /// Every attribute round-trips through the indexed accessors, and setting
-    /// one attribute disturbs no other. Written against the 32-field
-    /// representation so it pins behavior across the move to an array.
     #[test]
     fn every_attribute_round_trips_through_get_and_set() {
         for (index, attribute) in TokenAttributeIndex::ALL.into_iter().enumerate() {
@@ -596,11 +572,9 @@ mod tests {
     }
 
     #[test]
-    fn token_info_named_accessors_agree_with_the_indexed_schema() {
+    fn token_info_named_accessors_match_indexed_schema() {
         assert_eq!(super::NAMED_ACCESSOR_ORDER, TokenAttributeIndex::ALL);
 
-        // And each accessor's own name matches its attribute's lingrep patterns key, modulo
-        // the underscores Rust spells them with.
         for (field, attribute) in super::NAMED_ACCESSOR_FIELDS
             .into_iter()
             .zip(TokenAttributeIndex::ALL)
@@ -614,7 +588,6 @@ mod tests {
         }
     }
 
-    /// Overwriting replaces rather than accumulating.
     #[test]
     fn setting_an_attribute_twice_keeps_the_last_value() {
         let mut token = TokenInfo::default();
@@ -629,9 +602,6 @@ mod tests {
         );
     }
 
-    /// The residency estimate for a fixed sentence is an artifact-visible
-    /// number. This pins it exactly, so a representation change that moved it
-    /// could not pass unnoticed.
     #[test]
     fn residency_estimate_counts_inline_token_storage() {
         use crate::execution::estimate_token_info_bytes;
@@ -644,8 +614,7 @@ mod tests {
 
         let sentence = vec![first, second];
 
-        // Two tokens of inline storage; every value here is short enough to
-        // live inline in its `CompactString`, so no heap capacity is counted.
+        // All values fit inline in CompactString, so no heap capacity is added.
         assert_eq!(estimate_token_info_bytes(&sentence).unwrap(), 2 * 792);
     }
 

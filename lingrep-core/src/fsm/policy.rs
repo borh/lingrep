@@ -1,16 +1,13 @@
-//! Result-policy vocabulary and its per-sentence publication engine.
+//! Result-policy vocabulary and per-sentence publication engine.
 //!
-//! Matching produces canonical raw matches. Policy decides which records are
+//! Matching produces canonical raw matches. Policy determines which records are
 //! published, how their spans are shaped, and under which names, without
-//! changing the raw match stream.
+//! modifying the raw match stream.
 //!
-//! This module owns the policy value types and pure execution engine. The
-//! compiler extracts and validates catalog declarations; the matcher computes
-//! derived anchor positions through [`crate::fsm::AnchorEvaluator`].
-//!
-//! Transform operations run once in declaration order against each record's
-//! current state. The policy program decides survival and span before
-//! [`apply_policy_records`] applies record transforms.
+//! The policy program evaluates survival and span narrowing before
+//! [`apply_policy_records`] runs each record's transform list in declaration
+//! order. Derived anchor positions are supplied via
+//! [`crate::fsm::AnchorEvaluator`].
 
 #[cfg(feature = "bench-instrumentation")]
 use crate::pipeline_work::{self, Counter};
@@ -29,13 +26,7 @@ use crate::token_match::{
     AttributeKey, AttributeKind, SequenceToken, TokenInfoTrait, TokenSequence,
 };
 
-/// The metadata keys the engine recognizes.
-///
-/// Kept as one list because it is three things at once: what
-/// `compiler::policy` parses, what the typo detector measures unknown keys
-/// against, and the documented surface a researcher writes. A key added
-/// to the parser but not here would be silently unrecognized *and* would make
-/// its own correct spelling look like a typo of something else.
+/// Metadata keys recognized as per-definition policy declarations.
 pub const POLICY_KEYS: &[&str] = &[
     "output_name",
     "groups",
@@ -47,50 +38,27 @@ pub const POLICY_KEYS: &[&str] = &[
     "render",
 ];
 
-/// Named, code-reviewed unit renderers.
+/// Named unit renderers available to `render:`.
 ///
-/// The registry is empty, so every `render:` use is a compile error naming the
-/// known set.
-///
-/// **Adding any entry changes what a `render:` key means, and therefore MUST
-/// bump [`crate::fsm::POLICY_SEMANTICS_IDENTITY`] in the same commit.** An
-/// entry shipped under the old identity would fingerprint new semantics under
-/// a name that promises the old ones. Adding the first entry also relaxes the
-/// `substitute`-without-`join` check in extraction, because a renderer makes
-/// [`PublishedRecord::overrides`] observable.
+/// Adding any entry changes `render:` semantics and requires advancing
+/// [`crate::fsm::POLICY_SEMANTICS_IDENTITY`] in the same commit.
 pub const RENDERER_REGISTRY: &[&str] = &[];
 
-/// A compiled transform guard: one lingrep patterns token predicate.
+/// Compiled single-token predicate used as a transform guard.
 ///
-/// Guards are the pattern language's own token predicates rather than a second
-/// predicate dialect, so `[upos in {AUX, ADP} & lemma != れる]` means here
-/// exactly what it means in a definition body — including the rule that a token
-/// lacking the attribute satisfies neither polarity, which comes free from
-/// reusing the predicate evaluator instead of reimplementing comparison.
-///
-/// Compilation lives in the compiler (`compiler::guard`), because it needs the
-/// parser; evaluation lives here, because the engine runs it. Only single token
-/// predicates compile: every v1 op judges one token at a time, so a wider body
-/// would be a guard no op could evaluate. Rejecting a bare `@FRAG` operand is
-/// also load-bearing rather than incidental — reference-driven edge removal is
-/// what `detach` does, and admitting it here would create a second general
-/// edge-removal mechanism.
+/// Uses the matcher's token-predicate semantics: a token lacking a tested
+/// attribute satisfies neither polarity of uncomplemented operators.
 #[derive(Clone)]
 pub struct CompiledGuard {
-    /// The predicate's attribute constraints. Empty is the any-token predicate
-    /// `[]`, which admits every token including one with no attributes set.
+    /// Attribute constraints; empty matches every token.
     attrs: Vec<crate::fsm::SymbolicAttrValue>,
-    /// The authored source, for diagnostics.
+    /// Authored source for diagnostics.
     source: String,
-    /// A one-entry catalog holding `attrs` in evaluable form. Derived from
-    /// `attrs`, so it takes no part in equality or formatting.
     catalog: PredicateCatalog,
     id: PredicateId,
 }
 
 impl CompiledGuard {
-    /// Interns `attrs` into a private catalog. Called by the compiler once per
-    /// authored guard, at catalog compile time.
     pub(crate) fn new(attrs: Vec<crate::fsm::SymbolicAttrValue>, source: String) -> Self {
         let mut catalog = PredicateCatalog::default();
         let id = catalog.intern(&attrs);
@@ -102,17 +70,15 @@ impl CompiledGuard {
         }
     }
 
-    /// Whether this guard admits `token`.
     pub(crate) fn matches<T: TokenInfoTrait>(&self, token: &T) -> bool {
         self.catalog.matches(self.id, token)
     }
 
-    /// The attributes this guard reads, so a run can cache them.
+    /// Attributes read by this guard.
     pub fn attributes(&self) -> impl Iterator<Item = AttributeKey> + '_ {
         self.attrs.iter().map(|attr| attr.attr.clone())
     }
 
-    /// The value kinds required by this guard's operators.
     pub(crate) fn required_attribute_kinds(&self) -> Vec<(AttributeKey, AttributeKind)> {
         self.catalog.required_kinds()
     }
@@ -120,9 +86,6 @@ impl CompiledGuard {
 
 impl std::fmt::Debug for CompiledGuard {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // The authored source is the only part a reader of a failing assertion
-        // can act on; the interned catalog is an implementation detail and
-        // `AttrValue`'s Debug is verbose enough to bury it.
         formatter
             .debug_tuple("CompiledGuard")
             .field(&self.source)
@@ -131,9 +94,7 @@ impl std::fmt::Debug for CompiledGuard {
 }
 
 impl PartialEq for CompiledGuard {
-    /// Two guards are equal when they constrain tokens identically. The source
-    /// is excluded: `[upos=AUX]` and `[ upos = AUX ]` are one guard,
-    /// and a policy comparison should not turn on whitespace.
+    /// Compares compiled attribute constraints, ignoring source formatting.
     fn eq(&self, other: &Self) -> bool {
         self.attrs == other.attrs
     }
@@ -141,98 +102,64 @@ impl PartialEq for CompiledGuard {
 
 impl Eq for CompiledGuard {}
 
-/// One entry of a `transform:` list: an operation and the span it rewrites.
-///
-/// The list is ordered and each entry runs exactly once. A repeated op kind is
-/// legal because execution applies list entries, not unique operation kinds.
+/// One entry of a `transform:` list, applied once in declaration order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TransformStep {
-    /// The named capture this step is confined to, or the whole record when
-    /// absent.
+    /// Named capture that this step rewrites, or `None` to rewrite the whole
+    /// record span.
     ///
-    /// Scoping is what lets one record carry a transformed *part* and keep the
-    /// rest. Unscoped, `drop_edge` narrows the record span and
-    /// `narrow_to_span` then discards every capture that fell outside it —
-    /// so a `key:` projecting one of those captures cannot, and the record
-    /// publishes unkeyed. Measured over 946 NPV records on a 600-sentence
-    /// GiNZA CoNLL-U corpus: 384 unkeyed, 40.6%, with `captures_dropped: 384`.
-    /// The same `key:` over the same corpus projects fine with no `transform:`
-    /// declared, which is what isolates the interaction rather than the
-    /// projection.
-    ///
-    /// A scoped step rewrites **only** its own capture. The record span, the
-    /// other captures, and any capture nested inside this one are untouched:
-    /// captures are independent facts about one match, and a step that said
-    /// where it applies should not silently reach past it. A step naming a
-    /// capture the match did not bind — an alternation branch that did not
-    /// fire — does nothing, for the same reason a token lacking an attribute
-    /// is left alone rather than blanked.
+    /// A scoped step modifies only the named capture and is a no-op when that
+    /// capture did not participate in the match.
     pub scope: Option<CompactString>,
-    /// The operation to run over that span.
     pub op: TransformOp,
 }
 
 /// One operation of a `transform:` list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TransformOp {
-    /// Remove tokens from one edge while `drop` admits them and `keep` does
-    /// not, scanning monotonically inward.
-    ///
-    /// This is **predicate-driven** removal: a judgement about tokens, with P1
-    /// witnesses (飛び立つでしょう → 飛び立つ). It is not a generalization of
-    /// the `detach` statement, which is **reference-driven** — a judgement
-    /// about records, saying that a named region belongs to some other record.
-    /// Greediness is a property of an expression, not an operation. Combining
-    /// the two mechanisms would force reference-driven removal to inherit the
-    /// monotonic scan used here, so `drop_edge` and `detach` remain distinct.
+    /// Removes tokens from one edge while `drop` matches and `keep` does not,
+    /// scanning monotonically inward.
     DropEdge {
-        /// Scan from the start when true, from the end when false.
+        /// Scan from the start when true, or from the end when false.
         leading: bool,
-        /// Tokens this admits are candidates for removal.
+        /// Matching tokens are candidates for removal.
         drop: CompiledGuard,
-        /// Candidates this admits are kept, ending the scan. P1's witness is
-        /// the voice auxiliary natsume preserves (`lemma in {れる, られる}`).
+        /// Matching tokens stop the inward scan and remain in the span.
         keep: Option<CompiledGuard>,
     },
-    /// Cut the span at the first token `stop` admits, keeping what precedes it.
-    ///
-    /// One position scan, no loop: the *first* satisfying position wins, and a
-    /// span with no satisfying position is unchanged.
+    /// Truncates the span before the first token that `stop` matches; leaves
+    /// the span unchanged if no token matches.
     TruncateBefore { stop: CompiledGuard },
-    /// Replaces one edge token's rendered surface with an attribute value mapped through `table`; `scope` selects the span containing that edge.
+    /// Replaces one edge token's rendered surface with an attribute value
+    /// mapped through `table`; `scope` selects the span containing that edge.
     Substitute {
         target: SubstituteTarget,
-        /// The attribute read off the target token. A token lacking it is left
-        /// unsubstituted, for the same reason a token lacking an attribute
-        /// satisfies neither polarity of a predicate.
+        /// Attribute read from the target token; tokens lacking it are left
+        /// unsubstituted.
         attr: AttributeKey,
-        /// Value rewrites applied to what `attr` yielded, e.g. `為る → する`.
-        /// A value absent from the table passes through unchanged. Linear
-        /// lookup: real tables have one or two entries.
+        /// `(from, to)` value rewrites applied to the attribute value; unlisted
+        /// values pass through unchanged.
         table: Vec<(String, String)>,
     },
-    /// Render the unit from the current span state, honouring substitutions.
+    /// Renders the unit string from the current span state, applying recorded
+    /// substitutions.
     Join,
 }
 
-/// Which edge token a `substitute` writes to.
+/// Edge token targeted by `substitute`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SubstituteTarget {
     First,
     Last,
 }
 
-/// Where one tag's value comes from.
+/// Source of one tag's value.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TagSource {
-    /// Form (a): the same value on every record of this pattern.
+    /// Constant value attached to every record of this definition.
     Static(String),
-    /// Form (b): the value of whichever named capture participated in this
-    /// match — how a record says which alternation branch fired.
-    ///
-    /// Sorted by capture name so the policy's stored shape is a property of the
-    /// catalog rather than of the build graph; see the note on
-    /// [`PatternPolicy::key`] for why that is not paranoia.
+    /// `(capture, value)` pairs sorted by capture name; emits `value` when
+    /// exactly one listed capture participated in the match.
     CapturePresence(Vec<(CompactString, String)>),
     /// Projects an attribute from a capture proven to contain exactly one token.
     Projection {
@@ -241,35 +168,23 @@ pub enum TagSource {
     },
 }
 
-/// How far before the anchor a record may end and still be published.
-///
-/// The argument to an `admit` statement's `terminal:`, measured against an
-/// *anchor*: the boundary a record is judged sentence-final against.
-/// `{exact: true, …}` admits only a record ending exactly at the anchor;
-/// `{within: N, …}` also admits one ending up to N tokens before it. The two
-/// are one concept spelled two ways, so they are one type rather than two
-/// fields a statement could declare together.
-///
-/// See [`Terminal::admits`] for the comparison itself, including the exclusive
-/// end convention under which "ending at the anchor" is `end == anchor`.
+/// Allowed distance before an anchor for `admit … terminal:`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Terminal {
-    /// The record must end at the anchor.
+    /// Record must end at the anchor (`end == anchor`).
     Exact,
-    /// The record must end at most this many tokens before the anchor.
+    /// Record must end at most this many tokens before the anchor.
     /// `Within(0)` is equivalent to [`Terminal::Exact`].
     Within(u32),
 }
 
 impl Terminal {
-    /// Tests an exclusive `end` against `anchor`; ends past the anchor are rejected at every distance.
+    /// Tests an exclusive `end` against `anchor`; ends past the anchor are
+    /// rejected at every distance.
     #[must_use]
     pub fn admits(self, end: usize, anchor: usize) -> bool {
         match self {
             Self::Exact => end == anchor,
-            // `checked_sub` carries the one-sidedness: a record ending past
-            // the anchor has no distance to compare, so no separate guard
-            // stands in front of a subtraction.
             Self::Within(allowed) => anchor
                 .checked_sub(end)
                 .is_some_and(|distance| distance <= allowed as usize),
@@ -279,114 +194,49 @@ impl Terminal {
 
 /// One definition's declared publication policy.
 ///
-/// Every field is optional: a catalog declares only the decisions it actually
-/// makes, and a definition carrying no policy key has no entry at all rather
-/// than an all-default one (see [`CatalogPolicy::entries`]).
+/// Definitions declaring no policy keys have no entry in
+/// [`CatalogPolicy::entries`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PatternPolicy {
-    /// Publish under this name instead of the definition's own.
+    /// Published name replacing the definition's authored name.
     pub output_name: Option<CompactString>,
-    /// The groups this definition belongs to, selectable as `%name` from a
-    /// `policy` block.
-    ///
-    /// Membership alone does nothing: a group is inert until a statement names
-    /// it, so `patterns/discourse/sentence-final-experimental.lx` can group thirteen definitions as a
-    /// `detach` subject without contesting any of them.
-    ///
-    /// A list rather than one name because the two uses are independent: the
-    /// set a `resolve` contests and the set a `detach` shapes have no reason to
-    /// coincide, and a single string would force a catalog to select only one.
+    /// Groups selectable as `%name` from a `policy` block.
     pub groups: Vec<CompactString>,
-    /// Rank a `resolve` reads through
-    /// [`Criterion::PriorityOrder`](crate::fsm::policy_program::Criterion);
-    /// lower wins. Absent means `0`. Read only where a `resolve` lists it in
-    /// `rank: [priority_order, …]`.
-    ///
-    /// Order dominates length wherever both appear, and the criterion list is
-    /// where the author specifies this ordering. This differs from JAPE's `appelt`,
-    /// which puts length first.
+    /// Rank read by [`Criterion::PriorityOrder`](crate::fsm::policy_program::Criterion);
+    /// lower wins, defaulting to `0`.
     pub priority_order: Option<i64>,
-    /// Group and count this record by an ordered projection.
-    ///
-    /// Source order is semantic: it is the tuple/column order downstream
-    /// consumers observe. The dedicated lingrep patterns list syntax retains that order
-    /// directly instead of routing it through a map representation.
+    /// Ordered key projections for grouping and counting.
     pub key: Vec<KeyProjection>,
-    /// Token attributes to carry into published records without constraining
-    /// on them.
-    ///
-    /// A run publishes the attributes it *reads* — the catalog's own, plus
-    /// `text`, plus what its policy projects — which leaves a consumer that
-    /// needs a value the query does not test with no way to ask for it. The
-    /// witnessed case is reconstructing character offsets from CoNLL-U, which
-    /// needs `conllu.misc` for `SpaceAfter=No`; before this key the only
-    /// spelling was a predicate contrived never to fire,
-    /// `[upos=VERB & !(conllu.misc has __never__)]`, which works only because
-    /// the true complement holds for a missing attribute and reads as a typo.
-    ///
-    /// Declared per definition and unioned across the catalog, matching `key:`:
-    /// the run's projection is one set, so an attribute published by any pattern
-    /// is included on all published records.
-    ///
-    /// It contributes no *required* value kind, because nothing reads it: an
-    /// attribute is carried at whatever kind the schema declares, and a schema
-    /// that does not declare it at all is the ordinary
-    /// `warning[attribute_unavailable]`.
+    /// Additional token attributes included in the run's projection without
+    /// constraining matches or requiring a specific value kind.
     pub publish: Vec<AttributeKey>,
-    /// Ordered record transformations, applied exactly once each.
-    ///
-    /// Crate-internal: the vocabulary belongs to the engine, while consumers
-    /// observe the result fields on [`PublishedRecord`] (`unit`, `key`, and `tags`).
+    /// Ordered record transformations, applied once each.
     pub transform: Vec<TransformStep>,
     /// Per-instance annotations, in catalog order.
     pub tags: Vec<(CompactString, TagSource)>,
-    /// A named renderer from [`RENDERER_REGISTRY`].
+    /// Named renderer from [`RENDERER_REGISTRY`].
     pub render: Option<CompactString>,
 }
 
-/// Which tokens of a capture a key field reads.
+/// Positional selector specifying which tokens of a capture a key field reads.
 ///
-/// There is no default for a capture wider than one token, and that is the
-/// finding rather than an omission. Measured over 500 documents, 93.7% of
-/// capture occurrences
-/// are a single token; the remaining 6.3% splits into two populations wanting
-/// **opposite** rules. Compound nominals want concatenation — `細胞間`, where
-/// reading the leftmost token gives `細胞`. Suru compounds want the leftmost
-/// token — `減少し`, where concatenation gives `減少為る`, which is not a word.
-/// Either rule as a default silently mangles the other population.
-///
-/// The names are **positional, not linguistic**. `First` says where the token
-/// is, not that it is the head: 減少し has its semantic head leftmost because
-/// し is a light verb, while Japanese compounds are generally right-headed. A
-/// variant called `Head` would claim an analysis the engine cannot perform.
-///
-/// They are also not invented here — `first`, `last` and `span` are the
-/// multi-token values of the transform sublanguage's existing `component`
-/// rule, so the words mean one thing across the language. The concatenating
-/// variant is `Span` and not `Join` for the same reason: `{op: join}` is
-/// already a transform op.
+/// Captures wider than one token require an explicit `first`, `last`, or `span`
+/// selector.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum KeyComponent {
-    /// The capture's only token.
-    ///
-    /// Distinct from [`KeyComponent::First`] even though the two project
-    /// identically: this is the form the compiler *proves* covers exactly one
-    /// token, and `First` is the form that waives that proof. Collapsing them
-    /// would discard the proof obligation, which is the whole guard.
+    /// The capture's sole token, statically proven one token wide.
     #[default]
     Sole,
-    /// The leftmost token.
+    /// Leftmost token.
     First,
-    /// The rightmost token.
+    /// Rightmost token.
     Last,
-    /// Every token, concatenated in order with no separator.
+    /// All tokens concatenated in order with no separator.
     Span,
 }
 
 impl KeyComponent {
-    /// The spellings an author may write, for diagnostics that have to list
-    /// them. [`KeyComponent::Sole`] is absent because it is spelled by
-    /// omitting an explicit component, not by naming it.
+    /// Explicit authored component names accepted by the parser.
     pub const EXPLICIT_NAMES: &'static [&'static str] = &["first", "last", "span"];
 
     /// Parses an authored component name.
@@ -401,23 +251,23 @@ impl KeyComponent {
     }
 }
 
-/// Which span one field of a record key projects from.
+/// Span or binding targeted by one record-key field.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KeyTarget {
-    /// The complete published match, statically proven exactly one token wide.
+    /// Complete published match, statically proven one token wide.
     Match,
-    /// One named capture and the component of its span to read.
+    /// Named capture and the component of its span to read.
     Capture {
         name: CompactString,
         component: KeyComponent,
     },
-    /// One named enhanced graph node. It has identity but no token span.
+    /// Named enhanced graph node.
     GraphNode { name: CompactString },
-    /// One named enhanced edge; the first slice exposes its `rel` value.
+    /// Named enhanced edge; exposes its `rel` value.
     GraphEdge { name: CompactString },
-    /// The numeric value of a named dependent count or occurrence measurement.
+    /// Numeric value of a named dependent count or occurrence measurement.
     Count { name: CompactString },
-    /// The authored member that produced a lexical occurrence.
+    /// Authored member that produced a lexical occurrence.
     LexicalTerm,
     /// Per-token values across the raw lexical occurrence span.
     LexicalSegments,
@@ -572,88 +422,59 @@ pub struct LexicalProjectedKeyField {
 }
 
 impl PatternPolicy {
-    /// Whether this policy declares any decision at all.
-    ///
-    /// A `PatternPolicy` that answers `false` here must never be stored: an
-    /// entry's presence is what makes `declared()` meaningful, so an empty
-    /// entry would make a policy-free catalog claim to have a policy.
+    /// Returns true when no policy field is set; empty entries are not stored
+    /// in [`CatalogPolicy`].
     #[must_use]
     pub fn is_empty(&self) -> bool {
         *self == Self::default()
     }
 
-    /// The group rank used when ordering within a priority group.
+    /// Priority rank used by `priority_order`, defaulting to `0`.
     #[must_use]
     pub fn order(&self) -> i64 {
         self.priority_order.unwrap_or(0)
     }
 }
 
-/// Structural identity of a catalog's declared anchor set.
+/// Structural BLAKE3 identity of a catalog's declared anchor set.
 ///
-/// Unkeyed BLAKE3, matching the workspace's V6 artifact convention.
-///
-/// Structural rather than per-instance: an anchor position depends only on the
-/// sentence's tokens and the anchor's `exclude` expression, so two
-/// independently compiled catalogs that declare the same anchors are
-/// interchangeable.
-///
-/// [`Self::default`] is the identity of a catalog that declares no anchors. It
-/// is not the hash of an empty walk, so declaring no anchors leaves a catalog's
-/// identity unchanged.
+/// [`Self::default`] identifies a catalog declaring no anchors.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct AnchorSetDigest([u8; 32]);
 
 impl AnchorSetDigest {
-    /// Wraps a computed digest. Crate-internal: the only supported way to
-    /// obtain one is to compile a catalog.
     pub(crate) const fn from_bytes(bytes: [u8; 32]) -> Self {
         Self(bytes)
     }
 }
 
-/// An unavailable anchor position or a mismatch between the policy and the positions' catalog.
+/// An unavailable anchor position or a mismatch between the policy and the
+/// positions' catalog.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum AnchorError {
-    /// The positions were computed by a catalog that declares a different
-    /// anchor set, so the requested name could refer to a different anchor.
+    /// Positions were computed by a catalog declaring a different anchor set.
     #[error("anchor positions were computed by a catalog declaring a different anchor set")]
     CatalogMismatch,
     /// The catalog declares no anchor by this name.
-    ///
-    /// Lookup does not fall back to the raw sentence end; see
-    /// [`AnchorPositions`].
-    ///
-    /// Reachable only for a name that came from neither catalog. Past the digest
-    /// check the two anchor sets are structurally identical — `anchor_set_digest`
-    /// hashes each anchor's *name* alongside its `exclude` body — so a name in
-    /// one is in the other, and a name in neither did not come from a compiled
-    /// `admit` at all.
     #[error("no anchor named `{0}` is declared by this catalog")]
     Unknown(CompactString),
 }
 
-/// Reports the first unresolved `admit` anchor in authored order, with its name and underlying error.
+/// Reports the first unresolved `admit` anchor in authored order, with its
+/// name and underlying error.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("an `admit` statement measures against anchor `{anchor}`: {cause}")]
 pub struct AnchorResolutionError {
-    /// The anchor it named.
     pub anchor: CompactString,
-    /// Why the position could not be read.
     #[source]
     pub cause: AnchorError,
 }
 
-/// One sentence's derived anchor positions.
+/// Derived anchor positions for one sentence, verified by structural
+/// [`AnchorSetDigest`].
 ///
-/// Opaque, without `Default` or a public constructor: instances are produced
-/// exclusively by compiled catalogs. A missing entry is an [`AnchorError::Unknown`]
-/// rather than a fallback to sentence end.
-///
-/// The carried [`AnchorSetDigest`] is *structural*, so positions from a second
-/// compilation of the same source are accepted. That is not a weakening: an
-/// anchor position is a pure function of the tokens and the `exclude`
-/// expression, so the substitution cannot change an answer.
+/// Missing entries return [`AnchorError::Unknown`] rather than falling back to
+/// the sentence end.
 #[derive(Clone, Debug)]
 pub struct AnchorPositions {
     digest: AnchorSetDigest,
@@ -661,18 +482,13 @@ pub struct AnchorPositions {
 }
 
 impl AnchorPositions {
-    /// The position of `name`, checked against the anchor set the caller
-    /// expects.
-    ///
-    /// `expected` is normally [`crate::fsm::CompiledCatalog::anchor_digest`] of the
-    /// catalog whose policy is being applied. Passing it is what makes the
-    /// mismatch reportable at all; there is no unchecked accessor.
+    /// Returns the position of `name` after verifying `expected` against the
+    /// digest carried by these positions.
     ///
     /// # Errors
     ///
-    /// [`AnchorError::CatalogMismatch`] when the positions come from a
-    /// structurally different anchor set, and [`AnchorError::Unknown`] when the
-    /// set declares no such anchor.
+    /// Returns [`AnchorError::CatalogMismatch`] if `expected` differs, or
+    /// [`AnchorError::Unknown`] if `name` is absent.
     pub fn get(&self, name: &str, expected: &AnchorSetDigest) -> Result<usize, AnchorError> {
         if self.digest != *expected {
             return Err(AnchorError::CatalogMismatch);
@@ -683,19 +499,12 @@ impl AnchorPositions {
             .ok_or_else(|| AnchorError::Unknown(CompactString::new(name)))
     }
 
-    /// Crate-internal, so only the anchor evaluator can mint one.
     pub(crate) fn new(digest: AnchorSetDigest, positions: BTreeMap<CompactString, usize>) -> Self {
         Self { digest, positions }
     }
 
-    /// Hand-built positions, for tests that assert admission without running a
-    /// recognizer.
-    ///
-    /// `#[cfg(test)]` alone would not reach `tests/`, which is a separate crate
-    /// and depends on `lingrep-core` with `features = ["testing"]` for exactly this.
-    ///
-    /// The digest still has to be a real one — obtained from a compiled catalog
-    /// — so a test cannot fabricate an anchor set that no catalog declares.
+    /// Constructs anchor positions directly for tests using a digest obtained
+    /// from a compiled catalog.
     #[cfg(any(test, feature = "testing"))]
     #[must_use]
     pub fn new_for_test(
@@ -706,18 +515,11 @@ impl AnchorPositions {
     }
 }
 
-/// One `witness:` or `divergence:` sentence, with its expected anchor.
+/// One `witness:` or `divergence:` sentence with its expected anchor boundary.
 ///
-/// Written `…|…`: a single `|` marks the token boundary the anchor is expected
-/// to land on. The claim therefore carries its input and its expected outcome
-/// in one string and needs no token indices, which would be tokenizer-dependent
-/// and so would not hold under another tokenizer.
-///
-/// Constructed only by the compiler's crate-internal parse, so the sentinel is
-/// always a valid char offset into the sentence and the verifier has no
-/// re-validation to do. What is stored is the sentence *without* the marker,
-/// because that is what a tokenizer is handed; [`Display`] puts the marker back
-/// for a diagnostic to quote the entry as the author wrote it.
+/// Authored as `…|…`, where the single `|` marks the expected token boundary.
+/// Stored as the plain sentence plus the sentinel's character offset;
+/// [`Display`] restores the `|` marker.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NestingEntry {
     sentence: String,
@@ -725,21 +527,17 @@ pub struct NestingEntry {
 }
 
 impl NestingEntry {
-    /// Splits `…|…` into the sentence and the sentinel's char offset.
+    /// Splits `…|…` into the sentence and sentinel character offset.
     ///
     /// # Errors
     ///
-    /// The number of `|` found, when it is not exactly one. A sentence
-    /// containing a literal `|` therefore cannot serve as a witness — stated
-    /// and checked rather than assumed.
+    /// Returns the number of `|` characters found whenever it is not `1`.
     pub(crate) fn parse(entry: &str) -> Result<Self, usize> {
         let found = entry.matches('|').count();
         if found != 1 {
             return Err(found);
         }
         let Some((before, after)) = entry.split_once('|') else {
-            // Unreachable given the count above, and written as a value rather
-            // than an `expect` so this stays panic-free by construction.
             return Err(found);
         };
         Ok(Self {
@@ -748,14 +546,13 @@ impl NestingEntry {
         })
     }
 
-    /// The sentence a tokenizer is handed: the entry without its sentinel.
+    /// Plain sentence text with the `|` sentinel removed.
     #[must_use]
     pub fn sentence(&self) -> &str {
         &self.sentence
     }
 
-    /// The sentinel's offset in **chars**, which the verifier maps onto a token
-    /// boundary.
+    /// Sentinel offset in Unicode scalar values (`char`s).
     #[must_use]
     pub fn sentinel(&self) -> usize {
         self.sentinel
@@ -763,10 +560,6 @@ impl NestingEntry {
 }
 
 impl Display for NestingEntry {
-    /// The entry as authored, sentinel restored.
-    ///
-    /// Rebuilt char by char rather than by slicing, because the sentinel is a
-    /// char offset and this crate denies `clippy::string_slice`.
     fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
         let mut written = 0usize;
         for character in self.sentence.chars() {
@@ -783,67 +576,42 @@ impl Display for NestingEntry {
     }
 }
 
-/// A bounded nesting claim with non-empty witness and divergence lists, validated during compilation.
+/// Bounded nesting claim with non-empty witness and divergence lists,
+/// validated during compilation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NestingClaim {
-    /// The nesting the fragment unrolls.
+    /// Nesting depth unrolled by the anchor's `exclude` fragment.
     pub depth: u32,
-    /// Sentences nesting to exactly [`Self::depth`], whose derived anchor MUST
-    /// equal the sentinel.
+    /// Sentences nesting to `depth` whose derived anchor must equal the sentinel.
     pub witness: Vec<NestingEntry>,
-    /// Sentences nesting to `depth + 1`, whose derived anchor MUST NOT equal
+    /// Sentences nesting to `depth + 1` whose derived anchor must differ from
     /// the sentinel.
-    ///
-    /// This half is why a `counterexamples:`-shaped claim would mean nothing:
-    /// at depth N+1 the fragment still matches, and what fails is *where the
-    /// anchor lands*.
     pub divergence: Vec<NestingEntry>,
 }
 
-/// Every policy decision one catalog declares.
+/// All policy declarations compiled for one catalog.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CatalogPolicy {
-    /// Keyed by definition name, in declaration order. A definition carrying
-    /// no policy key is absent — see [`PatternPolicy::is_empty`].
+    /// Non-empty per-definition policies keyed by authored name in declaration
+    /// order.
     entries: IndexMap<CompactString, PatternPolicy>,
-    /// Derived sentence anchors this catalog declares: anchor name to
-    /// the name of the `exclude` fragment recognizing the trailing material
-    /// that anchor strips.
-    ///
-    /// A `BTreeMap` for the same reason [`Self::hidden`]'s producer sorts: the
-    /// stored shape must be a property of the catalog, not of which definition
-    /// happened to carry the declaration.
+    /// Derived sentence anchors mapping anchor name to `exclude` fragment name.
     anchors: BTreeMap<CompactString, CompactString>,
-    /// Structural identity of [`Self::anchors`]. See [`AnchorSetDigest`].
+    /// Structural identity of [`Self::anchors`].
     anchor_digest: AnchorSetDigest,
-    /// Claims keyed by anchor name, with the same keys as [`Self::anchors`]; witness edits do not change [`Self::anchor_digest`].
+    /// Nesting claims keyed by anchor name, matching the keys of
+    /// [`Self::anchors`]; witness edits do not change [`Self::anchor_digest`].
     nesting_claims: BTreeMap<CompactString, NestingClaim>,
-    /// Emitters synthesized to observe a fragment named as a policy statement's
-    /// operand, mapping `__policy__<fragment>` to the fragment's own name.
-    ///
-    /// These are evidence, never output: they are absent from
-    /// `CompiledCatalog::patterns()` and stripped unconditionally at the
-    /// publication seam, `--raw-matches` included.
+    /// Synthesized `__policy__<fragment>` evidence emitters mapped to the
+    /// fragment name they observe; stripped at the publication seam.
     hidden: IndexMap<CompactString, CompactString>,
-    /// Group membership over the catalog's **complete** definition list.
-    ///
-    /// Built over the post-synthesis definition list because [`DefId`] indexes
-    /// the complete list, then passed once into [`Self::from_parts`].
-    ///
-    /// [`DefId`]: crate::fsm::policy_program::DefId
+    /// Group membership over the catalog's complete post-synthesis definition
+    /// list.
     group_index: crate::fsm::policy_program::GroupIndex,
-    /// The catalog's definitions, for resolving a record's authored name to
-    /// the [`DefId`] every program lookup keys on.
-    ///
-    /// Built beside [`Self::group_index`] over the post-synthesis definition
-    /// list and passed once into [`Self::from_parts`].
-    ///
-    /// [`DefId`]: crate::fsm::policy_program::DefId
+    /// Definition domain over the catalog's complete post-synthesis definition
+    /// list.
     definitions: crate::fsm::policy_program::DefinitionDomain,
-    /// The ordered policy program, empty when none is declared.
-    ///
-    /// Bound after [`Self::group_index`] so `%name` resolves through it, then
-    /// passed once into [`Self::from_parts`].
+    /// Bound policy program, empty when no `policy` block is declared.
     program: crate::fsm::policy_program::BoundProgram,
     selected_name: Option<CompactString>,
 }
@@ -919,11 +687,8 @@ impl CatalogPolicy {
             && self.selects_name(self.published_name(&record.pattern))
     }
 
-    /// Group membership, for resolving `%name`.
-    ///
-    /// Empty for a catalog declaring no `groups:` anywhere. Today that is every
-    /// tracked catalog but `patterns/discourse/sentence-final-experimental.lx`, whose thirteen
-    /// copula definitions carry `groups: ["trailing_copula"]`.
+    /// Group membership for resolving `%name`; empty when no `groups:` key is
+    /// declared.
     #[must_use]
     pub fn group_index(&self) -> &crate::fsm::policy_program::GroupIndex {
         &self.group_index
@@ -979,15 +744,8 @@ impl CatalogPolicy {
 }
 
 impl CatalogPolicy {
-    /// Whether this catalog declares any policy.
-    ///
-    /// Hidden emitters alone do not count: they exist only to serve a declared
-    /// operation, so they cannot be present without one. A **program** does
-    /// count — reading `entries` alone sent a policy-only catalog down
-    /// [`CompiledCatalog::try_find_published_matches`]'s raw fast path, publishing
-    /// nothing the program decided.
-    ///
-    /// [`CompiledCatalog::try_find_published_matches`]: crate::fsm::CompiledCatalog::try_find_published_matches
+    /// Returns true if the catalog declares any per-definition policy entry or
+    /// any policy-program statement.
     #[must_use]
     pub fn declared(&self) -> bool {
         !self.entries.is_empty() || !self.program.ops.is_empty()
@@ -1005,16 +763,7 @@ impl CatalogPolicy {
         &self.entries
     }
 
-    /// Whether the catalog's program names an anchor.
-    ///
-    /// A catalog-wide fact, so a per-sentence caller can decide once whether
-    /// anchor resolution has anything to do. An `admit` is the only statement
-    /// that names one.
-    ///
-    /// `apply_policy_records` skips its anchor-resolution loop on this, and
-    /// that loop is what reports `Unknown`/`CatalogMismatch` **before** any
-    /// statistic moves. Skipping it while an `Admit` names an anchor would
-    /// decide records against an unresolved anchor.
+    /// Returns true if any `admit` statement in the program references an anchor.
     #[must_use]
     pub fn program_names_an_anchor(&self) -> bool {
         self.program
@@ -1023,19 +772,12 @@ impl CatalogPolicy {
             .any(|op| matches!(op, crate::fsm::policy_program::BoundOp::Admit { .. }))
     }
 
-    /// Every token attribute this catalog's policy reads, sorted and deduped.
+    /// Sorted, deduplicated token attributes read or published by this policy
+    /// (`key:`, `publish:`, transform guards, `substitute`, `join`, and tag
+    /// projections).
     ///
-    /// Matching and publication read different attributes, and only matching's
-    /// set is derivable from the compiled automaton. A catalog whose patterns
-    /// never mention `lemma` but whose `key:` projects it needs `lemma` cached
-    /// all the same — otherwise a prepared-artifact run projects the attribute
-    /// away and every record comes back unkeyed, with the run reporting a
-    /// count that looks like an authoring mistake rather than a dropped
-    /// projection. The same holds for a guard's attributes, a `substitute`
-    /// target's, and the written form `join` renders from.
-    ///
-    /// Callers combine this with [`CompiledCatalog::required_attributes`]; see
-    /// [`crate::execution::cached_run_attributes`], which owns the union.
+    /// Combine with [`CompiledCatalog::required_attributes`] via
+    /// [`crate::execution::cached_run_attributes`].
     ///
     /// [`CompiledCatalog::required_attributes`]: crate::fsm::CompiledCatalog::required_attributes
     #[must_use]
@@ -1055,8 +797,6 @@ impl CatalogPolicy {
                     })
                     .map(|field| field.attribute.clone()),
             );
-            // Declared for a downstream consumer rather than read here, so it
-            // joins the projection and nothing else.
             attributes.extend(policy.publish.iter().cloned());
             for step in &policy.transform {
                 match &step.op {
@@ -1070,9 +810,6 @@ impl CatalogPolicy {
                     TransformOp::Substitute { attr, .. } => {
                         attributes.insert(attr.clone());
                     }
-                    // `join` renders the written form of every unsubstituted
-                    // token in the span, so it reads one attribute the authored
-                    // text never names.
                     TransformOp::Join => {
                         attributes.insert(unit_surface().clone());
                     }
@@ -1083,8 +820,6 @@ impl CatalogPolicy {
                     TagSource::Projection { attr, .. } => {
                         attributes.insert(attr.clone());
                     }
-                    // Presence is decided by the capture list, not by reading
-                    // any token.
                     TagSource::Static(_) | TagSource::CapturePresence(_) => {}
                 }
             }
@@ -1093,10 +828,6 @@ impl CatalogPolicy {
     }
 
     /// Value kinds required by every token attribute read during publication.
-    ///
-    /// This is the kind-bearing counterpart to [`Self::projected_attributes`].
-    /// Keeping it on the policy prevents a new projection or transform from
-    /// being cached by name while silently reading the wrong physical kind.
     pub(crate) fn required_attribute_kinds(&self) -> Vec<(AttributeKey, AttributeKind)> {
         let mut requirements = BTreeSet::new();
         for policy in self.entries.values() {
@@ -1143,18 +874,11 @@ impl CatalogPolicy {
         requirements.into_iter().collect()
     }
 
-    /// The name `definition` publishes under.
+    /// Published name for `definition` (`output_name` if declared, otherwise
+    /// `definition`).
     ///
-    /// This is the definition's own name unless it declares `output_name`.
-    /// Any consumer that keys on pattern names — a per-pattern row table, a
-    /// descriptor catalog — must seed itself from *these* names rather than
-    /// from `CompiledCatalog::patterns()`, because a published record carries this
-    /// name and a sink seeded the other way will not recognize it.
-    ///
-    /// The mapping is many-to-one: several definitions may publish under one
-    /// name, merging surface variants
-    /// under a single label. Consumers building a name list must therefore
-    /// deduplicate — see [`Self::published_names`].
+    /// Multiple definitions may map to the same published name; use
+    /// [`Self::published_names`] to deduplicate.
     #[must_use]
     pub fn published_name<'a>(&'a self, definition: &'a str) -> &'a str {
         self.get(definition)
@@ -1199,20 +923,13 @@ pub fn is_hidden(name: &str) -> bool {
     name.starts_with(HIDDEN_PREFIX)
 }
 
-/// What one sentence's policy application suppressed or dropped.
+/// Per-sentence policy statistics for dropped captures and unkeyed records.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PolicyStats {
-    /// Captures dropped because a span rewrite removed the tokens they covered.
+    /// Captures dropped because a span rewrite removed part or all of their span.
     pub captures_dropped: u64,
-    /// Records excluded from keyed output because their declared `key:` could
-    /// not be projected.
-    ///
-    /// One counter for all three causes, because they have one disposition: a
-    /// named capture did not participate in this match, a span rewrite dropped
-    /// it, or the token it points at does not carry the projected attribute.
-    /// Folding any of them in under a partial or empty key would silently group
-    /// unrelated records together, so the record leaves keyed output and is
-    /// counted instead.
+    /// Records whose declared `key:` could not be projected (missing capture,
+    /// dropped capture, or absent attribute).
     pub records_unkeyed: u64,
 }
 
@@ -1223,11 +940,8 @@ impl PolicyStats {
     }
 }
 
-///
-/// This is pass 1 of [`apply_policy`] on its own, and it is what `--raw-matches`
-/// runs. Raw output is therefore the catalog's own canonical matches exactly:
-/// synthetics are evidence for the engine and never reach any published
-/// stream, policy applied or not.
+/// Removes synthesized `__policy__` evidence records (and unselected names)
+/// from a raw match slice.
 #[must_use]
 pub fn strip_hidden(policy: &CatalogPolicy, matches: &[Match]) -> Vec<Match> {
     if policy.hidden.is_empty() && !policy.has_selection() {
@@ -1240,26 +954,8 @@ pub fn strip_hidden(policy: &CatalogPolicy, matches: &[Match]) -> Vec<Match> {
         .collect()
 }
 
-/// Projects one record's declared key, or `None` when it has no key.
-///
-/// The key is what downstream grouping counts on: a `summarize` keyed on
-/// the matched surface counts *spans*, and spans are not collocations —
-/// `実験を行っ`, `実験を行う` and `実験を行い` are one (noun, verb) pair
-/// published as three rows. Declaring `key: [$noun.lemma, $verb.lemma]`
-/// makes them one.
-///
-/// `None` has two causes a caller must not conflate, and which it separates by
-/// consulting the policy itself:
-///
-/// * the pattern declares no `key:`;
-/// * it declares a key, but a referenced capture did not participate in this
-///   match (skipped by an alternation branch). That record cannot be keyed
-///   and must be dropped from keyed output and counted, never
-///   folded in under a partial key — a partial key would
-///   collide with some other pattern's complete one.
-///
-/// Returns `(capture name, projected value)` pairs in the catalog's declared
-/// order, because the key is a tuple.
+/// Projects one record's declared key in catalog order, or returns `None` when
+/// no `key:` is declared or a referenced capture or attribute is absent.
 pub fn project_key<S: TokenSequence + ?Sized>(
     policy: &CatalogPolicy,
     matched: &Match,
@@ -1271,28 +967,13 @@ pub fn project_key<S: TokenSequence + ?Sized>(
         matched.start..matched.end,
         &matched.captures,
         &matched.graph_bindings,
-        // A raw match carries no substitutions: overrides are written by the
-        // transform executor, which runs over a published record.
         &[],
         tokens,
     )
 }
 
-/// The projection itself, over an explicit capture set.
-///
-/// Separate from [`project_key`] because the transform executor keys off the
-/// **surviving** components rather than the raw ones: a capture a span rewrite
-/// dropped is gone for keying too. One implementation, two callers — the alternative was two copies
-/// that would agree until the first edit.
-/// Projects a record's declared key fields.
-///
-/// `overrides` are the per-token surfaces a `substitute` wrote. They are read
-/// **only** for the written form [`unit_surface`] returns, because that is
-/// what a substitution rewrites: the rendered surface, not the token's
-/// `lemma`, `norm` or any other attribute. Reading raw tokens here was the
-/// second half of the transform/key interaction — a `substitute` mapping
-/// 為る → する reached the unit and never the key, so two fields of one record
-/// disagreed about the same span.
+/// Projects declared key fields over explicit captures and `substitute`
+/// overrides (applied only when reading [`unit_surface`]).
 fn project_key_fields<S: TokenSequence + ?Sized>(
     declared: &[KeyProjection],
     match_span: std::ops::Range<usize>,
@@ -1381,17 +1062,11 @@ fn project_key_fields<S: TokenSequence + ?Sized>(
             }
         };
         let value = match component {
-            // `Sole` is proven one token wide, so its start IS the token;
-            // `First` waived that proof and reads the same position.
             KeyComponent::Sole | KeyComponent::First => read(start)?,
             KeyComponent::Last => read(end - 1)?,
             KeyComponent::Span => {
                 let mut joined = String::new();
                 for index in start..end {
-                    // One missing attribute unkeys the whole record rather
-                    // than silently yielding a shortened value: a truncated
-                    // concatenation is a plausible key that is wrong, which is
-                    // exactly what no output could be used to detect.
                     joined.push_str(&read(index)?);
                 }
                 joined
@@ -1444,54 +1119,38 @@ fn project_lexical_key_fields<S: TokenSequence + ?Sized>(
         .collect()
 }
 
-/// One published record: raw identity plus everything policy derived from it.
-///
-/// Keeping raw identity separate from the published projection preserves
-/// emission order: ordering and `--raw-matches` diffing key on
-/// `raw`, so a transform that makes two spans equal cannot reorder them.
+/// One published record pairing raw match identity with policy-derived fields.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PublishedRecord {
-    /// The canonical match this record came from, untouched.
+    /// Original canonical match, unmodified.
     pub raw: Match,
-    /// Published span start, after span rewrites.
+    /// Published inclusive start token index after span rewrites.
     pub start: usize,
-    /// Published span end, after span rewrites.
+    /// Published exclusive end token index after span rewrites.
     pub end: usize,
-    /// Published name — `output_name` applied last.
+    /// Published name after `output_name` relabeling.
     pub name: CompactString,
-    /// The rendered unit. `None` until a `join` runs.
+    /// Rendered unit string; `None` until `join` runs.
     pub unit: Option<String>,
-    /// The projected key. `None` when the pattern declares no `key:`,
-    /// **and also** when it declares one that could not be projected — the two
-    /// are distinguished by consulting the policy, and the second is counted in
-    /// [`PolicyStats::records_unkeyed`].
+    /// Projected key; `None` when no `key:` is declared or projection failed
+    /// (counted in [`PolicyStats::records_unkeyed`]).
     pub key: Option<Vec<ProjectedKeyField>>,
-    /// A lexicon-only key, whose segment projections retain token boundaries.
+    /// Lexicon-only key whose segment projections retain token boundaries.
     pub lexical_key: Option<Vec<LexicalProjectedKeyField>>,
-    /// Per-instance annotations, in catalog order. A tag whose source is
-    /// absent is omitted rather than emitted empty.
+    /// Per-instance annotations in catalog order; absent sources are omitted.
     pub tags: Vec<(CompactString, String)>,
-    /// The raw captures that survived every span rewrite.
-    ///
-    /// One rule governs every narrowing operation: a capture whose span leaves the published span
-    /// is **dropped, never clamped**, and counted in
-    /// [`PolicyStats::captures_dropped`]. A half-surviving capture would report
-    /// a span the researcher never wrote.
+    /// Raw captures fully contained within the final published span; captures
+    /// extending outside are dropped and counted in
+    /// [`PolicyStats::captures_dropped`].
     pub components: Box<[Capture]>,
-    /// Per-token surface overrides from `substitute`, consumed by `join`.
-    ///
-    /// Indices are sentence-absolute — the same coordinate space as spans and
-    /// captures — and therefore governed by the same rule stated on
-    /// `components`: an override whose token a later span rewrite removed is
-    /// dropped, never retargeted. Ops are ordered and unrestricted, so
-    /// `[substitute, drop_edge]` is authorable and this case is reachable.
+    /// Sentence-indexed surface overrides from `substitute`, consumed by
+    /// `join`; overrides for removed tokens are dropped.
     pub overrides: Vec<(usize, String)>,
 }
 
 impl PublishedRecord {
-    /// The published span and name as a plain [`Match`].
-    ///
-    /// This is the complete projection returned by [`apply_policy`].
+    /// Converts this record to a plain [`Match`] carrying the published span,
+    /// name, and surviving captures.
     #[must_use]
     pub fn into_match(self) -> Match {
         Match {
@@ -1507,46 +1166,32 @@ impl PublishedRecord {
     }
 }
 
-/// One record as a publishing sink sees it, whichever mode produced it.
-///
-/// A sink that publishes derived fields needs one emission path, not two: the
-/// raw stream and the policy-applied stream differ only in whether the derived
-/// fields are there to publish. Borrowing rather than owning is what keeps the
-/// raw path free — building a [`PublishedRecord`] per canonical match so that
-/// one code path could serve both would clone a capture box for every record
-/// that derived nothing, which is most of them on most catalogs.
+/// Borrowed view over either a raw [`Match`] or a [`PublishedRecord`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RecordView<'a> {
     pub witnesses: &'a [crate::fsm::Witness],
-    /// Published pattern name — `output_name` already applied.
+    /// Published pattern name after `output_name`.
     pub pattern: &'a str,
-    /// The name the researcher wrote, before `output_name`.
-    ///
-    /// Every policy lookup keys on this. `output_name` runs last so earlier
-    /// passes see the authored name, and a consumer
-    /// that looks a record's own policy up by `pattern` finds nothing on
-    /// exactly the definitions that renamed themselves.
+    /// Authored definition name before `output_name`, used for policy lookups.
     pub definition: &'a str,
     /// Published span start.
     pub start: usize,
     /// Published span end.
     pub end: usize,
-    /// The captures this mode defines: post-rewrite survivors under policy, the
-    /// canonical match's own captures raw. See [`PublishedRecord::components`].
+    /// Surviving captures under policy, or raw captures in raw mode.
     pub captures: &'a [Capture],
-    /// Enhanced graph assignments. Span rewrites do not alter graph identity.
+    /// Enhanced graph assignments (unchanged by span rewrites).
     pub graph_bindings: &'a [crate::fsm::GraphBinding],
     pub interpretations: &'a [crate::fsm::Interpretation],
-    /// The rendered unit, present only after a `join` ran.
+    /// Rendered unit string; `None` unless `join` ran.
     pub unit: Option<&'a str>,
-    /// The projected key, absent when none was declared and equally
-    /// absent when a declared one could not be projected.
+    /// Projected key; `None` when undeclared or unprojectable.
     pub key: Option<&'a [ProjectedKeyField]>,
-    /// Lexicon-only typed key, separate from the ordinary scalar hot path.
+    /// Lexicon-only typed key.
     pub lexical_key: Option<&'a [LexicalProjectedKeyField]>,
     /// Authored lexical identity and the projections that recognized it.
     pub lexical: Option<&'a crate::fsm::LexicalMatch>,
-    /// Per-instance annotations, empty when none applied.
+    /// Per-instance annotations.
     pub tags: &'a [(CompactString, String)],
 }
 
@@ -1630,11 +1275,6 @@ impl RecordView<'_> {
     }
 }
 
-/// Drops what a span rewrite removed.
-///
-/// Called after every narrowing so no operation has to enforce capture and
-/// override removal independently. Returns early on a span that did
-/// not move, which is the common case.
 fn narrow_to_span(
     components: &mut Box<[Capture]>,
     overrides: &mut Vec<(usize, String)>,
@@ -1652,12 +1292,9 @@ fn narrow_to_span(
     overrides.retain(|(index, _)| (start..end).contains(index));
 }
 
-/// Which span one [`TransformStep`] rewrites.
 #[derive(Clone, Copy)]
 enum TransformTarget {
-    /// The published record's own span.
     Record,
-    /// One capture's span, by position in `components`.
     Capture(usize),
 }
 
@@ -1673,13 +1310,6 @@ impl TransformTarget {
     }
 }
 
-/// Applies a span rewrite computed by `drop_edge` or `truncate_before`.
-///
-/// The record case narrows the record and drops what fell outside. The capture
-/// case narrows only that capture, and
-/// discards only the overrides inside the region it removed — a substitution
-/// elsewhere in the record belongs to whatever span produced it and is not
-/// this step's to delete.
 fn narrow(
     target: TransformTarget,
     record: &mut PublishedRecord,
@@ -1713,11 +1343,6 @@ fn narrow(
     }
 }
 
-/// Renders one span, honouring the substitutions recorded for its tokens.
-///
-/// Shared by `join` and by key projection of the written form, so a
-/// substitution reaches the key and the unit through one rule rather than two
-/// that can disagree.
 fn render<S: TokenSequence + ?Sized>(
     record: &PublishedRecord,
     tokens: &S,
@@ -1735,18 +1360,8 @@ fn render<S: TokenSequence + ?Sized>(
     rendered
 }
 
-/// Runs one record's declared transform list, then keys and tags it.
-///
-/// **Total by construction.** One ordered pass; each list entry runs
-/// exactly once, in declaration order; each guard is evaluated against the
-/// record's *current* state — the span as already rewritten by earlier ops, not
-/// the raw one. No recursion, no fixpoint, and no op scans more than once:
-/// `drop_edge` walks monotonically inward from one edge, `truncate_before` is a
-/// single position scan, `substitute` touches one token, `join` renders once.
-///
-/// Keying and tagging run after the list, because they read final component
-/// state. Both are total in the same sense: every failure to project has a
-/// defined disposition rather than a placeholder.
+/// Applies `policy.transform` once in declaration order against current record
+/// state, then projects `key:` and `tags:`.
 pub(crate) fn apply_transforms<S: TokenSequence + ?Sized>(
     policy: &PatternPolicy,
     record: &mut PublishedRecord,
@@ -1762,10 +1377,6 @@ pub(crate) fn apply_transforms<S: TokenSequence + ?Sized>(
                     .iter()
                     .position(|capture| capture_operand(capture, name))
                 else {
-                    // The capture is in an alternation branch this match did
-                    // not take, so the step has no span. Skipping is the only
-                    // total answer: rewriting the record instead would make a
-                    // scoped step silently unscoped.
                     continue;
                 };
                 TransformTarget::Capture(index)
@@ -1784,8 +1395,6 @@ pub(crate) fn apply_transforms<S: TokenSequence + ?Sized>(
                     let Some(token) = SequenceToken::new(tokens, index) else {
                         break;
                     };
-                    // `keep` is checked second and wins because it names
-                    // exceptions to the drop rule.
                     if !drop.matches(&token)
                         || keep.as_ref().is_some_and(|keep| keep.matches(&token))
                     {
@@ -1819,9 +1428,6 @@ pub(crate) fn apply_transforms<S: TokenSequence + ?Sized>(
                     SubstituteTarget::First => span_start,
                     SubstituteTarget::Last => span_end - 1,
                 };
-                // A token lacking the attribute is left alone rather than
-                // blanked: absence is normal, and writing an empty surface
-                // would silently shorten the unit.
                 if let Some(value) = tokens.scalar_key(index, attr) {
                     let substituted = table
                         .iter()
@@ -1862,10 +1468,7 @@ pub(crate) fn apply_transforms<S: TokenSequence + ?Sized>(
     }
 }
 
-/// The attribute `join` renders a token as when nothing substituted it.
-///
-/// The written form, not a base form: `join` reconstructs a unit from the
-/// sentence, and normalization occurs via author-specified `substitute` steps.
+/// Attribute rendered by `join` for tokens without a `substitute` override.
 pub(crate) fn unit_surface() -> &'static AttributeKey {
     static FORM: std::sync::LazyLock<AttributeKey> =
         std::sync::LazyLock::new(|| AttributeKey::new("text").expect("form is canonical"));
@@ -1876,12 +1479,6 @@ fn capture_operand(capture: &Capture, name: &str) -> bool {
     capture.path == name || capture.name == name
 }
 
-/// One tag's value, or `None` when its source is absent.
-///
-/// An absent source yields an absent tag rather than an empty one. Tags are
-/// per-instance annotations, so "this record has no such annotation" is a
-/// meaningful state, where an empty string is a value that would compare equal
-/// across unrelated records.
 fn project_tag<S: TokenSequence + ?Sized>(
     source: &TagSource,
     components: &[Capture],
@@ -1890,12 +1487,8 @@ fn project_tag<S: TokenSequence + ?Sized>(
     match source {
         TagSource::Static(value) => Some(value.clone()),
         TagSource::CapturePresence(mapping) => {
-            // Exactly one participating capture yields a tag. Zero is the
-            // absent case. Two or more is *ambiguous*, and resolving it by
-            // declaration order would be inventing a winner out of what is
-            // really an authoring mistake — under a map-valued metadata key,
-            // "declaration order" is not even stable across builds. Both
-            // non-answers get the same disposition: no tag.
+            // Emit only when exactly one mapped capture is present; zero or
+            // multiple matches omit the tag.
             let mut present = mapping.iter().filter(|(capture, _)| {
                 components
                     .iter()
@@ -1913,38 +1506,18 @@ fn project_tag<S: TokenSequence + ?Sized>(
     }
 }
 
-/// Applies one catalog's declared policy to one sentence's canonical matches.
+/// Applies `policy` to one sentence's canonical matches and returns the
+/// surviving spans and published names in input relative order.
 ///
-/// `matches` is the canonical `(start, end, pattern)`-ordered stream for a
-/// single sentence and `tokens` is that sentence, whose length is the sentence
-/// length. The returned records are
-/// the published ones, **in the input's relative order**. Transformed spans
-/// never participate in ordering, so a trim that makes two spans equal
-/// cannot reorder them.
-///
-/// The evaluation order is fixed and observable:
-/// synthesized evidence is stripped, then the policy program decides which
-/// records survive and where they end, then span shaping, then relabeling. The
-/// program's relations are evaluated on *raw* spans, which is why shaping comes
-/// after it — narrowing first would change which records overlap.
-///
-/// Memory is bounded by the sentence: index vectors and one scratch list per
-/// statement, nothing proportional to the corpus.
-///
-/// This is the published-span-and-name projection of [`apply_policy_records`],
-/// which is the single implementation. A caller that needs the unit, key or
-/// tags a transform produced wants that function instead.
-///
-/// Per-operation [`ProgramStats`] are discarded here and no explanation trace
-/// is collected, and there is no parameter for either: this projection answers
-/// "what does the catalog publish", and a caller asking which statement did the
-/// work — or why one record among them looks as it does — is already past what
-/// a span and a name can say. [`apply_policy_records`] takes both.
+/// Evaluation order: strip synthesized evidence, run the policy program on raw
+/// spans, run record transforms, then apply `output_name`. Use
+/// [`apply_policy_records`] to retain derived fields (`unit`, `key`, `tags`),
+/// per-operation [`ProgramStats`], or a [`PolicyTrace`](crate::fsm::policy_trace::PolicyTrace).
 ///
 /// # Errors
 ///
-/// [`AnchorResolutionError`] when an `admit` names an anchor `anchors` cannot
-/// answer for. See [`apply_policy_records`].
+/// Returns [`AnchorResolutionError`] if an `admit` references an anchor that
+/// `anchors` cannot resolve.
 pub fn apply_policy<S: TokenSequence + ?Sized>(
     policy: &CatalogPolicy,
     matches: &[Match],
@@ -1961,29 +1534,16 @@ pub fn apply_policy<S: TokenSequence + ?Sized>(
     )
 }
 
-/// Applies one catalog's declared policy, returning complete published records.
+/// Applies `policy` to one sentence's canonical matches and returns complete
+/// [`PublishedRecord`] values in input relative order.
 ///
-/// Same evaluation order and same guarantees as [`apply_policy`]; this returns
-/// derived fields — the rendered unit, projected key, tags, and
-/// components that survived span rewrites — rather than only the span and name.
-///
-/// `tokens` is the sentence, and its length is the sentence length: taking the
-/// slice rather than a separate count removes a parameter the two could
-/// disagree on, and every call site already had it.
-///
-/// `anchors` is this sentence's derived anchor positions, from
-/// [`crate::fsm::CompiledCatalog::anchor_positions`] of the catalog whose policy
-/// this is. It is mandatory rather than optional because an optional one would
-/// have a `None` case, and the only thing that case could mean is "measure
-/// against the raw sentence end", which would silently change admission.
+/// `anchors` must come from [`crate::fsm::CompiledCatalog::anchor_positions`]
+/// for the same catalog.
 ///
 /// # Errors
 ///
-/// [`AnchorResolutionError`] when an `admit` names an anchor `anchors` cannot
-/// answer for, either because the positions were computed by a
-/// structurally different catalog or because no anchor of that name is
-/// declared. Nothing in `stats` or `program` moves in that case: every
-/// referenced anchor is resolved before any record is judged.
+/// Returns [`AnchorResolutionError`] before updating `stats` or `program` if
+/// any `admit` references an anchor that `anchors` cannot resolve.
 pub fn apply_policy_records<S: TokenSequence + ?Sized>(
     policy: &CatalogPolicy,
     matches: &[Match],
@@ -2015,42 +1575,20 @@ pub(crate) fn publish_candidates<S: TokenSequence + ?Sized>(
 ) -> Result<Vec<PublishedRecord>, AnchorResolutionError> {
     let matches = candidates.as_ref();
     let sentence_len = tokens.len();
-    // Hidden records are evidence for the program below and are never
-    // published, so they leave the candidate set immediately while remaining
-    // visible in `matches` for a statement's operand lookups.
+    // Strip hidden emitters from publication while keeping them in `matches`
+    // for policy-program operand lookups.
     let surviving: Vec<usize> = (0..matches.len())
         .filter(|&index| !is_hidden(&matches[index].pattern))
         .collect();
 
-    // Anchor resolution for the program's `admit` statements.
-    //
-    // Every referenced anchor is resolved before any record is judged, and this
-    // is the only fallible part of publication: once `resolved` is built,
-    // nothing below can fail. Doing it here rather than lazily means a
-    // statistic can never record work from a computation that then failed, so
-    // the caller cannot mistake a partial accounting for a completed run's.
-    //
-    // An absent anchor, or positions from a structurally different catalog, is
-    // an error rather than a fallback. Silently measuring against the raw
-    // sentence end would publish a plausible but incorrect smaller result.
-    //
-    // Skipped wholesale for a catalog whose program names no anchor, which is
-    // every catalog that declares no `admit`. The loop would otherwise visit
-    // every statement to `continue` on each, once per sentence.
-    //
-    // This removes work that cannot affect the answer; it is not a measured
-    // speedup claim.
+    // Resolve all referenced anchors before running the program so any error
+    // returns before `stats` or `program` changes.
     let mut resolved: BTreeMap<&str, usize> = BTreeMap::new();
     if policy.program_names_an_anchor() {
         for op in &policy.program().ops {
             let crate::fsm::policy_program::BoundOp::Admit { anchor, .. } = op else {
                 continue;
             };
-            // The reserved anchor is the token count, so it resolves without
-            // consulting `anchors` at all. That is not an optimization: it is
-            // what lets an `admit` measure against the raw end in a catalog
-            // that declares no anchor, where `AnchorPositions` carries the
-            // empty-catalog digest and `get` would reject every lookup.
             if anchor == SENTENCE_END_ANCHOR {
                 resolved.insert(SENTENCE_END_ANCHOR, sentence_len);
                 continue;
@@ -2059,12 +1597,6 @@ pub(crate) fn publish_candidates<S: TokenSequence + ?Sized>(
         }
     }
 
-    // The ordered policy program performs all suppression and admission. It
-    // runs before shaping; `crate::fsm::policy_engine` documents why: the
-    // program keys on the authored name, which the relabeling pass rewrites.
-    //
-    // Skipping catalogs with no block makes the mechanism inert for them:
-    // nothing below this guard runs.
     let (mut surviving, narrowed) = if policy.program().ops.is_empty() {
         (surviving, BTreeMap::new())
     } else {
@@ -2075,26 +1607,11 @@ pub(crate) fn publish_candidates<S: TokenSequence + ?Sized>(
             .retain(|&index| policy.selects_name(policy.published_name(&matches[index].pattern)));
     }
 
-    // Shaping, then transforms/keying/tagging, then relabeling. All are
-    // per-record, so they run in one walk over the survivors, which are already
-    // in input order.
-    //
-    // Relabeling is last and that matters: everything earlier looks the
-    // record's policy up by its *own* name, so renaming first would make a
-    // definition publishing under another's name inherit that one's policy.
+    // Apply transforms before `output_name` so per-definition policy lookups
+    // use the authored name.
     let mut shape = |index: usize, raw: Match| {
-        // The program is the only thing that narrows a span before
-        // publication: a `detach` sets this record's public span, and a
-        // record it did not reshape publishes the raw one.
         let rewritten = narrowed.get(&index).copied();
         let (start, end) = rewritten.unwrap_or((raw.start, raw.end));
-        // A capture the detached region touches is **dropped, never
-        // clamped**: the region belongs to another record, so a
-        // capture reaching into it no longer covers what it named.
-        //
-        // Apply this only when the program narrowed the record. Otherwise
-        // the matcher's invariant already places every capture inside the
-        // raw bounds.
         let components = if rewritten.is_some() {
             raw.captures
                 .iter()
@@ -2158,25 +1675,6 @@ pub(crate) fn publish_candidates<S: TokenSequence + ?Sized>(
     })
 }
 
-/// Runs the catalog's policy program over the records that are not evidence.
-///
-/// Returns the surviving raw indices, ascending, and the public span of each
-/// record a `detach` narrowed. A record the program did not reshape is absent
-/// from the map, so an empty one means the shaping walk reads raw spans as
-/// they did before programs existed.
-///
-/// Assembling the [`ExecContext`] belongs here rather than in the engine.
-/// Every field comes from a different part of this policy, and composing the
-/// definition domain with the `__policy__` alias table is a fact about how a
-/// catalog stores its definitions — not about how a decision is made.
-///
-/// `anchors` is every anchor position this sentence resolved, which the caller
-/// read **before** judging any record. Passing the resolved map rather than the
-/// [`AnchorPositions`] is what keeps that promise a property of one place: an
-/// `admit` here cannot ask a question the caller has not already answered, so
-/// the engine has no failure of its own to report.
-///
-/// [`ExecContext`]: crate::fsm::policy_engine::ExecContext
 fn run_policy_program(
     policy: &CatalogPolicy,
     matches: &[Match],
@@ -2199,17 +1697,7 @@ fn run_policy_program(
         anchors,
     };
 
-    // A record whose name this catalog does not declare is carried through
-    // untouched. No subject can select it and no operand can match it, so no
-    // statement in the program applies to it — and every other pass here
-    // already handles an unknown name that way, by finding no entry and keeping
-    // the record.
-    //
-    // Unreachable for a caller pairing a policy with its own matcher's output,
-    // which is every caller in this workspace. Reachable for one that does
-    // not, because this function is public and nothing in its signature pairs
-    // them. Failing the whole run would treat an unknown name differently from
-    // every other pass.
+    // Records from definitions unknown to this catalog pass through untouched.
     let mut candidates = Vec::with_capacity(surviving.len());
     let mut foreign = Vec::new();
     for &index in &surviving {
@@ -2243,9 +1731,6 @@ fn run_policy_program(
             narrowed.insert(index, (candidate.public_start, candidate.public_end));
         }
     }
-    // Guarded, because re-sorting an already-ascending list on every sentence
-    // would be paid by every catalog to serve a case that cannot arise for any
-    // of them.
     if !foreign.is_empty() {
         kept.extend(foreign);
         kept.sort_unstable();
@@ -2253,11 +1738,6 @@ fn run_policy_program(
     (kept, narrowed)
 }
 
-/// Reads one anchor's position into `resolved`, once per name.
-///
-/// A free function rather than a closure over `resolved`, because the caller
-/// hands it a name borrowed from `policy` and a closure would have to be
-/// higher-ranked over that lifetime to insert it.
 fn resolve_anchor<'policy>(
     resolved: &mut BTreeMap<&'policy str, usize>,
     anchors: &AnchorPositions,
@@ -2278,25 +1758,8 @@ fn resolve_anchor<'policy>(
     Ok(())
 }
 
-/// Whether `name` can be written as a `%name` group reference.
-///
-/// A group that cannot be referenced can be declared and never selected — an
-/// inert declaration that still looks executable, which is the failure the
-/// whole policy tier exists to close. Validating at the declaration is the only
-/// place the author is looking; by the time a `policy` block fails to parse,
-/// the error points at the statement rather than at the `groups:` key that made
-/// it unwritable.
-///
-/// The rule is the grammar's identifier, **derived by probing the pinned
-/// revision** rather than copied from it: this workspace does not vendor the
-/// grammar, so the alternative was to invent a second rule and hope. Measured
-/// against `a4f113f7`, `g`, `g1`, `_g`, `aB_9` and `ようだ` reach reference
-/// resolution, while `1g`, `a-b`, `a b`, `a.b` and `%x` are syntax errors.
-/// Non-ASCII is admitted because definition names here are routinely Japanese
-/// and a group has no reason to be stricter.
-///
-/// If the grammar and this disagree, **this is the one that is wrong**: the
-/// grammar decides what parses, and this only decides what is reported early.
+/// Returns whether `name` matches `tree-sitter-lingrep`'s identifier syntax
+/// for a `%name` group reference (verified against grammar revision `a4f113f7`).
 pub(crate) fn is_group_reference_spelling(name: &str) -> bool {
     let mut chars = name.chars();
     let Some(first) = chars.next() else {
@@ -2306,16 +1769,8 @@ pub(crate) fn is_group_reference_spelling(name: &str) -> bool {
         && chars.all(|character| character.is_alphanumeric() || character == '_')
 }
 
-/// Whether `a` and `b` differ by at most one insertion, deletion, or
-/// substitution.
-///
-/// This is the typo detector's complete measure. A full Levenshtein matrix
-/// would compute a distance nothing reads: the question is only ever "is this
-/// unknown key one edit from a key I recognize?", which a single walk answers
-/// in linear time and constant space.
-///
-/// Comparison is over `char`s, not bytes, so a non-ASCII key is measured in
-/// the units a researcher actually typed.
+/// Returns whether `a` and `b` are within Levenshtein edit distance 1 in
+/// Unicode scalar values (`char`s).
 #[must_use]
 pub(crate) fn levenshtein_at_most_one(a: &str, b: &str) -> bool {
     let a: Vec<char> = a.chars().collect();
@@ -2339,51 +1794,23 @@ pub(crate) fn levenshtein_at_most_one(a: &str, b: &str) -> bool {
             continue;
         }
         edits += 1;
-        // Equal lengths can only be a substitution; unequal lengths can only
-        // be a deletion from the longer side, because their difference is 1.
         long_index += 1;
         if long.len() == short.len() {
             short_index += 1;
         }
     }
-    // One guard only. An early `if edits > 1 { return false }` is only an
-    // optimization on keys this short, and with both guards neither could be
-    // broken alone — a mutation of either still passed, because the other
-    // caught it. Whatever remains unconsumed is an insertion or
-    // deletion, so it counts toward the same budget.
     edits + (long.len() - long_index) + (short.len() - short_index) <= 1
 }
 
-/// The recognized key `key` is at most one edit from, if any.
-///
-/// The catalog-level key declaring a derived sentence anchor.
-///
-/// Outside [`POLICY_KEYS`]: it is not a per-pattern publication decision, and
-/// it must not draw
-/// `IneffectivePolicy` on the fragment block where it naturally lives, beside
-/// the `exclude` fragment it names.
+/// Catalog-level metadata key declaring a derived sentence anchor.
 pub const ANCHOR_KEY: &str = "anchor";
 
-/// The compiler-owned anchor naming the raw sentence end.
+/// Built-in anchor name referring to the raw sentence end (`tokens.len()`).
 ///
-/// Every other anchor is *derived*: `propositional_end` is the last
-/// non-apparatus token, computed per sentence from a declared `exclude`. This
-/// one is the token count, so it needs no declaration, consults no
-/// [`AnchorPositions`], and cannot fail to resolve.
-///
-/// Spelling it as a name rather than as an omitted `anchor:` keeps every
-/// `admit` naming the boundary it measures against.
-///
-/// Declaring an anchor by this name is an error rather than a shadow: under
-/// shadowing, which meaning a statement got would depend on declaration order,
-/// which is correct in the compiler and unlearnable at the desk.
+/// Declaring an anchor with this name is a compile error.
 pub const SENTENCE_END_ANCHOR: &str = "sentence_end";
 
-/// The key carrying an `exclude` fragment's [`NestingClaim`].
-///
-/// Outside [`POLICY_KEYS`] for the same reason [`ANCHOR_KEY`] is: it is not a
-/// per-pattern publication decision, and it lives on the fragment block beside
-/// the `anchor:` declaration that names it.
+/// Metadata key carrying an `exclude` fragment's [`NestingClaim`].
 pub const MAX_NESTING_KEY: &str = "max_nesting";
 
 /// Returns whether the compiler defines this key's schema, excluding authored example keys.
@@ -2396,13 +1823,8 @@ pub fn compiler_owned_key(key: &str) -> bool {
         )
 }
 
-/// Returns the first match in [`POLICY_KEYS`] order, which is stable, so a key
-/// equidistant from two recognized keys always reports the same suggestion.
-///
-/// [`ANCHOR_KEY`] and [`MAX_NESTING_KEY`] are searched too: both are
-/// engine-recognized, so a misspelling of either is inert, and inert and
-/// honored look identical from the catalog. They are checked last so neither
-/// can displace a policy-key suggestion.
+/// Returns the first recognized key within edit distance 1 of `key`, checking
+/// [`POLICY_KEYS`] before [`ANCHOR_KEY`] and [`MAX_NESTING_KEY`].
 #[must_use]
 pub(crate) fn suggest_policy_key(key: &str) -> Option<&'static str> {
     POLICY_KEYS
@@ -2560,8 +1982,6 @@ end
         assert!(levenshtein_at_most_one("terminal", "termnal")); // deletion
     }
 
-    /// Textbook Levenshtein. Exists only to cross-check the one-edit walk —
-    /// nothing in the engine computes a distance.
     fn reference_distance(a: &str, b: &str) -> usize {
         let a: Vec<char> = a.chars().collect();
         let b: Vec<char> = b.chars().collect();
@@ -2579,11 +1999,7 @@ end
     }
 
     #[test]
-    fn the_one_edit_walk_agrees_with_full_levenshtein_exhaustively() {
-        // The walk is a hand-rolled shortcut around a well-known algorithm, so
-        // it is checked against that algorithm rather than against a handful of
-        // examples the author happened to think of. Every string over {a,b,c}
-        // up to length 4, both sides: 121 x 121 pairs.
+    fn the_one_edit_walk_matches_full_levenshtein_exhaustively() {
         let mut words = vec![String::new()];
         let mut frontier = vec![String::new()];
         for _ in 0..4 {
@@ -2605,7 +2021,7 @@ end
                 assert_eq!(
                     levenshtein_at_most_one(left, right),
                     reference_distance(left, right) <= 1,
-                    "disagreed on {left:?} vs {right:?} (distance {})",
+                    "mismatch on {left:?} vs {right:?} (distance {})",
                     reference_distance(left, right)
                 );
             }
@@ -2621,23 +2037,12 @@ end
 
     #[test]
     fn distance_is_measured_in_characters_not_bytes() {
-        // A one-character substitution in a multi-byte key is one edit, not
-        // three. Metadata keys are researcher-authored and need not be ASCII.
         assert!(levenshtein_at_most_one("出力名", "出力語"));
         assert!(!levenshtein_at_most_one("出力名", "名前語"));
     }
 
     #[test]
     fn the_real_catalog_keys_are_not_mistaken_for_typos() {
-        // Non-policy metadata keys researchers have actually written in the
-        // tracked catalogs. A false positive here would put a warning on
-        // correct declarations, which is how a lint gets switched off
-        // wholesale.
-        //
-        // `split_trailing_copula`, `terminal_only`, `s0_always_keep` and
-        // `s0_requires_upper_layer` appear in no tracked catalog. They are in
-        // the list because the test evaluates the *shape* of a
-        // researcher-authored key.
         for key in [
             "status",
             "source",
@@ -2679,14 +2084,8 @@ end
         assert!(!Terminal::Within(1).admits(3, 5));
     }
 
-    /// `admits` is one-sided.
-    ///
-    /// Material after the propositional end is citation apparatus, so a record
-    /// ending inside it is not sentence-final at any distance. A
-    /// `saturating_sub` form would clamp instead, making `Exact` true for
-    /// every record ending past the boundary.
     #[test]
-    fn admits_refuses_a_record_ending_past_the_anchor() {
+    fn admits_rejects_a_record_ending_past_the_anchor() {
         assert!(!Terminal::Exact.admits(5, 3));
         assert!(!Terminal::Within(0).admits(5, 3));
         assert!(!Terminal::Within(2).admits(5, 3));
@@ -2694,20 +2093,8 @@ end
     }
 
     proptest::proptest! {
-        /// One-sided and clamped admission agree for every `end <= sentence_len`.
-        ///
-        /// What makes the one-sided rewrite behaviour-preserving for every
-        /// unanchored declaration in every shipped catalog, rather than only on
-        /// the pinned examples above: against a raw sentence length a match
-        /// never exceeds its own sentence, so `end <= sentence_len` always
-        /// holds and the previous `saturating_sub` never saturated.
-        ///
-        /// The slack is generated rather than filtered for. Conditioning two
-        /// independent uniforms on `end <= sentence_len` is uniform over the
-        /// triangle, which puts almost no weight on the boundary and the narrow
-        /// `0..allowed` band — the only places `Within` decides anything.
         #[test]
-        fn one_sided_and_clamped_admission_agree_below_the_raw_end(
+        fn one_sided_and_clamped_admission_match_below_the_raw_end(
             end in 0usize..64,
             slack in 0usize..8,
             allowed in 0u32..16,

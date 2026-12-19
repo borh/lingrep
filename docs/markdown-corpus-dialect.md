@@ -16,11 +16,11 @@ reader flags:
 | `--md-self-labels` | Declare heading classes that label only their own heading; see [Self-labels](#self-labels). |
 | `--md-recover-conversion-artifacts` | Accept a fixed set of converter artifacts; see [Conversion-artifact recovery](#conversion-artifact-recovery). `ling` disables recovery by default. `lingrep-web` always enables recovery, so the flag has no effect there. |
 
-These flags determine what is read. They change which lines become sentences at
-all and are part of the reader configuration (`MarkdownReaderConfig::reader_tag`),
-so two runs that differ in any of them read two different corpora and produce
-two different prepared artifacts. Query-time selection is separate and is
-spelled `--where '@section …'`; see
+These flags control admission: they determine which lines become sentences and
+are part of the reader configuration (`MarkdownReaderConfig::reader_tag`), so
+two runs that differ in any of them read different corpora and produce
+different prepared artifacts. Query-time selection is separate and uses
+`--where '@section …'`; see
 [the CLI usage guide](cli-usage-guide.md#scope-conditioning-with---where).
 
 The default exclusion list removes `references` and ten other labels before a
@@ -41,8 +41,8 @@ such a label prints a warning identifying the admitting flag.
 - **`:::+ {.classes}` opens a region; a bare `:::+` closes it.** This rule follows
   pandoc's rule that a fence without attributes is always a closing fence. A
   colon fence that is neither is an error, not an open region.
-- **`#{1,6} text {.classes}` labels the section it introduces.** Headings are
-  structure and are never emitted as sentences.
+- **`#{1,6} text {.classes}` labels the section that it introduces.** A heading
+  is structural and is never emitted as a sentence.
 - **`{.class}` spans are structure; every other `{...}` is content.** Unmarked
   braces such as `{T \to \infty}` are preserved.
 - **Dollar-delimited math is excluded from analysis.** Paired `$…$` and
@@ -103,8 +103,8 @@ read, so the same `.md` tree prepared by each has two artifacts.
 
 ## Section labels
 
-Labels are opaque strings; the vocabulary is open. Two carriers contribute,
-tracked independently:
+Section labels are opaque strings from an open vocabulary. Two carriers
+contribute, tracked independently:
 
 | carrier | opens | closes |
 |---|---|---|
@@ -138,9 +138,9 @@ the heading opens a section.
     --md-self-labels LIST   default: title, subtitle
 
 The list replaces the default rather than adding to it, so a corpus that uses
-`title` as a section label can declare that. An empty list is valid and
-declares that every heading class introduces a section. (Contrast
-`--md-include-sections ""`, which is an error.)
+`title` as a section label can omit `title` from the self-label list. An empty
+list is valid and declares that every heading class introduces a section.
+(Contrast `--md-include-sections ""`, which is an error.)
 
 A self-label applies only to headings. `::: {.title}` still labels its content,
 and that content is selected or excluded by `title` like any other div label.
@@ -182,7 +182,7 @@ apparatus: `references, caption, figure, table, notes, author, author_bio,
 keywords, submission_date, acknowledgments, toc`. Pass
 `--md-exclude-sections ""` for unfiltered text.
 
-Passing the flag replaces this list rather than adding to it, so
+`--md-exclude-sections` replaces this list rather than adding to it, so
 `--md-exclude-sections foo` excludes `foo` and admits `references`. List the
 defaults explicitly to extend them.
 

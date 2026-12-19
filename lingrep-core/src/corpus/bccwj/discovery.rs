@@ -1,29 +1,8 @@
-//! BCCWJ distribution discovery and the entry→`CorpusEvent` lowering.
+//! BCCWJ distribution discovery and per-zip [`CorpusEvent`] streaming.
 //!
-//! [`BccwjInventory::discover`] validates the distribution root structurally
-//! (a `C-XML/` tree and a `DOC/` context table) and enumerates:
-//!
-//! - the selected `*.zip` files under `C-XML/`, byte-sorted by root-relative
-//!   logical name (deterministic document order across runs and platforms),
-//!   with `sampling` derived from the `FIXED`/`VARIABLE` tree component and
-//!   the subcorpus from the code directory; and
-//! - the three `DOC/` context files, byte-sorted, as a distinct list. They are
-//!   folded into the ordered inventory digest, so a metadata update changes the
-//!   source identity.
-//!
-//! [`BccwEvents`] is the per-zip stream: it wraps the caller's already-open
-//! `Read + Seek` handle in a [`ZipArchive`], iterates the file entries
-//! byte-sorted by name, and lowers each parsed [`super::xml::BccwjDocument`]
-//! to the `CorpusEvent` sequence — `DocumentStart` (metadata from the
-//! [`BccwjMetadata`] join, typed by the single typing rule), then per
-//! non-empty paragraph an empty-metadata `ParagraphStart`, each non-empty
-//! sentence with the coded tag subset as `active_labels`, `ParagraphEnd`,
-//! and finally `DocumentEnd`.
-//!
-//! A basename with no `Joined_info` row is an **error** carrying the zip and
-//! the entry, not a diagnostic: the prepared build has nowhere to return an
-//! advisory to, and an advisory there is a silently-degraded artifact that
-//! then serves every later run.
+//! [`BccwjInventory::discover`] enumerates `C-XML/` zips and `DOC/` context tables
+//! in byte-sorted order, and [`BccwEvents`] lowers entries to [`CorpusEvent`]s while
+//! failing on missing `Joined_info` rows or on-disk zip modification.
 
 use std::collections::VecDeque;
 use std::fs::{self, File};
@@ -39,34 +18,30 @@ use crate::corpus::TraversalLimits;
 use crate::corpus::structured::{CorpusEvent, metadata_from_json};
 use crate::corpus::zip::{ZipFileStat, zip_entries, zip_file_stat_from_metadata};
 
-/// The `DOC/` context tables, byte-sorted (the order they enter the
-/// inventory digest).
+/// The `DOC/` context tables in the byte-sorted order used for the inventory digest.
 const CONTEXT_FILES: [&str; 3] = [
     "BCCWJ-NDC.txt",
     "CopyRight_Annotation.txt",
     "Joined_info.txt",
 ];
 
-/// A selected zip file of the inventory.
+/// A discovered zip file in a BCCWJ distribution.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BccwjZip {
-    /// The absolute path (what the seam opens).
     pub path: PathBuf,
-    /// The root-relative logical name (`C-XML/FIXED/LB/LB.zip`) — the name
-    /// the inventory observation and the ordered inventory digest carry.
+    /// Root-relative logical name (for example `C-XML/FIXED/LB/LB.zip`) used in inventory digests.
     pub logical_name: String,
-    /// From the `C-XML/{FIXED,VARIABLE}` path component (Decision D3).
+    /// Derived from the `C-XML/{FIXED,VARIABLE}` directory component.
     pub sampling: Sampling,
-    /// From the code directory under the tree.
+    /// Derived from the subcorpus code directory under `C-XML/{FIXED,VARIABLE}`.
     pub subcorpus: Subcorpus,
 }
 
-/// The discovered BCCWJ distribution: the selected zips and the context
-/// files, both in byte-sorted, reproducible order.
+/// Discovered BCCWJ zips and `DOC/` context files in byte-sorted order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BccwjInventory {
     pub zips: Vec<BccwjZip>,
-    /// The `DOC/` context files, byte-sorted; part of the source identity.
+    /// Byte-sorted `DOC/` context files included in corpus source identity.
     pub context_files: Vec<PathBuf>,
 }
 
@@ -120,8 +95,6 @@ fn missing(path: &Path) -> io::Error {
     )
 }
 
-/// One exceeded traversal limit, naming the limit, its value and the path
-/// that crossed it.
 fn limit_exceeded(field: &str, limit: u64, observed: u64, path: &Path) -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidData,
@@ -160,10 +133,7 @@ fn collect_zips(
                 dir,
             ));
         }
-        // `Path::is_dir()` returns `false` both for a regular file and for a
-        // failed stat call, so a symlink cycle would truncate the walk without
-        // reporting an error. Resolve a link explicitly and let the error propagate;
-        // an ordinary entry keeps the cheap readdir answer and never stats.
+        // Resolve symlinks via `fs::metadata` so `ELOOP` propagates instead of returning `is_dir() == false`.
         let file_type = entry.file_type()?;
         let is_directory = if file_type.is_symlink() {
             fs::metadata(&path)?.is_dir()
@@ -193,8 +163,6 @@ fn collect_zips(
                     })
                 })
                 .collect::<io::Result<Vec<_>>>()?;
-            // C-XML/<TREE>/<SUB>/… : the tree picks the sampling, the first
-            // code directory picks the subcorpus.
             if components.len() < 3 {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -227,8 +195,7 @@ fn collect_zips(
                     ),
                 )
             })?;
-            // A zip is both a source entry and a discovered document, so
-            // both bounds apply; the error names whichever one bit.
+            // A zip is both a source entry and a discovered document, so both bounds apply.
             let selected = out.len() as u64 + 1;
             let (field, zip_limit) = if limits.max_source_entries <= limits.max_documents {
                 ("max_source_entries", limits.max_source_entries)
@@ -249,42 +216,25 @@ fn collect_zips(
     Ok(())
 }
 
-/// The lazily-built per-stream metadata table (with its recoverable build
-/// notes). One lock per stream; every zip's [`BccwEvents`] shares it, and
-/// the first zip triggers the build.
+/// Lazily initialized metadata table shared across all [`BccwEvents`] streams in one run.
 pub type BccwjMetadataLock = Arc<OnceLock<Result<(BccwjMetadata, BccwjBuildNotes), String>>>;
 
-/// The per-zip `CorpusEvent` stream over a caller-owned handle.
+/// Per-zip [`CorpusEvent`] stream over a caller-owned open [`File`].
 ///
-/// It opens nothing and never reopens: the seam drains the file for its
-/// content observation first, records
-/// [`zip_file_stat`](crate::corpus::zip::zip_file_stat), rewinds, and hands
-/// the same handle over. When the last entry is exhausted the stream re-
-/// stats the path and fails the run if the file changed, so the bytes that
-/// were hashed are the bytes that were parsed.
-///
-/// The re-stat is an end-of-stream check: a run that truncates the stream
-/// early (a match `--limit`, cancellation, or an earlier error) never
-/// reaches it. That is an accepted residual, not a gap to close in the
-/// stream: the identity observation already drained the *whole* file
-/// before the parse, so the source identity always covers the bytes that
-/// were on disk at drain time, and the truncated tail of a concurrent swap
-/// can only affect events the run stopped consuming.
+/// Callers must pass the [`ZipFileStat`] captured when hashing the file before
+/// rewinding it. When the final entry finishes, [`BccwEvents`] re-stats `path` and
+/// returns an error if the file changed; early stream truncation does not reach that check.
 pub struct BccwEvents {
     zip: ZipArchive<BufReader<File>>,
-    /// The file entries as `(name, index)`, byte-sorted by name.
     entries: Vec<(String, usize)>,
     position: usize,
     pending: VecDeque<CorpusEvent>,
     sampling: Sampling,
     root: PathBuf,
-    /// The zip's path — used only for the end-of-stream re-stat.
     path: PathBuf,
     metadata: BccwjMetadataLock,
     zip_name: String,
     integrity: Option<ZipFileStat>,
-    /// The run's `max_input_record_bytes`, applied per entry: one C-XML
-    /// entry is one input record, exactly as one JSONL line is.
     max_entry_bytes: usize,
 }
 
@@ -338,8 +288,7 @@ impl Iterator for BccwEvents {
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
-        // One document is at least two events (Start/End); the exact count
-        // is not knowable before the entries parse.
+        // Each remaining document emits at least DocumentStart and DocumentEnd.
         (
             self.entries
                 .len()
@@ -351,10 +300,6 @@ impl Iterator for BccwEvents {
 }
 
 impl BccwEvents {
-    /// After the last entry: re-stat the zip and fail the run if it is not
-    /// the file that was hashed — a replaced or edited distribution member
-    /// would otherwise be parsed from one byte sequence and named from
-    /// another.
     fn verify_and_finish(&mut self) -> Option<io::Result<CorpusEvent>> {
         let before = self.integrity.take()?;
         let after = match fs::metadata(&self.path) {
@@ -365,7 +310,7 @@ impl BccwEvents {
             return Some(Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!(
-                    "bccwj zip {} changed during the run; refusing to publish",
+                    "bccwj zip {} changed during the run; aborting without publishing",
                     self.zip_name
                 ),
             )));
@@ -439,8 +384,6 @@ impl BccwEvents {
             observation: crate::corpus::DivisionObservation::Observed,
         });
         for paragraph in &document.paragraphs {
-            // D2: the paragraph tags ride the sentences as active_labels,
-            // not the paragraph metadata, which stays empty.
             events.push(CorpusEvent::ParagraphStart {
                 metadata: Box::new([]),
             });
@@ -465,9 +408,7 @@ impl BccwEvents {
     }
 }
 
-/// The reference's coded-tag set (after the `titleBlock`/`orphanedTitle`
-/// rename) — the D2 projection of a paragraph's recorded tag set onto the
-/// sentence `active_labels`.
+/// Paragraph tags projected onto sentence `active_labels` after title renaming.
 const CODED_TAGS: [&str; 9] = [
     "OCAnswer",
     "OCQuestion",
@@ -487,8 +428,8 @@ fn coded_labels(tags: &[String]) -> Box<[String]> {
         .collect()
 }
 
-/// The reference's basename rule: the entry filename minus extension, cut
-/// at the first `-` (pinned by the differential, spec §3.4).
+/// Extracts the BCCWJ sample basename from a zip entry path by stripping the
+/// directory, extension, and any `-` suffix.
 #[must_use]
 pub fn basename_from_entry(entry: &str) -> String {
     let file = entry.rsplit('/').next().unwrap_or(entry);
@@ -505,8 +446,6 @@ mod tests {
     use crate::corpus::zip::zip_file_stat;
     use std::io::Write;
 
-    /// Writes a synthetic distribution (all text self-authored, §2) with the
-    /// given zips (logical name → entry name/bytes pairs) and returns the root.
     fn distribution(zips: &[(&str, &[(&str, &str)])], joined: &str) -> tempfile::TempDir {
         let dir = tempfile::tempdir().expect("tempdir");
         let doc = dir.path().join("DOC");
@@ -586,7 +525,6 @@ one	bib	題		vol	resp	社	2000	isbn	page					rid	pid	著			LB
         assert_eq!(inventory.zips[0].subcorpus, Subcorpus::LB);
         assert_eq!(inventory.zips[2].sampling, Sampling::Variable);
         assert_eq!(inventory.zips[3].subcorpus, Subcorpus::OY);
-        // The context files, byte-sorted, as a distinct identity list.
         assert_eq!(
             inventory
                 .context_files
@@ -664,9 +602,6 @@ one	bib	題		vol	resp	社	2000	isbn	page					rid	pid	著			LB
             JOINED,
         );
         let events = events(dist.path(), "C-XML/FIXED/LB/LB.zip");
-        // The paragraph's full tag set is {article, paragraph, speech}; the
-        // D2 projection keeps only the coded subset — `speech` — dropping
-        // the uncoded `article` and `paragraph`.
         assert_eq!(
             events,
             vec![
@@ -695,8 +630,6 @@ one	bib	題		vol	resp	社	2000	isbn	page					rid	pid	著			LB
         );
     }
 
-    /// The metadata the synthetic `one` row derives: the exact object
-    /// `DocMetadata::to_json` emits for it, typed by the single typing rule.
     fn row_metadata(sampling: &str) -> crate::corpus::structured::Metadata {
         let object = serde_json::json!({
             "title": "題",
@@ -762,7 +695,6 @@ one	bib	題		vol	resp	社	2000	isbn	page					rid	pid	著			LB
     fn a_missing_basename_fails_the_stream_naming_zip_and_entry() {
         let xml =
             "<article><paragraph><sentence><orth>文。</orth></sentence></paragraph></article>";
-        // The row's basename is `one`; the entry yields basename `two`.
         let dist = distribution(
             &[("C-XML/FIXED/LB/LB.zip", &[("LBa/two.xml", xml)])],
             JOINED,
@@ -823,14 +755,11 @@ one	bib	題		vol	resp	社	2000	isbn	page					rid	pid	著			LB
             crate::execution::DEFAULT_MAX_INPUT_RECORD_BYTES,
         )
         .expect("events");
-        // The first event parses fine; the file changes before the stream
-        // finishes, and the end-of-stream re-stat must catch it.
         assert!(events.next().expect("start").is_ok());
         let path = zip.path.clone();
         std::thread::scope(|scope| {
             scope
                 .spawn(|| {
-                    // Grow the file in place: same inode, new length and mtime.
                     let mut handle = fs::OpenOptions::new()
                         .append(true)
                         .open(&path)
@@ -864,20 +793,8 @@ one	bib	題		vol	resp	社	2000	isbn	page					rid	pid	著			LB
         );
     }
 
-    /// A symlink back to an ancestor makes `is_dir()` descend indefinitely,
-    /// which would admit one zip file under many logical names. The guarantee
-    /// is that discovery is *rejected*; which mechanism rejects it is a
-    /// property of the platform's symlink budget, so this asserts rejection
-    /// and admits either mechanism.
-    ///
-    /// Linux permits 40 symlinks per resolution and the bound is 64 levels at
-    /// three per cycle, so the depth bound is reached first. macOS stops at
-    /// 16 with `ELOOP`, well inside the bound — which is why asserting
-    /// `max_depth` alone described one platform rather than the contract, and
-    /// why the walk must propagate the resolution error rather than read it
-    /// as "not a directory".
     #[test]
-    fn a_symlink_cycle_is_rejected_rather_than_silently_truncated() {
+    fn a_symlink_cycle_is_rejected_rather_than_truncated() {
         let dist = distribution(
             &[("C-XML/FIXED/LB/LB.zip", &[("LBa/one.xml", "<article/>")])],
             JOINED,
@@ -888,16 +805,16 @@ one	bib	題		vol	resp	社	2000	isbn	page					rid	pid	著			LB
         )
         .expect("symlink");
         let error = BccwjInventory::discover(dist.path(), &TraversalLimits::default())
-            .expect_err("a symlink cycle must be refused, never partially admitted");
+            .expect_err("a symlink cycle must be rejected, never partially admitted");
         let message = error.to_string();
         assert!(
             message.contains("max_depth") || error.raw_os_error() == Some(libc::ELOOP),
-            "expected a depth-bound or ELOOP refusal, got: {message}"
+            "expected a depth-bound or ELOOP rejection, got: {message}"
         );
     }
 
     #[test]
-    fn the_walk_honors_the_configured_traversal_limits() {
+    fn the_walk_enforces_the_configured_traversal_limits() {
         let dist = distribution(
             &[
                 ("C-XML/FIXED/LB/LB.zip", &[("LBa/one.xml", "<article/>")]),
@@ -919,17 +836,13 @@ one	bib	題		vol	resp	社	2000	isbn	page					rid	pid	著			LB
         let error = BccwjInventory::discover(dist.path(), &one_zip).expect_err("selection-bounded");
         assert!(error.to_string().contains("max_source_entries"), "{error}");
 
-        // The same distribution is fine under the defaults.
         let inventory =
             BccwjInventory::discover(dist.path(), &TraversalLimits::default()).expect("discover");
         assert_eq!(inventory.zips.len(), 2);
     }
 
     #[test]
-    fn an_oversized_entry_is_refused_before_it_is_inflated() {
-        // The entry compresses well, so a byte-count bound applied after
-        // decompression is the only thing standing between a hostile
-        // archive and an unbounded allocation.
+    fn an_oversized_entry_is_rejected_before_it_is_inflated() {
         let body: String = std::iter::repeat_n(
             "<paragraph><sentence><orth>文。</orth></sentence></paragraph>",
             2_000,
@@ -962,7 +875,6 @@ one	bib	題		vol	resp	社	2000	isbn	page					rid	pid	著			LB
         assert!(message.contains("LBa/one.xml"), "{message}");
         assert!(message.contains("--max-record-bytes"), "{message}");
 
-        // The same entry streams under a limit that admits it.
         let file = fs::File::open(&zip.path).expect("open");
         let integrity = zip_file_stat(&file).expect("stat");
         let events = BccwEvents::new(

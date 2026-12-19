@@ -33,7 +33,7 @@ impl fmt::Debug for BoundCatalog {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SchemaBindError {
     Projection(crate::token_match::TokenSchemaError),
-    /// Keys a `where` clause requires and the schema does not carry.
+    /// Keys that a `where` clause requires and the schema does not carry.
     MissingKeys(Vec<CompactString>),
     KindMismatch {
         key: AttributeKey,
@@ -143,14 +143,14 @@ impl CompiledCatalog {
         let (available, unavailable): (Vec<AttributeKey>, Vec<AttributeKey>) = required
             .into_iter()
             .partition(|attribute| schema.kind_for_key(attribute).is_some());
-        let refused: Vec<CompactString> = self
+        let missing: Vec<CompactString> = self
             .relation_attributes()
             .iter()
             .filter(|attribute| unavailable.contains(attribute))
             .map(|attribute| CompactString::new(attribute.as_str()))
             .collect();
-        if !refused.is_empty() {
-            return Err(SchemaBindError::MissingKeys(refused));
+        if !missing.is_empty() {
+            return Err(SchemaBindError::MissingKeys(missing));
         }
         for (key, expected) in self.required_attribute_kinds() {
             // An unavailable key binds as absent, so it has no kind to conflict.
@@ -261,7 +261,7 @@ impl BoundCatalog {
 
     /// Explains one bound sentence input as
     /// [`CompiledCatalog::try_explain_sentence_in_context`] does, over the
-    /// windows and enhanced graph [`Self::find_matches_input_in_windows`] reads.
+    /// windows and enhanced graph that [`Self::find_matches_input_in_windows`] reads.
     ///
     /// # Errors
     ///
@@ -383,14 +383,12 @@ impl BoundCatalog {
         &self.projection
     }
 
-    /// Referenced attributes the bound schema does not carry, sorted.
+    /// Sorted referenced attributes that the bound schema does not carry.
     ///
-    /// Each one is bound as universally absent: positive tests over it match
-    /// no token, absence-sensitive exclusions (`!=`, `!~`, `not in`) match no
-    /// token either, and only the true complement `!(…)` holds. A catalog can
-    /// legitimately rely on that — a complemented test over another analyzer's
-    /// attribute still means what it says — so this is a report for the
-    /// caller's diagnostics, not an error.
+    /// Each unavailable attribute binds as absent on every token: positive tests
+    /// and absence-sensitive exclusions (`!=`, `!~`, `not in`) match no token,
+    /// while the complement `!(…)` holds on every token. Callers report these
+    /// attributes as diagnostics rather than treating them as binding errors.
     #[must_use]
     pub fn unavailable_attributes(&self) -> &[AttributeKey] {
         &self.unavailable
@@ -568,9 +566,8 @@ impl TokenSequence for BoundExecutionTokens<'_> {
             AttributeValueRef::Scalar(value) => {
                 let ordinal = self.projection.ordinal_for_key(key)?;
                 self.tokens.token(token)?.get(ordinal)?;
-                // Scalar storage owns `CompactString` and the typed read
-                // surface returns `&str`, so no `&CompactString` is lent here;
-                // scalar values are read through `value_key`.
+                // Typed scalar storage returns `&str`, so no `&CompactString`
+                // is lent here; callers read scalars through `value_key`.
                 let _ = value;
                 None
             }

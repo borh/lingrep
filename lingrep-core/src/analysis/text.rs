@@ -64,11 +64,9 @@ impl NormalizationPolicy {
         }
     }
 
-    /// Applies this policy to admitted text.
+    /// Applies this normalization policy to `text`.
     ///
-    /// The single definition of what a policy *does*. [`TextUnit::admit`] calls
-    /// it, and so does anything that has to decide whether some other
-    /// derivation of the same source agrees — see [`Self::normalizes`].
+    /// [`TextUnit::admit`] and [`Self::normalizes`] use this transformation as the canonical definition.
     #[must_use]
     pub fn apply(self, text: String) -> String {
         match self {
@@ -77,8 +75,8 @@ impl NormalizationPolicy {
         }
     }
 
-    /// Applies this policy to `source` and aligns the result to it, so a span of
-    /// the admitted text maps back to the exact source it came from.
+    /// Applies this policy to `source` and returns an [`super::AnalysisView`] aligning
+    /// spans of the normalized text back to their byte ranges in `source`.
     #[must_use]
     pub fn apply_aligned(self, source: &str) -> super::AnalysisView {
         match self {
@@ -432,11 +430,6 @@ mod tests {
         assert_ne!(first.provenance(), second.provenance());
     }
 
-    /// `normalizes` has to agree with `apply` on every input, because the two
-    /// answer the same question from opposite sides: one derives the analyzed
-    /// text, the other decides whether some other component's copy of the raw
-    /// bytes describes that same text. A build compares across that seam, and
-    /// comparing raw to analyzed *directly* is the defect this pair replaced.
     #[test]
     fn a_policy_recognizes_exactly_the_text_it_produces() {
         // U+304B U+3099 is the decomposed spelling of U+304C.
@@ -463,7 +456,7 @@ mod tests {
         );
         assert!(
             !NormalizationPolicy::Nfc.normalizes(decomposed, "ちがう。"),
-            "recomposition is not a licence to accept a different sentence"
+            "recomposition must not match a different sentence"
         );
     }
 }

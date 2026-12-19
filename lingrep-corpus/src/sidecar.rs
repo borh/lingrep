@@ -1,6 +1,6 @@
-//! The envelope shared by the derived sidecars, count tables and reading
-//! sidecars: a versioned `header.json` carrying the key the sidecar was built
-//! for, and publication from a staging directory.
+//! Shared envelope for derived sidecars (count tables and reading sidecars):
+//! a versioned `header.json` carrying the sidecar build key, and publication
+//! from a staging directory.
 
 use std::path::{Path, PathBuf};
 
@@ -29,7 +29,6 @@ pub(crate) enum EnvelopeError {
     Publication(PublicationError),
 }
 
-// The public errors have distinct diagnostics and recovery instructions.
 macro_rules! envelope_conversion {
     ($error:ty) => {
         impl From<EnvelopeError> for $error {
@@ -68,7 +67,6 @@ macro_rules! envelope_conversion {
 envelope_conversion!(crate::CountTableError);
 envelope_conversion!(crate::ReadingSidecarError);
 
-/// A sidecar's `(field name, spelled value)` pairs, compared in order.
 pub(crate) type KeyFields<const N: usize> = [(&'static str, String); N];
 
 #[derive(serde::Deserialize)]
@@ -77,8 +75,6 @@ struct HeaderVersion {
     version: u32,
 }
 
-/// Reads the header of the sidecar at `path`, rejecting any `format` and
-/// `version` other than the given ones before reading the rest of it.
 pub(crate) fn read_header<H: DeserializeOwned>(
     path: &Path,
     format: &str,
@@ -96,7 +92,6 @@ pub(crate) fn read_header<H: DeserializeOwned>(
     serde_json::from_slice(&bytes).map_err(EnvelopeError::Header)
 }
 
-/// The first field whose values differ, as `(name, expected, found)`.
 pub(crate) fn first_difference<const N: usize>(
     expected: KeyFields<N>,
     found: KeyFields<N>,
@@ -108,7 +103,6 @@ pub(crate) fn first_difference<const N: usize>(
         .map(|((field, expected), (_, found))| (field, expected, found))
 }
 
-/// Fails with the first field of `found` that differs from `expected`.
 pub(crate) fn check_key<const N: usize>(
     path: &Path,
     expected: KeyFields<N>,
@@ -125,8 +119,6 @@ pub(crate) fn check_key<const N: usize>(
     }
 }
 
-/// Renames `staging` to `destination` without replacing anything there and
-/// returns the published size in bytes.
 pub(crate) fn publish(
     staging: &mut StagingDirectory,
     destination: &Path,

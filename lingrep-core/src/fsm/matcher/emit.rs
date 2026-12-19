@@ -6,7 +6,7 @@ use super::resource::{MatchResourceError, OutputBudget};
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 
-/// A span the dense machine accepted for one definition.
+/// A span accepted by the dense machine for one definition.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct DenseSpan {
     pub(crate) pattern: PatternIndex,
@@ -296,7 +296,6 @@ mod tests {
 
     #[test]
     fn finish_applies_the_longest_per_start_overlap_policy() {
-        // Two matches at start 0 with ends 1 and 2: only the longer survives.
         let output = super::OutputBudget::default();
         let mut sink = MatchSink::with_output(&output, 8);
         sink.emit(PatternIndex::new(0), 0, 1).unwrap();

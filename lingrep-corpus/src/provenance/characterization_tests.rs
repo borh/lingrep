@@ -1,4 +1,6 @@
-//! Explicit larger campaigns remain runnable after writer internalization:
+//! Scale characterization tests for `ProvenanceWriter` and `ProvenanceView`.
+//!
+//! Run the ignored representative campaign with:
 //! `cargo test -p lingrep-corpus --lib --release -- provenance::characterization_tests::provenance_shared_api_representative_characterization --ignored --exact --nocapture`
 
 use std::{collections::BTreeMap, fs, sync::Arc, time::Instant};

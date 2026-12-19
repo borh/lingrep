@@ -9,12 +9,12 @@ use crate::fsm::policy::NestingEntry;
 use crate::token_match::{TokenAttributeIndex, TokenInfoTrait};
 use compact_str::CompactString;
 
-/// Why one documented claim failed.
+/// Reason one documented claim failed.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ExampleFailureKind {
-    /// An `examples:` entry its own definition does not match.
+    /// An `examples:` entry that its own definition does not match.
     ExpectedMatch,
-    /// A `counterexamples:` entry its own definition does match.
+    /// A `counterexamples:` entry that its own definition matches.
     UnexpectedMatch,
     /// The metadata does not describe an executable claim.
     Malformed,
@@ -29,63 +29,35 @@ pub enum ExampleFailureKind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExampleFailure {
     pub definition: String,
-    /// The example text, or — for [`ExampleFailureKind::Malformed`] — a
-    /// rendering of the offending value, so a report can say what it found.
+    /// The example text, or a formatted rendering of the offending value for
+    /// [`ExampleFailureKind::Malformed`].
     pub example: String,
     pub kind: ExampleFailureKind,
 }
 
-/// What one verification pass executed, and what it found.
+/// Summary of one verification pass.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ExampleReport {
-    /// Entries actually tokenized and matched.
-    ///
-    /// Carried separately from `failures` because an empty failure list is the
-    /// same value whether every claim held or none were found, and those are
-    /// opposite outcomes. A caller that reports only failures cannot tell a
-    /// working check from a vacuous one.
+    /// Entries tokenized and matched; distinguishes passing runs from catalogs
+    /// with no claims.
     pub checked: usize,
     pub failures: Vec<ExampleFailure>,
-    /// Entries re-checked against the records the catalog actually publishes.
-    ///
-    /// Zero when the catalog declares no result policy — there is nothing for
-    /// a second pass to disagree with, and running one would only claim
-    /// coverage that means nothing.
+    /// Entries re-checked against published records; zero when the catalog
+    /// declares no result policy.
     pub post_policy_checked: usize,
-    /// Claims that hold against the canonical stream but not against what is
-    /// published.
-    ///
-    /// This is the gap the raw pass cannot see: a definition can match its own
-    /// example perfectly and still publish nothing for it, because `terminal`
-    /// dropped the record or a neighbour suppressed it. Before this, such a
-    /// catalog documented behaviour its own output contradicted, and every
-    /// check passed.
+    /// Claims that hold against raw canonical matches but fail against
+    /// published records after result policy runs.
     pub post_policy_failures: Vec<ExampleFailure>,
-    /// Entries beyond the limit of [`try_verify_examples_within`]: declared,
-    /// well-formed, and neither tokenized nor matched.
+    /// Valid entries skipped after reaching the `limit` of
+    /// [`try_verify_examples_within`].
     pub unchecked: usize,
 }
 
-/// The metadata keys this verifies, and what a match means for each.
+/// Metadata keys checked by example verification and whether each requires a match.
 ///
-/// A caveat that applies only to the `must_match == false` half: a
-/// counterexample passes whenever the definition does not match it, including
-/// when the text could never have matched *anything* in the catalog. Such a
-/// claim is vacuous — it would pass against any definition — and this pass
-/// does not detect that; `CompileOutput::relax_counterexamples` does. Measured, not hypothetical: `をいずれ近いうちに実現を目指す`
-/// was first proposed for `double_wo_exclude_directional_frame` and matches no
-/// pattern in that catalog at all, because its final token is a 動詞 and every
-/// anchor excludes 動詞.
-///
-/// Writing a counterexample as the *minimal pair* of an example is what avoids
-/// this, and is what that bucket now carries: one token apart from a string
-/// that does match, so it necessarily reaches the same language and can only
-/// fail on the constraint under test.
-pub(super) const VERIFIED_KEYS: &[(&str, bool)] = &[
-    // (key, must_match)
-    ("examples", true),
-    ("counterexamples", false),
-];
+/// Counterexample non-matches are not checked for vacuity here; use
+/// `CompileOutput::relax_counterexamples`.
+pub(super) const VERIFIED_KEYS: &[(&str, bool)] = &[("examples", true), ("counterexamples", false)];
 
 pub(super) fn has_examples(mut contains_key: impl FnMut(&str) -> bool) -> bool {
     VERIFIED_KEYS.iter().any(|(key, _)| contains_key(key))
@@ -202,73 +174,47 @@ impl ExampleVerifier<'_> {
     }
 }
 
-/// Why one `max_nesting` entry failed.
-///
-/// Keyed on rather than matched by message text, following this crate's
-/// diagnostic convention: the prose is presentation and the kind is the fact.
+/// Reason one `max_nesting` entry failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClaimFailureKind {
-    /// A `witness` whose derived anchor is not the sentinel it marks. The
-    /// bounded recognizer does not reach where an unbounded scanner would, so
-    /// the claim of agreement is false.
+    /// Derived anchor of a `witness` entry differs from its sentinel.
     WitnessMissedAnchor,
-    /// A `divergence` whose derived anchor *is* the sentinel. It records a
-    /// disagreement that does not happen, and so records nothing.
+    /// Derived anchor of a `divergence` entry matches its sentinel.
     DivergenceAgreed,
-    /// The entry does not nest to the depth its role requires — `depth` for a
-    /// witness, `depth + 1` for a divergence. Without this the number is
-    /// decorative: `depth: 0` could be written `depth: 42` and nothing would
-    /// contradict it.
+    /// Entry nesting depth differs from `depth` (for a witness) or `depth + 1`
+    /// (for a divergence).
     WrongNestingDepth,
-    /// The sentinel falls **inside** a token, so it names no boundary. An
-    /// authoring mistake rather than a rounding case: silently moving it to the
-    /// nearest boundary would accept a claim about a position the tokenizer
-    /// cannot express.
+    /// Sentinel offset falls inside a token rather than on a token boundary.
     SentinelSplitsAToken,
 }
 
-/// One `max_nesting` entry the compiled catalog contradicts.
+/// One `max_nesting` entry that the compiled catalog contradicts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClaimFailure {
-    /// The anchor whose claim this is, not the `exclude` fragment carrying it:
-    /// two anchors may share one `exclude`, and the claim is verified per
-    /// anchor.
+    /// Anchor declaring the claim (multiple anchors may share one `exclude`
+    /// fragment).
     pub anchor: String,
-    /// The entry as the author wrote it, sentinel included, so a report quotes
-    /// a line the catalog contains.
+    /// Entry as written in the catalog, including its sentinel.
     pub entry: String,
     pub kind: ClaimFailureKind,
-    /// The measurement that failed, in words — the positions or depths
-    /// involved. Presentation; assert on [`Self::kind`].
+    /// Human-readable positions or depths for display; assert on [`Self::kind`].
     pub detail: String,
 }
 
-/// What one `max_nesting` verification pass executed, and what it found.
+/// Summary of one `max_nesting` verification pass.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ClaimReport {
-    /// Entries actually tokenized and executed.
-    ///
-    /// Carried for the same reason [`ExampleReport::checked`] is: an empty
-    /// failure list is the same value whether every entry held or none was
-    /// found, and those are opposite outcomes.
+    /// Entries tokenized and executed; distinguishes passing runs from catalogs
+    /// with no claims.
     pub checked: usize,
     pub failures: Vec<ClaimFailure>,
 }
 
 /// Verifies every declared anchor's `max_nesting` claim.
 ///
-/// The claim states where an *unbounded* scanner would land — upstream's
-/// answer. A `witness` asserts the bounded recognizer reaches it; a
-/// `divergence` asserts, and thereby records, that it does not. A must-not-match
-/// test cannot express the second: at depth N+1 the `exclude` fragment still
-/// matches, and what fails is *where the anchor lands*.
-///
-/// Uses the matcher's own interned anchor program, so no synthetic probe is
-/// needed. Tokenization is injected for the reason this module's doc states.
-///
-/// Failures come out in anchor order, then witnesses before divergences, then
-/// declaration order — all three deterministic, so unlike [`verify_examples`]
-/// this needs no final sort to keep a CLI diff stable.
+/// A `witness` asserts that the bounded recognizer lands at the sentinel; a
+/// `divergence` asserts that it lands elsewhere. Failures are returned in
+/// anchor order, with witnesses before divergences in declaration order.
 pub fn verify_anchor_claims<T: TokenInfoTrait>(
     matcher: &CompiledCatalog,
     tokenize: &dyn Fn(&str) -> Vec<T>,
@@ -294,11 +240,6 @@ pub fn verify_anchor_claims<T: TokenInfoTrait>(
     report
 }
 
-/// One entry, checked: its nesting depth first, then where the anchor lands.
-///
-/// The depth is checked first and returns on failure, because an entry that
-/// does not nest as claimed is not evidence about the anchor either way — and
-/// reporting both would tell the author two things about one mistake.
 fn check_entry<T: TokenInfoTrait>(
     matcher: &CompiledCatalog,
     tokenize: &dyn Fn(&str) -> Vec<T>,
@@ -331,11 +272,7 @@ fn check_entry<T: TokenInfoTrait>(
             ),
         ));
     };
-    // The positions come from the same `CompiledCatalog` whose claims are being
-    // verified, so the digest matches by construction; and `nesting_claims` is
-    // keyed by exactly `CatalogPolicy::anchors`, which is what `anchor_programs`
-    // — and so `AnchorPositions` — is keyed by. Both halves are structural, so
-    // there is no state in which this can be `Err`.
+    // `nesting_claims` is keyed by `CatalogPolicy::anchors`, matching `anchor_positions`.
     let derived = matcher
         .anchor_positions(&tokens)
         .get(anchor, matcher.anchor_digest())
@@ -373,20 +310,7 @@ fn bracket_depth<T: TokenInfoTrait>(tokens: &[T]) -> u32 {
     deepest
 }
 
-/// The token boundary at char offset `offset`, or `None` if it splits a token.
-///
-/// Boundaries are counted the way an anchor position is: `0` is before the
-/// first token and `tokens.len()` is the sentence end, so an offset equal to
-/// the whole sentence's length is the final boundary rather than out of range.
-///
-/// Reads [`TokenAttributeIndex::Surface`], the surface text, because that is what
-/// the offsets in the entry are offsets into. `Orth` is the normalized
-/// orthography and agrees with the surface only by accident.
-///
-/// One rejection, not two: an offset that splits a token and one past the end
-/// both fall out of the same final check, because `seen` only ever grows and so
-/// never returns to `offset` once it has passed it. An early `seen > offset`
-/// exit would read like a distinct case while changing no answer.
+// Measures `Surface` characters because entry sentinel offsets index the surface string.
 fn token_index_at_char<T: TokenInfoTrait>(tokens: &[T], offset: usize) -> Option<usize> {
     let mut seen = 0usize;
     for (index, token) in tokens.iter().enumerate() {
@@ -570,9 +494,7 @@ fn verify<S: crate::token_match::TokenSequence>(
         verify_raw(target, analyze, limit, selected, &mut report)?;
     }
     verify_post_policy(matcher, analyze, limit, selected, &mut report)?;
-    // `patterns()` is an IndexMap in source order, which is stable, but the
-    // sort makes the report independent of it so a reordering in the catalog
-    // cannot reorder a CLI diff.
+    // Sort independently of catalog source order so CLI diffs stay stable.
     let order = |left: &ExampleFailure, right: &ExampleFailure| {
         left.definition
             .cmp(&right.definition)
@@ -629,17 +551,6 @@ fn verify_raw<S: crate::token_match::TokenSequence>(
     Ok(())
 }
 
-/// Re-check every claim against the published records.
-///
-/// The raw pass asks "does this definition match its example?". This asks the
-/// question a reader of the output actually has: "does this example produce a
-/// published record?" They differ exactly where policy acts — an `admit` that
-/// drops the record, an `exclude` that removes it, an `output_name` that
-/// renames it.
-///
-/// A claim is judged against the name the definition *publishes* under, so a
-/// rename is not itself a failure. Synthesized emitters carry no metadata and
-/// are absent from `patterns()`, so they are not claim-carriers here either.
 fn verify_post_policy<S: crate::token_match::TokenSequence>(
     matcher: &CompiledCatalog,
     analyze: &dyn Fn(&str) -> S,
@@ -670,17 +581,6 @@ mod tests {
     use super::token_index_at_char;
     use crate::token_match::{TokenAttributeIndex, TokenInfo};
 
-    /// The sentinel is an offset into the sentence, so the boundary walk must
-    /// measure the **surface**.
-    ///
-    /// Not reachable through a claim fixture: `Orth` and `Text` agree in char
-    /// count on every one of the 1,996,911 tokens of a UniDic-analyzed corpus
-    /// — UniDic's `orth` is the entry's own written form, which is what matched
-    /// the surface — so a verifier reading `Orth` gives identical answers on
-    /// real material and only diverges on data this dictionary does not
-    /// contain. Hand-built tokens are the only thing that can separate them,
-    /// which is why this is a unit test rather than another entry in
-    /// `anchor_claim_test`.
     #[test]
     fn token_index_at_char_measures_the_surface_not_the_orthography() {
         let token = |text: &str, orth: &str| {
@@ -689,8 +589,6 @@ mod tests {
             token.set(TokenAttributeIndex::Orth, orth.into());
             token
         };
-        // Surfaces of 2 and 1 chars; orthographies of 1 and 3. Every boundary
-        // has a different answer under the two readings.
         let tokens = [token("ある", "あ"), token("。", "まる。")];
 
         assert_eq!(token_index_at_char(&tokens, 0), Some(0));

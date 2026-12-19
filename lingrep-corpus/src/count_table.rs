@@ -519,8 +519,8 @@ impl CountTableVocabulary {
     }
 }
 
-/// Writes one table from a stream of entries in (pattern, key) order, each
-/// followed by the sentences it occurs in, in ascending order.
+/// Writes a count table from a stream of entries ordered by `(pattern, key)`,
+/// with each entry's sentence ordinals supplied in ascending order.
 ///
 /// The table becomes visible at its destination only when
 /// [`StagedCountTable::publish`] succeeds; dropping the writer or the staged
@@ -880,10 +880,10 @@ impl CountTableWriter {
         Ok(())
     }
 
-    /// Writes the count order, the document-major copy and the header into
-    /// the staging directory. Once `cancellation` is raised this fails with
-    /// [`CountTableError::Cancelled`] within a bounded amount of work, and
-    /// the staging directory is removed.
+    /// Writes the count order, the document-major copy, and the header into
+    /// the staging directory. If `cancellation` is raised, `finish` fails with
+    /// [`CountTableError::Cancelled`] within a bounded amount of work and
+    /// removes the staging directory.
     pub fn finish(
         self,
         cancellation: &CancellationFlag,
@@ -1444,8 +1444,8 @@ fn selected_total(
 
 static NEXT_INSTANCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// The documents a query admits, indexed like the table's documents. Only
-/// the table that built it reads it.
+/// Admitted-document mask indexed identically to the originating table's
+/// documents; rejected by any other table instance.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DocumentMask {
     admitted: Vec<bool>,
@@ -1595,8 +1595,8 @@ impl CountTable {
     /// `expected`. Checks the format version and every section's length; the
     /// contents are checked by [`Self::verify`].
     ///
-    /// Rejects a directory named as an interrupted `corpus prune` leaves it,
-    /// which [`crate::prune_leftovers`] reports.
+    /// Rejects directories carrying an interrupted `corpus prune` name, as
+    /// reported by [`crate::prune_leftovers`].
     pub fn open(path: &Path, expected: &CountTableKey) -> Result<Self, CountTableError> {
         if path
             .file_name()
@@ -1749,12 +1749,11 @@ impl CountTable {
 
     /// Deletes the table at `path` and returns its apparent size in bytes.
     ///
-    /// Fails without deleting anything unless `path` is a directory rather
-    /// than a symbolic link whose regular header reads and binds
-    /// `analysis_identity`, and it has no [`Self::foreign_entries`]. The
-    /// deletion follows [`crate::remove_realization`]'s two steps, and an
-    /// interrupted one leaves a [`crate::PruneLeftover`] of kind
-    /// [`crate::PruneLeftoverKind::CountTable`].
+    /// Requires `path` to be a real directory (not a symbolic link) containing
+    /// a regular header that binds `analysis_identity`, with no
+    /// [`Self::foreign_entries`]. Uses the two-step rename-and-delete protocol
+    /// of [`crate::remove_realization`]; an interrupted removal leaves a
+    /// [`crate::PruneLeftover`] with kind [`crate::PruneLeftoverKind::CountTable`].
     pub fn remove(
         path: &Path,
         analysis_identity: &AnalysisIdentity,
@@ -1779,9 +1778,9 @@ impl CountTable {
         })
     }
 
-    /// The entries of the directory at `path` that are not components of the
-    /// table its header describes, as [`crate::foreign_entries`] reports them
-    /// for an artifact: without a header of this format, every entry.
+    /// Returns entries in `path` that are not components described by its
+    /// header, following [`crate::foreign_entries`]; without a valid header of
+    /// this format, every entry is reported as foreign.
     pub fn foreign_entries(path: &Path) -> Result<Vec<String>, crate::CorpusError> {
         crate::siblings::foreign_entries_in(path, TABLE_LAYOUT)
     }
@@ -1939,7 +1938,7 @@ impl CountTable {
         std::str::from_utf8(bytes).map_err(|_| corrupt("value is not UTF-8"))
     }
 
-    /// The schemas entry keys name, in the order the writer declared them.
+    /// Returns the group schemas referenced by entry keys, in declaration order.
     pub fn schemas(&self) -> &[GroupSchema] {
         &self.header.schemas
     }
@@ -1948,7 +1947,6 @@ impl CountTable {
         self.bounded_group(entry, usize::MAX)
     }
 
-    /// The schema and key words of `entry`.
     fn entry_key(&self, EntryId(entry): EntryId) -> Result<(u32, &[u32]), CountTableError> {
         let offsets = self.u64s(&self.entry_key_offsets)?;
         let (start, end) = (
@@ -1969,7 +1967,6 @@ impl CountTable {
         Ok((schema, words))
     }
 
-    /// The rank of `text` in the vocabulary, if the table has it.
     fn value_rank(&self, text: &str) -> Result<Option<u32>, CountTableError> {
         let (mut low, mut high) = (0u32, self.header.values as u32);
         while low < high {
@@ -1983,9 +1980,8 @@ impl CountTable {
         Ok(None)
     }
 
-    /// The entry of pattern `pattern` whose group is `group`, if the table
-    /// has one, found by binary search over the pattern's entries. A key
-    /// whose fields are all scalars finds its entry in either key form.
+    /// Finds the entry in `pattern` matching `group` by binary search, matching
+    /// an all-scalar key under either plain or lexical key encoding.
     pub fn find_entry(
         &self,
         pattern: usize,
@@ -2562,8 +2558,8 @@ impl CountTable {
         Ok((documents, counts))
     }
 
-    /// The corpus sentence ordinals of the sentences `entry` occurs in,
-    /// ascending, with its count in each.
+    /// Returns ascending corpus sentence ordinals containing `entry` paired
+    /// with per-sentence occurrence counts.
     pub fn entry_sentences(&self, entry: u32) -> Result<(&[u32], &[u32]), CountTableError> {
         let offsets = self.u64s(&self.entry_sentence_offsets)?;
         let start = *offsets

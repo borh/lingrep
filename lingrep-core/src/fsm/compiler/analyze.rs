@@ -361,15 +361,8 @@ pub(crate) fn analyze_program(
                 }
             }
         }
-        // A clause is a conjunction, so every capture it names must be bound
-        // in one match. Two operands in different branches of a single-entry
-        // alternation never are, and `relations_hold` reads an unbound slot as
-        // false — so the definition compiles, binds, and matches nothing with
-        // no diagnostic anywhere. The `WhereSelfEdge` defect class again.
-        //
-        // Checked across the whole clause rather than per constraint:
-        // `$c -[x]-> $a, $c -[y]-> $b` fails for exactly the reason
-        // `$a -[x]-> $b` does.
+        // Check pairwise exclusivity across the entire `where` clause because
+        // `relations_hold` evaluates unbound captures as false.
         if !definition.relations.is_empty()
             || !definition.enhanced_relations.is_empty()
             || !definition.node_constraints.is_empty()
@@ -406,7 +399,7 @@ pub(crate) fn analyze_program(
                         DiagnosticCode::WhereExclusiveCaptures,
                         "two `where` operands are in different branches of one \
                          alternation, so no match can bind both and this pattern \
-                         could never match — a clause needs every operand it names \
+                         could never match — a clause requires every operand it names \
                          bound in the same match",
                     ));
                 }
@@ -592,7 +585,7 @@ fn relation_existence_polarity(relation: &ExecutionRelation) -> Option<RelationP
     }
 }
 
-/// One alternation branch a capture sits inside, as `(alternation, branch)`.
+/// One alternation branch that a capture sits inside, as `(alternation, branch)`.
 ///
 /// The alternation is identified by a pre-order ordinal rather than by
 /// pointer, so two structurally identical alternations in one definition stay
@@ -667,7 +660,7 @@ pub(super) fn checked_width(
             span,
             DiagnosticCode::EmptyIntersection,
             &format!(
-                "this intersection can never match: its operands need spans of at least \
+                "this intersection can never match: its operands require spans of at least \
                  {} and at most {} tokens, and no span is both",
                 empty.min,
                 empty.max.unwrap_or_default()

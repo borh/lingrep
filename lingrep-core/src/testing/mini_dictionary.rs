@@ -3,10 +3,10 @@ use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 use vibrato_rkyv::SystemDictionaryBuilder;
 
-/// Small serialized Vibrato dictionary for tests that do not own UniDic semantics.
+/// Small serialized Vibrato dictionary for tests that do not require full UniDic coverage.
 ///
-/// The guard owns the temporary artifact. Keep it alive while a runtime or child
-/// process can read Self::path.
+/// Owns the temporary directory; keep this guard alive while a runtime or child
+/// process reads [`Self::path`] or [`Self::compressed_path`].
 pub struct MiniDictionary {
     _directory: TempDir,
     path: PathBuf,
@@ -14,7 +14,7 @@ pub struct MiniDictionary {
 }
 
 impl MiniDictionary {
-    /// Build the fixed, exactly characterized miniature dictionary.
+    /// Writes the miniature dictionary and its `.zst` copy into a read-only temporary directory.
     #[must_use]
     pub fn new() -> Self {
         let directory = tempfile::tempdir().expect("create miniature dictionary directory");
@@ -88,13 +88,13 @@ impl MiniDictionary {
         (bytes, compressed)
     }
 
-    /// Borrow the serialized dictionary path for a runtime or child process.
+    /// Returns the path to the uncompressed `.dic` file.
     #[must_use]
     pub fn path(&self) -> &Path {
         &self.path
     }
 
-    /// Borrow the compressed view of the same serialized dictionary bytes.
+    /// Returns the path to the zstd-compressed `.dic.zst` file.
     #[must_use]
     pub fn compressed_path(&self) -> &Path {
         &self.compressed_path

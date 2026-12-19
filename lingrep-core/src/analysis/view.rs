@@ -1,13 +1,13 @@
-//! The analysis view: the folded text an analyzer reads, aligned to the exact
+//! Analysis view: folded text that an analyzer reads, aligned to the admitted
 //! source by an [`OffsetMap`].
 //!
-//! Terms used throughout:
+//! Terms:
 //!
-//! - **source**: the exact admitted text of one unit. A token's **surface** is
-//!   the source slice it covers.
-//! - **fold**: [`ViewFold::fold`], the function from source to view.
+//! - **source**: the admitted text of one unit; a token's surface is the source
+//!   slice that it covers.
+//! - **fold**: [`ViewFold::fold`], the mapping from source to view.
 //! - **view**: the text produced by applying the fold to the source.
-//! - **group**: the smallest pair of source and view spans the map aligns.
+//! - **group**: the smallest pair of source and view spans that the map aligns.
 
 use std::{cell::Cell, collections::BTreeSet, sync::LazyLock};
 
@@ -388,9 +388,9 @@ impl ViewFold {
     /// 1. **Variation selectors are removed.** U+FE00..U+FE0F and
     ///    U+E0100..U+E01EF select a glyph, not a different character (Unicode
     ///    §23.4), and the `NFKC_Casefold` property maps all of them to nothing
-    ///    (UAX #44). UniDic has no surface containing one and analyses a
-    ///    selector as a separate symbol, splitting 葛 U+E0100 城市 as
-    ///    葛 / VS / 城市. A removed selector joins the group of the preceding code
+    ///    (UAX #44). Without removal, UniDic splits 葛 U+E0100 城市 into
+    ///    葛 / VS / 城市 because it has no surface containing a variation selector.
+    ///    A removed selector joins the group of the preceding code
     ///    point, so a token's surface keeps its ideographic variation sequence;
     ///    a selector at the start of the text joins the following group. A base
     ///    and selector that `StandardizedVariants.txt` lists as the standardized
@@ -587,9 +587,9 @@ fn is_variation_selector(c: char) -> bool {
     matches!(c, '\u{FE00}'..='\u{FE0F}' | '\u{E0100}'..='\u{E01EF}')
 }
 
-/// The NFC form of a starter singleton, the only singletons the fold can keep.
-/// A singleton's canonical decomposition mapping is one other character
-/// (UAX #15 §5.1); NFC maps it, alone, to one different character.
+/// Returns the NFC target of a starter singleton, which are the only singletons
+/// that the fold can keep. A singleton's canonical decomposition mapping is one
+/// other character (UAX #15 §5.1); NFC maps it, alone, to one different character.
 fn singleton_target(c: char) -> Option<char> {
     if c < '\u{0340}'
         || is_nfc_quick(std::iter::once(c)) != IsNormalized::No
@@ -720,7 +720,7 @@ impl Keep<'_> {
     }
 }
 
-/// Rules 1 to 3, then rule 4 with the singletons `keep` selects.
+/// Applies rules 1 to 3 and then rule 4 with the singletons selected by `keep`.
 fn fold_cells(source: &str, keep: Keep<'_>) -> Cells {
     let mut cells = Cells::default();
     // The last source code point when it alone produced the last cell.
@@ -784,7 +784,7 @@ fn fold_cells(source: &str, keep: Keep<'_>) -> Cells {
     normalize(&cells, keep)
 }
 
-/// Applies NFC chunk by chunk, retaining the source boundaries of unchanged
+/// Applies NFC chunk by chunk and preserves the source boundaries of unchanged
 /// cells after a composed prefix. A kept singleton forms its own chunk because
 /// canonical reordering stops at a starter.
 fn normalize(input: &Cells, keep: Keep<'_>) -> Cells {
@@ -930,8 +930,6 @@ mod tests {
         slice(view.text(), span.start(), span.end())
     }
 
-    /// Source text, view text, and the view span each view code point's
-    /// source maps back to.
     #[yare::parameterized(
         ideographic_variation_sequence = { "葛\u{E0100}城市", "葛城市", &[(0, 2), (2, 3), (3, 4)] },
         ivs_before_kana = { "赧\u{E0101}らめた", "赧らめた", &[(0, 2), (2, 3), (3, 4), (4, 5)] },

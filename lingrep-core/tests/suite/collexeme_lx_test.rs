@@ -1,14 +1,7 @@
-//! The two structural invariants of the simple-collexeme catalog that prose
-//! cannot hold on its own.
+//! Structural tests for `patterns/constructions/collexemes.lx`.
 //!
-//! `catalog_examples.rs` discovers `patterns/constructions/collexemes.lx` and runs its
-//! `examples:` claims with every other tracked catalog's. This file is what
-//! remains after that sweep: the two claims an annotation cannot state.
-//!
-//! The invariants are the れる/られる partition — the catalog's whole answer to
-//! a tag that carries four readings — and the presence of a `key:` on every
-//! emitting pattern, which is what makes a collexeme list a collexeme list
-//! rather than a surface-frequency list.
+//! Raw `examples:` claims run in `catalog_examples.rs`; these tests check the
+//! `れる`/`られる` partition and require a `key:` on every emitting pattern.
 
 use std::collections::BTreeSet;
 
@@ -28,15 +21,8 @@ fn matcher() -> CompiledCatalog {
     .matcher
 }
 
-// `every_documented_collexeme_claim_holds_against_the_dictionary` lived here,
-// checking this catalog and no other. `catalog_examples.rs` now checks every
-// tracked catalog through `verify_examples`; two implementations of one check
-// drift.
-
-/// Sentences carrying れる/られる in every reading the tag conflates: direct
-/// passive with an agent, adversative passive with an agent, agentless
-/// passive, potential, honorific, and a suru-compound passive whose verb is in
-/// the 未然形-サ rather than the 未然形-一般.
+/// Probe sentences covering passive (with and without a `に` agent),
+/// potential, honorific, and `する`-compound `れる`/`られる` uses.
 const RARERU_SENTENCES: [&str; 7] = [
     "彼は先生に叱られた。",
     "私は雨に降られた。",
@@ -47,12 +33,6 @@ const RARERU_SENTENCES: [&str; 7] = [
     "部屋を掃除される。",
 ];
 
-/// Every (未然形 verb, れる/られる) bigram in a sentence, by start index.
-///
-/// Computed from the tokens rather than from the catalog, so it is an
-/// independent statement of where the two patterns are obliged to land. A
-/// version derived from the matcher would agree with the matcher by
-/// construction and prove nothing.
 fn rareru_sites(tokens: &[TokenInfo]) -> BTreeSet<usize> {
     let attribute = |index: usize, key: TokenAttributeIndex| {
         tokens
@@ -74,16 +54,6 @@ fn rareru_sites(tokens: &[TokenInfo]) -> BTreeSet<usize> {
         .collect()
 }
 
-/// `rareru_ni_agent` and `rareru_no_agent` partition the れる/られる sites:
-/// disjoint, and together exhaustive.
-///
-/// This is the catalog's entire answer to a tag that does not disambiguate
-/// passive from potential from honorific — it splits on the one observable
-/// fact, the presence of a に-marked agent, and the split is only honest if it
-/// loses nothing and double-counts nothing. Both halves fail differently: a
-/// widened lookaround body on one pattern alone breaks disjointness, and a
-/// narrowed one on both breaks exhaustiveness. Prose in the catalog header
-/// asserts this; nothing but a test can hold it.
 #[test]
 fn the_two_rareru_patterns_partition_every_site() {
     let matcher = matcher();
@@ -123,22 +93,12 @@ fn the_two_rareru_patterns_partition_every_site() {
     }
 }
 
-/// Every emitting pattern declares a `key:`.
-///
-/// A collexeme analysis consumes a frequency list over the slot filler. A
-/// pattern that forgets its key still matches, still publishes, and still
-/// summarizes — grouped by matched surface, so 読ん, 読み and 読む become three
-/// collexemes instead of one. The failure is silent at every layer except the
-/// research conclusion, which is why it is asserted here.
 #[test]
 fn every_collexeme_pattern_is_keyed() {
     let matcher = matcher();
     let patterns = matcher.patterns();
     assert_eq!(patterns.len(), 13, "thirteen emitting constructions");
 
-    // `key:` is compiler-owned and lands in the catalog policy rather than in
-    // the descriptive metadata map, so this reads the policy — the same place
-    // the engine reads it from when it projects a record.
     let policy = matcher.catalog_policy();
     let unkeyed: Vec<&str> = patterns
         .keys()

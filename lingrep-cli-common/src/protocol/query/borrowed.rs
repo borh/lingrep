@@ -95,8 +95,7 @@ struct NodeAttribute<'a> {
 
 impl Serialize for NodeAttributes<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        // Evidence may widen the projected word attributes. Empty nodes
-        // carry their own scalars and always keep them.
+        // Word nodes filter against the published word projection; empty nodes retain all of their own attributes.
         let keys = match self.node {
             EnhancedNodeId::Word { .. } => self.published,
             EnhancedNodeId::Empty { .. } => None,

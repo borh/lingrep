@@ -51,14 +51,8 @@ struct CatalogFingerprint {
     source: String,
     definitions: usize,
     catalog: Vec<(String, Vec<(String, String)>)>,
-    /// The ordered policy program, one rendered statement per authored
-    /// operation. Empty for a catalog declaring no `policy` block.
     policy: Vec<String>,
     required_attributes: Vec<String>,
-    /// Every compiled token predicate, in interning order.
-    ///
-    /// The counts below are blind to what a predicate tests and to the order
-    /// its attributes are tested in; this is not.
     predicates: PredicateDigest,
     compiler_stats: CompilerStatsFingerprint,
 }
@@ -83,12 +77,6 @@ fn double_wo_token(orth_base: &str, pos1: &str, pos2: &str) -> TokenInfo {
     double_wo_token_with_orth(orth_base, orth_base, pos1, pos2)
 }
 
-/// Build a double-wo token whose surface and base form differ.
-///
-/// The catalog's fragment boundary reads `orth` and its gap tests read
-/// `orthBase`; a helper that forces them equal makes that difference
-/// untestable. Every test that does not care passes the same value twice
-/// through `double_wo_token`.
 fn double_wo_token_with_orth(orth: &str, orth_base: &str, pos1: &str, pos2: &str) -> TokenInfo {
     token_with_attrs(&[
         (TokenAttributeIndex::Orth, orth),
@@ -272,10 +260,6 @@ fn public_pattern_identity_constants_are_pinned() {
         "01acf4aa732b6832e6bd93813bd83583197eee88"
     );
     assert_eq!(COMPILER_SCHEMA_IDENTITY, "lingrep-core-compiler/v1");
-    // Pinned for the same reason as its sibling: these constants are the only
-    // thing distinguishing two runs over identical source that publish
-    // different records, so a change to one has to be a change someone wrote
-    // down rather than a change someone noticed later.
     assert_eq!(POLICY_SEMANTICS_IDENTITY, "lingrep-core-policy/v1");
     assert_eq!(MATCHER_SEMANTICS_IDENTITY, "lingrep-core-matcher/v3");
 }
@@ -329,19 +313,6 @@ fn repository_catalog_match_fingerprints_pin_pre_lookaround_semantics() {
     insta::assert_debug_snapshot!(fingerprints);
 }
 
-/// `patterns/discourse/sentence-final-expressions.lx`'s `ARU` covers the polite and past tail it names.
-///
-/// The catalog's own `counterexamples:` pin the other half of that fragment —
-/// that `あろう` and `あれ` are excluded — but a counterexample is checked
-/// match/no-match, so nothing there can see a *span*. This is the half that
-/// needs a span: `まし? た?` exists so `必要があった` reports the whole form
-/// rather than stopping at `必要があっ` and dropping the tense marker off the
-/// end of the record.
-///
-/// Synthetic tokens for the same reason the fingerprint fixture above uses
-/// them: the claim is about which tokens the fragment consumes, and routing it
-/// through a dictionary would make a segmentation change look like a
-/// regression here.
 #[test]
 fn sfe_aru_consumes_the_past_tense_tail() {
     let matcher = compile_fixture(
@@ -373,10 +344,7 @@ fn sfe_aru_consumes_the_past_tense_tail() {
     );
 }
 
-/// The unfiltered double-を language, written independently of
-/// `patterns/argument-structure/double-wo.lx` so the catalog can be checked against it. Shared by
-/// every test that needs the raw reference; two copies could drift apart
-/// silently.
+/// Independent unfiltered double-を reference grammar for checking `patterns/argument-structure/double-wo.lx`.
 const RAW_DOUBLE_WO: &str = r#"
 fragment wo := [unidic.orthbase=を & unidic.pos1=助詞 & unidic.pos2=格助詞].
 fragment anchor := [unidic.pos1!=動詞 & unidic.pos1!=助動詞 & unidic.pos1!=補助記号].
@@ -544,15 +512,6 @@ fn double_wo_catalog_partitions_exact_raw_matches() {
     }
 }
 
-/// Class S: a U+3000 that the dictionary did NOT tag 空白. It is a
-/// `double_wo_gap` token, so `RAW_DOUBLE_WO` matches across it, but it is
-/// excluded from `double_wo_non_boundary_gap` (which now rejects it via
-/// `!@double_wo_boundary`, a complement over `orth`, where it once spelled a
-/// second independent `orthBase` exclusion) and from
-/// `double_wo_fragment_boundary` (which requires unidic.pos1=空白).
-///
-/// Characterization test for token behavior not covered by partition cases.
-/// Maintained separately from `double_wo_catalog_partitions_exact_raw_matches`.
 #[test]
 fn double_wo_classification_at_ideographic_space_not_tagged_blank() {
     let tokens = vec![
@@ -588,19 +547,10 @@ fn double_wo_classification_at_ideographic_space_not_tagged_blank() {
     ));
 }
 
-/// The fragment boundary reads `text`, not `unidic.orthbase`, and the
-/// difference is observable. `text` is the token surface; `unidic.orthbase` is
-/// a dictionary base form, and on a token built without the surface fallback
-/// in `token_match::featurize` it can be absent entirely — a missing attribute
-/// satisfies neither polarity, making `[orthBase=…]` match nothing. The token
-/// built below keeps that case reachable as a unit, which is what pins the
-/// catalog's choice of attribute rather than merely its current behaviour.
 #[test]
 fn double_wo_fragment_boundary_reads_orth_not_orth_base() {
     let wo = || double_wo_token("を", "助詞", "格助詞");
     let noun = |orth: &str| double_wo_token(orth, "名詞", "普通名詞-一般");
-    // No four-argument helper can express a *missing* attribute, so this one
-    // is built directly.
     let space_without_orth_base = token_with_attrs(&[
         (TokenAttributeIndex::Orth, "\u{3000}"),
         (TokenAttributeIndex::Pos1, "空白"),
@@ -635,40 +585,6 @@ fn double_wo_fragment_boundary_reads_orth_not_orth_base() {
     );
 }
 
-/// The witness for the divergence that deriving the gap from the boundary
-/// closed: a token whose `orth` is U+3000 while its `orthBase` is present and
-/// something else.
-///
-/// Before the derivation, the boundary tested `orth` and the gap excluded
-/// `orthBase`, so this token satisfied *both*. The catalog then reported the
-/// same span twice, under `double_wo_exclude_fragment_boundary` **and**
-/// `double_wo_candidate` — a violation of the documented partition at the
-/// level of what the catalog *specifies*.
-/// `double_wo_classification_at_ideographic_space_not_tagged_blank` guards the
-/// same property but cannot see this: its tokens come from `double_wo_token`,
-/// which forces `orth` and `orthBase` equal.
-///
-/// The token is constructible but was **not** shown to be tokenizer-reachable,
-/// and the evidence says the ordinary case is not: with the pinned UniDic-CWJ,
-/// U+3000 tokenizes to `orth == orthBase == U+3000`, `unidic.pos1=空白`,
-/// `unidic.lextype=system`. So this pins a specification defect rather than a
-/// reproduced misclassification — which is the honest reading, and also the
-/// reason the fix is worth having: the two definitions had already drifted onto
-/// different attributes with nothing to report it, because their relationship
-/// was stated only in the catalog's prose. `!@double_wo_boundary` states it in
-/// the language instead.
-///
-/// This test pins the consequence rather than the spelling: it would fail for
-/// any future edit that reintroduced an independent exclusion, however that
-/// exclusion were written.
-///
-/// Real-token U+3000 coverage lives elsewhere and is not replaced by this:
-/// `catalog_examples.rs` tokenizes the `examples:` string on this catalog's
-/// `double_wo_exclude_fragment_boundary` — `を予防`, U+3000, `高血圧を抑制`
-/// — with the real dictionary, and requires that pattern to match it. That
-/// one string is the sole place a raw U+3000 is correct in this repository,
-/// because it is corpus text the tokenizer has to see; everywhere else,
-/// including here, it is spelled.
 #[test]
 fn double_wo_ideographic_space_with_a_differing_orth_base_is_classified_once() {
     let wo = || double_wo_token("を", "助詞", "格助詞");
@@ -705,10 +621,6 @@ fn double_wo_ideographic_space_with_a_differing_orth_base_is_classified_once() {
     );
 }
 
-/// The shared double-wo token helper must be able to build a token whose
-/// `orth` and `orthBase` differ. While it could not, every double-wo test was
-/// blind to the distinction the catalog actually depends on — which is how the
-/// fragment boundary came to read the wrong attribute.
 #[test]
 fn the_double_wo_token_helper_can_distinguish_orth_from_orth_base() {
     let token = double_wo_token_with_orth("を", "ヲ", "助詞", "格助詞");
@@ -727,30 +639,8 @@ fn the_double_wo_token_helper_can_distinguish_orth_from_orth_base() {
     );
 }
 
-/// A compiled fingerprint of every tracked catalog, in sorted path order.
-///
-/// The set is discovered rather than listed. The hand-written list this
-/// replaced omitted `patterns/discourse/sentence-final-expressions.lx` — the one catalog that had already sat
-/// broken in the tree — so the snapshot recorded six catalogs while claiming
-/// to fingerprint the repository's.
-///
-/// The snapshot is what pins the per-catalog data here, so discovery costs
-/// nothing in strictness: a new catalog changes the snapshot and must be
-/// reviewed before it is accepted.
-/// A metadata value with every nested map re-keyed into a fixed order.
-///
-/// `serde_json::Map` is a `BTreeMap` normally and an `IndexMap` when
-/// `preserve_order` is on. No crate here requests that feature, but
-/// `thirtyfour` — a lingrep-web dev-dependency — does, and Cargo unifies features
-/// across the graph. Serializing a nested map directly would therefore snapshot
-/// a different string under `cargo test -p lingrep-core` than under
-/// `cargo test --workspace`, and the snapshot would record whichever
-/// configuration last regenerated it.
-///
-/// The outer metadata pairs were already sorted for this reason; nested maps
-/// were not, and went unnoticed until `patterns/lexicon/sketch-grammar.lx` became the
-/// first tracked catalog to declare one (`key:`). Rebuilding through a
-/// `BTreeMap` gives sorted iteration under both map types.
+/// Re-keys nested JSON objects through `BTreeMap` so snapshots match whether
+/// Cargo unifies `serde_json/preserve_order` from `thirtyfour` or not.
 fn canonical_metadata(value: &serde_json::Value) -> serde_json::Value {
     match value {
         serde_json::Value::Object(entries) => serde_json::Value::Object(
@@ -768,23 +658,9 @@ fn canonical_metadata(value: &serde_json::Value) -> serde_json::Value {
     }
 }
 
-/// One statement, rendered semantically.
-///
-/// **`PolicySpan` is omitted.** It is a byte range into whatever
-/// document happened to carry the block, so rendering it would make a
-/// reformatted catalog, an added comment, or a different assembly order change
-/// a *semantic* fingerprint — and this is the authority a reader consults to
-/// ask whether two catalogs publish alike.
-///
-/// Each arm names its fields rather than deriving the rendering from `Debug` on
-/// the whole operation, which is what keeps the span out by construction rather
-/// than by remembering to strip it.
+/// Renders one policy operation without `PolicySpan` so source offsets do not alter fingerprints.
 fn render_operation(op: &BoundOp) -> String {
     match op {
-        // The partition map is rendered whole: it is compile-time semantics —
-        // which records contest which — and two catalogs whose maps differ
-        // publish differently, so a rendering that elided it would make a
-        // partitioned and an unpartitioned `resolve all` interchangeable here.
         BoundOp::Resolve {
             subject,
             rank,
@@ -877,7 +753,6 @@ fn catalog_fingerprint(source: String, output: &CompileOutput) -> CatalogFingerp
     }
 }
 
-/// The fingerprint of one catalog compiled from one document.
 fn fingerprint_of(source: &str, text: &str) -> CatalogFingerprint {
     let output = compile_catalog(PatternSource::named(source, text), CompileLimits::default())
         .unwrap_or_else(|error| panic!("{source} must compile: {error}"));
@@ -905,16 +780,6 @@ fn repository_catalog_fingerprints_are_stable_across_cst_normalization() {
     });
 }
 
-/// The fingerprint guards the compiled program, so a change that reorders
-/// predicates without changing behavior must still move it.
-///
-/// Attribute conjunction is commutative: these two catalogs match exactly the
-/// same tokens, and they agree on every count the fingerprint carried before
-/// the predicate digest — definitions, expression nodes, depth, reference
-/// edges, states, transitions. That is why a forced canonicalization which
-/// reordered every predicate in every tracked catalog passed all four snapshot
-/// tests. Semantically inert is not structurally inert, and this guard exists
-/// for the structure.
 #[test]
 fn two_catalogs_differing_only_in_predicate_order_do_not_share_a_fingerprint() {
     assert_ne!(
@@ -923,11 +788,6 @@ fn two_catalogs_differing_only_in_predicate_order_do_not_share_a_fingerprint() {
     );
 }
 
-/// The control for the test above: the digest is over the compiled program,
-/// not the text that produced it.
-///
-/// A digest that moved with whitespace would pass that test while catching
-/// nothing, because every real edit changes the text too.
 #[test]
 fn formatting_and_comments_do_not_change_a_predicate_digest() {
     assert_eq!(
@@ -942,11 +802,6 @@ fn formatting_and_comments_do_not_change_a_predicate_digest() {
 
 const FINGERPRINT_DEFS: &str = "a := [text=猫].\nb := [text=猫] [text=犬].\n";
 
-/// The block is load-bearing for output, so it enters catalog identity.
-///
-/// Without this, a definitions-identical, policy-contradictory pair would
-/// fingerprint identically. The programs differ only in the first rank criterion,
-/// and they publish opposite records.
 #[test]
 fn two_catalogs_differing_only_in_policy_do_not_share_a_fingerprint() {
     let with_rank = |first: &str| {
@@ -960,11 +815,6 @@ fn two_catalogs_differing_only_in_policy_do_not_share_a_fingerprint() {
     );
 }
 
-/// The rendering is canonical and *semantic*: it says what the program does.
-///
-/// Whitespace, a comment, and the position of the block in the document all
-/// change every `PolicySpan` in it. None of them changes what it publishes, so
-/// none may change this.
 #[test]
 fn formatting_and_comments_do_not_change_a_policy_fingerprint() {
     let terse = format!(
@@ -980,12 +830,6 @@ fn formatting_and_comments_do_not_change_a_policy_fingerprint() {
     );
 }
 
-/// One document, versus its definitions plus a policy-only document.
-///
-/// Spans differ between the two — the accumulated block's are indices into a
-/// second source — and the fingerprint must not. This is the assembly a
-/// researcher gets from `--patterns a.lx --patterns b.lx`, and it has to mean
-/// the same thing as the concatenation.
 #[test]
 fn whole_document_and_accumulated_assembly_fingerprint_alike() {
     let program = "policy\n  resolve all rank: [longest, start, end, pattern].\nend\n";
@@ -1016,15 +860,7 @@ fn count_named_nodes(node: tree_sitter::Node<'_>, kind: &str) -> usize {
     count
 }
 
-/// `pattern_reference` nodes that lie in the definition graph, not in a
-/// `policy_block`.
-///
-/// The grammar spells a policy subject and a policy operand with the same
-/// `pattern_reference` node it uses inside an expression, so a plain scan
-/// counts them. The compiler does not, and should not: `reference_edges` is a
-/// preflight counter over the expression graph (`bind.rs`'s `enter_reference`)
-/// whose job is to bound NFA expansion. A policy operand names a definition
-/// and expands nothing.
+/// Counts `pattern_reference` and `named_pattern_reference` CST nodes outside `policy_block`.
 fn count_definition_graph_references(node: tree_sitter::Node<'_>) -> usize {
     if node.kind() == "policy_block" {
         return 0;
@@ -1050,9 +886,6 @@ fn parse_with_pinned_grammar(source: &str) -> tree_sitter::Tree {
         .expect("pinned lingrep patterns grammar returned no tree")
 }
 
-/// Pins how many `pattern_definition` and `lexicon_definition` nodes the
-/// pinned grammar finds in each tracked catalog. These are CST node counts,
-/// not the compiler's definition statistics.
 #[test]
 fn pinned_tree_sitter_parses_repository_catalogs() {
     let mut quantified_patterns = 0;
@@ -1178,9 +1011,6 @@ fn accumulated_interpretation_diagnostics_point_at_the_role_or_capture_in_its_do
 
 #[test]
 fn pinned_grammar_parses_match_mode_operators() {
-    // Grammar acceptance only. Lowering is asserted separately; this test
-    // pins the operators the pinned revision must be able to parse at all,
-    // including the tight forms a `~`-excluding value token would break.
     for source in [
         "p := [text ~ ない].",
         "p := [text !~ ない].",
@@ -1367,7 +1197,6 @@ fn measure_is_reserved_after_an_expression_but_remains_a_name_and_a_bracketed_va
     }
 }
 
-/// Parses one CoNLL-U sentence and projects it for a bound catalog.
 fn conllu_sentence(
     source: &str,
     bound: &lingrep_core::fsm::BoundCatalog,
@@ -1423,14 +1252,10 @@ fn replace_projected_scalar(
 
 #[test]
 fn where_clause_filters_candidate_matches_by_dependency_edges() {
-    // 猫が魚を食べる: nsubj(食べる, 猫), obj(食べる, 魚) — the SOV witness
-    // shape from the 2026-08-27 experiment, in miniature.
     let sov = "1\t猫\t猫\tNOUN\t_\t_\t4\tnsubj\t_\t_\n\
                2\tが\tが\tADP\t_\t_\t1\tcase\t_\t_\n\
                3\t魚\t魚\tNOUN\t_\t_\t4\tobj\t_\t_\n\
                4\t食べる\t食べる\tVERB\t_\t_\t0\troot\t_\t_\n";
-    // Same linear shape, but the obj token depends on the first noun rather
-    // than the verb: the linear expression still matches, the edge does not.
     let broken = "1\t猫\t猫\tNOUN\t_\t_\t4\tnsubj\t_\t_\n\
                   2\tが\tが\tADP\t_\t_\t1\tcase\t_\t_\n\
                   3\t魚\t魚\tNOUN\t_\t_\t1\tobj\t_\t_\n\
@@ -2420,10 +2245,10 @@ fn basic_head_endpoint_resolves_one_exact_surface_capture() {
     ];
     for (source, expected) in cases {
         let error = match compile_catalog(
-            PatternSource::named("basic-head-refusal.lx", source),
+            PatternSource::named("basic-head-rejection.lx", source),
             CompileLimits::default(),
         ) {
-            Ok(_) => panic!("an invalid derived endpoint must be refused"),
+            Ok(_) => panic!("an invalid derived endpoint must be rejected"),
             Err(error) => error,
         };
         assert!(
@@ -2640,9 +2465,6 @@ fn enhanced_observation_state_filters_only_graph_definitions_in_a_mixed_catalog(
 
 #[test]
 fn anonymous_dependency_edges_classify_heads_once() {
-    // The first verb has two direct objects.  An anonymous existential edge
-    // must still publish one record for the head, not one per witness.  The
-    // second verb has no direct object and witnesses the complemented query.
     let source = "1\tA\tA\tNOUN\t_\t_\t3\tobj\t_\t_\n\
                   2\tB\tB\tNOUN\t_\t_\t3\tobj:agent\t_\t_\n\
                   3\tdoes\tdo\tVERB\t_\t_\t0\troot\t_\t_\n\
@@ -3154,11 +2976,6 @@ fn projected_dependency_observations(
 
 #[test]
 fn anonymous_dependent_predicates_classify_heads_without_assignments() {
-    // One verbal head has one pronominal and two nominal direct-object
-    // witnesses. Each predicate target must publish the one-token head once,
-    // not one assignment per witness or a span joining head and dependent.
-    // The missing-UPOS dependent has an ordinary false token test and does
-    // not make the complete basic dependency observation unusable.
     let source = "1\tit\tit\tPRON\t_\t_\t5\tobj\t_\t_\n\
                   2\ta\ta\tNOUN\t_\t_\t5\tobj\t_\t_\n\
                   3\tB\tB\tPROPN\t_\t_\t5\tobj:agent\t_\t_\n\
@@ -3187,11 +3004,6 @@ fn anonymous_dependent_predicates_classify_heads_without_assignments() {
 
 #[test]
 fn negative_dependent_predicates_require_complete_compatible_observations() {
-    // `does` has no pronominal object and an unrelated dependent with missing
-    // UPOS; only edge-compatible dependents participate in completeness.
-    // `makes` has an object whose UPOS is missing, so neither polarity may
-    // classify it. `sees` has a positive witness. `takes` supplies UPOS but
-    // lacks the second attribute referenced through a compound named test.
     let source = "1\ta\ta\tNOUN\t_\t_\t4\tobj\t_\t_\n\
                   2\tunknown\tunknown\t_\t_\t_\t4\tnsubj\t_\t_\n\
                   3\tquickly\tquickly\tADV\t_\t_\t4\tadvmod\t_\t_\n\
@@ -3240,9 +3052,6 @@ fn anonymous_dependency_absence_requires_a_usable_basic_tree() {
         "neither polarity may turn a missing relation into a result"
     );
 
-    // The CoNLL-U reader rejects malformed trees at admission. Exercise the
-    // matcher boundary independently as well, because another schema-bearing
-    // caller can construct projected sentences directly.
     for head in ["bad", "3"] {
         let observations = [("NOUN", head, "obj"), ("VERB", "0", "root")];
         let values: Vec<Option<compact_str::CompactString>> = observations
@@ -3266,7 +3075,7 @@ fn anonymous_dependency_absence_requires_a_usable_basic_tree() {
             observations.len(),
             values,
         )
-        .expect("the deliberately malformed values still project");
+        .expect("malformed dependency values must still project");
         assert!(
             bound
                 .find_matches(&sentence)
@@ -3316,11 +3125,6 @@ fn where_clause_accepts_more_than_eight_assignments_per_sentence_token() {
 
 #[test]
 fn where_clause_filters_before_longest_candidate_selection() {
-    // From start 0 the linear expression accepts two candidates: ending at
-    // the first verb (whose nsubj edge holds) and at the second verb (whose
-    // edge does not). Selecting the longest before filtering would discard
-    // the passing candidate invisibly; the shorter passing candidate must
-    // survive the longer failing one.
     let source = "1\t猫\t猫\tNOUN\t_\t_\t2\tnsubj\t_\t_\n\
                   2\t走る\t走る\tVERB\t_\t_\t0\troot\t_\t_\n\
                   3\tと\tと\tSCONJ\t_\t_\t2\tmark\t_\t_\n\
@@ -3345,15 +3149,6 @@ fn where_clause_filters_before_longest_candidate_selection() {
 
 #[test]
 fn double_wo_dep_candidate_matches_shared_heads_and_rejects_frames() {
-    // The dependency successor to double-wo's candidate pattern
-    // (patterns/argument-structure/double-wo-dependency.lx). Both witnesses follow recorded parses: the
-    // genuine
-    // double-を reading of 氏名を住所を備考に入力した — both nouns obj of
-    // 入力, the analysis GiNZA got wrong and a correct parse surfaces as
-    // obj+obj — and the をXに frame 生徒を対象にアンケート調査を実施した,
-    // whose first noun attaches to 対象 rather than the main predicate: the
-    // structural fact that replaces the linear catalog's adverbial-anchor
-    // word list.
     let double_wo = "1\t氏名\t氏名\tNOUN\t_\t_\t7\tobj\t_\t_\n\
                      2\tを\tを\tADP\t_\t_\t1\tcase\t_\t_\n\
                      3\t住所\t住所\tNOUN\t_\t_\t7\tobj\t_\t_\n\
@@ -3420,17 +3215,6 @@ fn double_wo_dep_candidate_matches_shared_heads_and_rejects_frames() {
     );
 }
 
-/// A clause must reach an assignment its own skeleton admits.
-///
-/// Six tokens, reduced from sentence 329 of the re-validation's parse. The
-/// `[!@WO]{0,5}` gap before `$w2` may consume 理想 or nothing, so the skeleton
-/// admits `$n2` = 社会的 or 理想 from one start. Only 社会的 satisfies
-/// `$n2 -[case]-> $w2` — を's `dep.head` is 3 — and 理想 is the one the
-/// evaluator reaches first, from the shorter gap.
-///
-/// Both assignments reach position 5, so `deduplicate` must key on the whole
-/// slot vector: a position-only key keeps the first and the clause never sees
-/// the other.
 #[test]
 fn a_where_clause_reaches_a_satisfying_assignment_a_failing_one_shadowed() {
     let sentence = "1\tX\tX\tNOUN\t_\t_\t6\tobj\t_\t_\n\
@@ -3472,7 +3256,7 @@ fn a_where_clause_reaches_a_satisfying_assignment_a_failing_one_shadowed() {
 }
 
 #[test]
-fn where_clause_static_refusals_each_carry_their_own_code() {
+fn where_clause_static_rejections_each_carry_their_own_code() {
     for (source, expected) in [
         (
             "fragment f := (?<a> [text=x]) (?<b> [text=y]) \
@@ -3577,7 +3361,6 @@ fn where_clause_static_refusals_each_carry_their_own_code() {
              where $a -[obj]-> $c, $b -[obl]-> $c.",
             DiagnosticCode::WhereContradictoryLabels,
         ),
-        // Both operands of one constraint, in exclusive branches.
         (
             "pattern p := ((?<a> [text=x]) | (?<b> [text=y])) \
              where $a -[obj]-> $b.",
@@ -3593,22 +3376,16 @@ fn where_clause_static_refusals_each_carry_their_own_code() {
              where $c -[obj]-> $a, not $c -[enhanced obl]-> $b.",
             DiagnosticCode::WhereExclusiveCaptures,
         ),
-        // Across two constraints, which is the same defect: the clause is a
-        // conjunction, so every operand it names must bind in one match.
         (
             "pattern p := ((?<a> [text=x]) | (?<b> [text=y])) (?<c> [text=z]) \
              where $c -[obj]-> $a, $c -[obl]-> $b.",
             DiagnosticCode::WhereExclusiveCaptures,
         ),
-        // Nested one alternation deeper, so the guard is not a root-level fact.
         (
             "pattern p := [text=w] ((?<a> [text=x]) | ([text=q] (?<b> [text=y]))) \
              (?<c> [text=z]) where $c -[obj]-> $a, $c -[obl]-> $b.",
             DiagnosticCode::WhereExclusiveCaptures,
         ),
-        // `{0,1}` enters its body once, so a branch chosen inside one is still
-        // chosen once and the guard still holds. This is the boundary of the
-        // repetition exception below, not an instance of it.
         (
             "pattern p := ((?<a> [text=x]) | (?<b> [text=y]))? (?<c> [text=z]) \
              where $c -[obj]-> $a, $c -[obl]-> $b.",
@@ -3616,10 +3393,10 @@ fn where_clause_static_refusals_each_carry_their_own_code() {
         ),
     ] {
         let error = match compile_catalog(
-            PatternSource::named("where-refusal.lx", source),
+            PatternSource::named("where-rejection.lx", source),
             CompileLimits::default(),
         ) {
-            Ok(_) => panic!("must be refused: {source}"),
+            Ok(_) => panic!("must be rejected: {source}"),
             Err(error) => error,
         };
         assert_eq!(error.diagnostics[0].code(), expected, "{source}");
@@ -3630,22 +3407,16 @@ fn where_clause_static_refusals_each_carry_their_own_code() {
 fn branch_exclusivity_admits_every_shape_that_can_bind_both() {
     for (source, why) in [
         (
-            // An optional operand: the clause filters when the branch is not
-            // taken, which is the existing three-valued behaviour.
             "pattern p := ((?<a> [text=x]) | [text=q]) (?<c> [text=z]) \
              where $c -[obj]-> $a.",
             "one operand in a branch and one outside it share no alternation",
         ),
         (
-            // Nested captures bind one token twice, and the label-sets round
-            // kept this legal on purpose.
             "pattern p := (?<a> (?<b> [text=x])) (?<c> [text=z]) \
              where $c -[obj]-> $a, $c -[obj]-> $b.",
             "an ancestor capture and its child are never exclusive",
         ),
         (
-            // The same branches, in the same alternation, under a repetition
-            // that can run twice.
             "pattern p := ((?<a> [text=x]) | (?<b> [text=y]))+ (?<c> [text=z]) \
              where $c -[obj]-> $a, $a -[case]-> $b.",
             "two iterations legally bind two branches",
@@ -3656,7 +3427,6 @@ fn branch_exclusivity_admits_every_shape_that_can_bind_both() {
             "a bounded repetition above one iteration is re-entrant too",
         ),
         (
-            // Two captures in the *same* branch of an alternation.
             "pattern p := (((?<a> [text=x]) (?<b> [text=y])) | [text=q]) \
              where $a -[obj]-> $b.",
             "same branch, so the alternation constrains nothing about the pair",
@@ -3688,9 +3458,6 @@ fn a_repetition_over_an_alternation_binds_both_branches_in_one_match() {
              where $r3 -[nsubj]-> $r1, $r1 -[case]-> $r2.",
     );
 
-    // 魚(obj) を(case->魚) 猫(nsubj->食べる) が(case->猫) 食べる。 — the noun
-    // branch binds 猫 and the adposition branch binds が, in two iterations of
-    // one repetition.
     let sentence = "1\t魚\t魚\tNOUN\t_\t_\t5\tobj\t_\t_\n\
                     2\tを\tを\tADP\t_\t_\t1\tcase\t_\t_\n\
                     3\t猫\t猫\tNOUN\t_\t_\t5\tnsubj\t_\t_\n\
@@ -3725,18 +3492,14 @@ fn where_clause_requires_dependency_attributes_at_binding() {
     .matcher;
     let error = compiled
         .bind(&lingrep_core::token_match::TokenSchema::unidic_morphology())
-        .expect_err("a dependency-free schema must be refused before matching");
+        .expect_err("a dependency-free schema must be rejected before matching");
     let missing = error.missing_keys();
     assert!(
         missing.iter().any(|key| key == "dep.head") && missing.iter().any(|key| key == "dep.rel"),
-        "the refusal names both edge attributes: {missing:?}"
+        "the rejection must report both edge attributes: {missing:?}"
     );
 }
 
-/// The contradictory-labels rejection is sound but incomplete: it
-/// keys on disjoint label *sets*, not on a repeated dependent, because nested
-/// captures legally bind one token and two constraints over one dependent can
-/// then be two spellings of one satisfiable edge.
 #[test]
 fn a_shared_dependent_with_intersecting_labels_stays_legal() {
     for source in [
@@ -3753,11 +3516,6 @@ fn a_shared_dependent_with_intersecting_labels_stays_legal() {
     }
 }
 
-/// Two witnesses that differ only in whether their edges carry UD subtypes:
-/// `subtyped` uses `nsubj:pass`/`obl:tmod` where `plain` uses `nsubj`/`obl`.
-///
-/// The pair is what makes the wildcard testable at all — `obl:*` and `obl`
-/// select one witness each, and neither selects both.
 const SUBTYPED_WITNESS: &str = "1\tit\tit\tPRON\t_\t_\t3\tnsubj:pass\t_\t_\n\
                                 2\twas\tbe\tAUX\t_\t_\t3\taux:pass\t_\t_\n\
                                 3\tdone\tdo\tVERB\t_\t_\t0\troot\t_\t_\n\
@@ -3766,7 +3524,6 @@ const PLAIN_WITNESS: &str = "1\tthey\tthey\tPRON\t_\t_\t2\tnsubj\t_\t_\n\
                              2\twalked\twalk\tVERB\t_\t_\t0\troot\t_\t_\n\
                              3\thome\thome\tNOUN\t_\t_\t2\tobl\t_\t_\n";
 
-/// The witnesses one `where` catalog selects, by name.
 fn selected_witnesses(source: &str) -> Vec<&'static str> {
     let bound = bind_conllu("label-set.lx", source);
     [("subtyped", SUBTYPED_WITNESS), ("plain", PLAIN_WITNESS)]
@@ -3781,9 +3538,6 @@ fn selected_witnesses(source: &str) -> Vec<&'static str> {
         .collect()
 }
 
-/// A label set is a disjunction over the one `dep.rel` a token carries, so
-/// `-[a|b]->` selects exactly the union of the two single-label catalogs and
-/// never a candidate neither would have selected.
 #[test]
 fn a_label_set_selects_the_union_of_its_members() {
     let subject = |labels: &str| {
@@ -3852,8 +3606,6 @@ fn any_relation_cannot_be_mixed_with_redundant_label_terms() {
     assert_eq!(error.diagnostics[0].code(), DiagnosticCode::Syntax);
 }
 
-/// A `@set` term means what the inline spelling means. The two are one
-/// catalog after bind, which is also why they do not drift against each other.
 #[test]
 fn a_named_set_term_matches_what_the_inline_spelling_matches() {
     let inline = selected_witnesses(
@@ -4017,34 +3769,11 @@ fn capture_binding_enforces_source_order_and_definite_assignment() {
 
 #[test]
 fn repository_catalogs_use_no_regex_operand_with_equals() {
-    // Must use the same expression as `scripts/check-lx-catalogs.sh`: two
-    // guards over the same property that disagree about what they forbid are
-    // worse than one, because whichever is looser
-    // makes the stricter one look like a false alarm.
-    //
-    // `\s*` matters — a `contains("=/")` check would wave through the spaced
-    // spelling, which the pinned grammar accepts and the compiler rejects.
-    //
-    // The `\[[^\]]*` anchor matters for the opposite reason: without it the
-    // expression also flags ordinary prose such as a URL-encoded
-    // `dict_path=/tmp/x` in a comment. Only an operand inside a `[...]` node
-    // pattern is the thing the compiler rejects.
-    //
-    // This overlaps the shell guard rather than replacing it, and the gap is
-    // measured: a catalog written into `patterns/` but not yet `git add`ed and
-    // carrying the rejected spelling fails here and passes the shell guard
-    // green. The spelling in question, quoted so both guards can see it:
-    //   [unidic.cform = /終止形/]   (legacy-lx-syntax-ok — quoting it is the point)
-    // That one reads `git ls-files` and so also covers `.rs` sources, but
-    // skips an untracked catalog; this one discovers from the filesystem and
-    // so covers a catalog
-    // that has not been added yet. Neither subsumes the other, and this half
-    // runs under a bare `cargo test`, without git and without ci.sh.
+    // Matches `scripts/check-lx-catalogs.sh` so untracked catalogs under
+    // `patterns/` are checked by the same pattern under `cargo test`.
     let pattern = regex::Regex::new(r"\[[^\]]*[a-z0-9_]+\s*!?=\s*/[^/]*/").expect("valid regex");
     for (path, source) in tracked_catalog_sources() {
         for (index, line) in source.lines().enumerate() {
-            // Same exemption marker as scripts/check-lx-catalogs.sh. It covers
-            // teaching comments that show the rejected spelling on purpose.
             if line.contains("legacy-lx-syntax-ok") {
                 continue;
             }
@@ -4071,10 +3800,8 @@ fn tilde_is_substring_search_and_not_tilde_is_its_complement() {
     .matcher;
 
     let values = &["じゃない", "ないよ", "ます"];
-    // `~ ない` is containment, so it matches medially as well as finally.
     assert_pattern_spans(&matcher, "contains", values, &[(0, 1), (1, 2)]);
     assert_pattern_spans(&matcher, "not_contains", values, &[(2, 3)]);
-    // `~ /ない$/` keeps `is_match` semantics: an anchor still means what it says.
     assert_pattern_spans(&matcher, "search", values, &[(0, 1)]);
     assert_pattern_spans(&matcher, "not_search", values, &[(1, 2), (2, 3)]);
 }
@@ -4091,8 +3818,6 @@ fn match_mode_operators_leave_a_missing_attribute_unsatisfied_in_both_polarities
     )
     .matcher;
 
-    // A token lacking the attribute satisfies NEITHER polarity. `!~` must not
-    // become a way to select tokens that simply have no such field.
     let tokens = [token_with_cform("走る", None)];
     assert_eq!(
         matcher.find_matches(&tokens),
@@ -4103,9 +3828,6 @@ fn match_mode_operators_leave_a_missing_attribute_unsatisfied_in_both_polarities
 
 #[test]
 fn negated_regex_search_is_charged_the_same_regex_bytes_as_the_positive_form() {
-    // Guards the regex-byte accounting sites. They are `if let` matches, so
-    // omitting the negated variant is a silent under-count rather than a
-    // compile error, and a deterministic compile limit stops being truthful.
     let positive = compile_fixture("positive.lx", "p := [unidic.cform ~ /終止形/].");
     let negative = compile_fixture("negative.lx", "p := [unidic.cform !~ /終止形/].");
 
@@ -4153,8 +3875,6 @@ fn first_diagnostic_message(source: &str) -> String {
 
 #[test]
 fn equals_rejects_a_regex_operand_and_names_both_fixes() {
-    // Every spacing the grammar accepts must be rejected, not just the tight
-    // one the catalogs happened to use.
     for source in [
         "p := [unidic.cform = /終止形/].",   // legacy-lx-syntax-ok
         "p := [unidic.cform=/終止形/].",     // legacy-lx-syntax-ok
@@ -4180,7 +3900,6 @@ fn not_equals_regex_rejection_points_at_the_negated_operator() {
 
 #[test]
 fn positive_membership_regex_rejection_points_at_the_positive_operator() {
-    // `in {/re/}` is positive, so recommending `!~` here would be wrong.
     let message = first_diagnostic_message("p := [unidic.cform in {/終止形/}].");
     assert!(message.contains('~'), "must recommend `~`: {message}");
     assert!(
@@ -4301,25 +4020,8 @@ fn reserved_words_are_exactly_the_ones_the_reference_lists() {
     }
 }
 
-/// The CST's definition-reference count and the compiler's `reference_edges`
-/// answer the same question, and can finally be compared.
-///
-/// They could not be before: `metadata_line` was opaque, so a `@name` written
-/// inside metadata was invisible to the CST scan while the compiler never saw
-/// it either. Now every `@name` in a definition is a parsed node, and the two
-/// counts must agree exactly. A disagreement means one side is counting
-/// something the other is not — which is the defect, not a reason to adjust
-/// either number.
-///
-/// Scoped to the definition graph, because a `policy_block` is the one place
-/// where the two questions differ rather than disagree: it spells its
-/// subjects and operands with the same `pattern_reference` node, and those name
-/// a definition without adding an edge to expand. See
-/// [`count_definition_graph_references`]. Widening the compiler's counter to
-/// match would put a stat that bounds expansion work in charge of syntax that
-/// costs none.
 #[test]
-fn the_cst_reference_count_and_the_compilers_agree_for_every_catalog() {
+fn cst_and_compiler_reference_counts_match_for_every_catalog() {
     for (name, source) in lingrep_core::testing::catalogs::tracked_catalog_sources() {
         let tree = parse_with_pinned_grammar(&source);
         let in_cst = count_definition_graph_references(tree.root_node());
@@ -4595,8 +4297,6 @@ fn finite_predicate_shape_and_regex_errors_are_rejected() {
         "p := [text in value].",
         "p := [text != {value}].",
         "p := [text in {a, a}].",
-        // Asserting that `!=` rejects a regex operand is the point of this
-        // case, so the rejected spelling must survive here.
         "p := [text != /^a$/].", // legacy-lx-syntax-ok
         "p := [text in {/a/}].",
         "p := [text not in {/a/}].",
@@ -4903,7 +4603,6 @@ fn analyzer_and_vectors_entries_accumulate_across_documents_in_registration_orde
     assert_eq!(tables, ["first", "second"]);
 }
 
-/// `add_definition` registers a definition, never a catalog declaration.
 #[test]
 fn a_registered_definition_document_with_a_catalog_declaration_is_rejected() {
     for source in [
@@ -5408,8 +5107,6 @@ fn compiler_stats_report_metadata_source_bytes() {
     let source = format!("{metadata_line}\np := [text=a].");
     let output = compile_fixture("metadata-stats.lx", &source);
 
-    // Leading indentation is `extras`, outside the `metadata_entry` node, so
-    // it is not charged.
     assert_eq!(
         output.stats.metadata_bytes(),
         metadata_line.trim_start().len()
@@ -5429,9 +5126,6 @@ fn compiler_stats_charge_the_entry_not_the_terminator_for_crlf() {
     )
     .unwrap();
 
-    // A `metadata_entry` ends at its value, so it can never contain a line
-    // terminator. The CR that the removed `metadata_line` had to account for
-    // is outside the node, and so is the indentation: neither is charged.
     assert_eq!(output.stats.metadata_bytes(), entry.len());
 
     let one_below = CompileLimits::default()
@@ -5560,12 +5254,6 @@ fn lookaround_automata_are_charged_to_existing_compile_limits() {
     let outer_only = compile_fixture("outer-only.lx", "p := ^ [text=c].").stats;
     let measured = compile_fixture("lookaround-limits.lx", source).stats;
 
-    // Six states: two per branch atom, and two for the union that reads them.
-    // A top-level alternation is interned as one program per branch plus a
-    // union over their rows, so the state count is what the single alternation
-    // automaton cost before — but four transitions replace six, because the
-    // alternation's four epsilon edges into and out of its branches become two
-    // zero-width `Fact` edges, one per member.
     assert_eq!(measured.nfa_states(), outer_only.nfa_states() + 6);
     assert_eq!(measured.transitions(), outer_only.transitions() + 4);
     assert!(measured.expansion_work() >= outer_only.expansion_work() + 3);
@@ -5750,7 +5438,6 @@ fn final_tree_lowering_has_golden_full_match_coverage() {
 
 #[test]
 fn pinned_grammar_parses_the_any_token_predicate() {
-    // Grammar acceptance only; matching semantics are asserted separately.
     for source in [
         "p := [].",
         "p := [] [upos=NOUN].",
@@ -5777,16 +5464,9 @@ fn any_token_predicate_matches_every_token_including_attribute_less_ones() {
     )
     .matcher;
 
-    // `[]` constrains nothing, so every one-token window matches.
     assert_pattern_spans(&matcher, "any", &["a", "b", "c"], &[(0, 1), (1, 2), (2, 3)]);
     assert_pattern_spans(&matcher, "any_pair", &["a", "b", "c"], &[(0, 2), (1, 3)]);
 
-    // `[]` in a SEQUENCE, after a constrained term. `assert_pattern_spans` builds
-    // its tokens with `token(orth, pos1)`, which sets `pos1` and leaves `pos`
-    // UNSET -- so `[upos=NOUN]` would be unsatisfiable there under the
-    // missing-attribute rule and the sequence would be vacuously empty. Build
-    // the tokens explicitly, setting the attribute `[upos=...]` actually reads
-    // (`attribute_index("pos")` returns `TokenAttributeIndex::Pos`, not `Pos1`).
     let tokens = [
         token_with_attrs(&[(TokenAttributeIndex::Pos, "NOUN")]),
         token_with_attrs(&[(TokenAttributeIndex::Pos, "ADP")]),
@@ -5799,9 +5479,6 @@ fn any_token_predicate_matches_every_token_including_attribute_less_ones() {
         .collect::<Vec<_>>();
     assert_eq!(spans, vec![(0, 2)], "`[]` must consume exactly one token");
 
-    // A token carrying NO attributes at all still matches `[]`. This is the one
-    // place the missing-attribute rule does not bite: there is no attribute to
-    // be missing. `TokenInfo::default()` has every attribute unset.
     let bare = [TokenInfo::default()];
     let matches = matcher
         .find_matches(&bare)
@@ -5811,16 +5488,6 @@ fn any_token_predicate_matches_every_token_including_attribute_less_ones() {
     assert_eq!(matches, 1, "`[]` must match a token with no attributes set");
 }
 
-/// A `preceded_by` with a single-token body is compiled as a specialized
-/// `PositionAssertion::PreviousToken` rather than a general assertion program,
-/// and `compile_assertions::collect` therefore registers no occurrence for it.
-/// That specialization is only valid at the top level: inside another
-/// lookaround's body, `AutomatonBuilder::compile` needs an occurrence to build
-/// its `Fact` edge, and must not `.expect()` one into existence, which would
-/// abort the process with exit 101 instead of returning a diagnostic.
-///
-/// `pattern-language-co-development.md` states that nested lookaround is valid,
-/// so these must compile.
 #[test]
 fn a_specialized_preceded_by_nested_in_a_lookaround_body_compiles() {
     for source in [
@@ -5842,9 +5509,6 @@ fn a_specialized_preceded_by_nested_in_a_lookaround_body_compiles() {
     }
 }
 
-/// The forms that already worked, kept alongside the regression so a future fix
-/// cannot restore the panic for one nesting shape while fixing another. Only the
-/// positive single-token backward form was ever specialized, so only it failed.
 #[test]
 fn the_other_nested_lookaround_forms_still_compile() {
     for source in [
@@ -5864,10 +5528,6 @@ fn the_other_nested_lookaround_forms_still_compile() {
     }
 }
 
-/// The specialization must survive the fix. A top-level single-token
-/// `preceded_by` is the common idiom (`sfe.lx` and `sf-experimental.lx`
-/// both use it); compiling it as a general assertion program instead would add
-/// an automaton and its owned bytes to every such pattern.
 #[test]
 fn a_top_level_preceded_by_is_still_specialized_and_builds_no_automaton() {
     let specialized =
@@ -5887,9 +5547,6 @@ fn a_top_level_preceded_by_is_still_specialized_and_builds_no_automaton() {
     );
 }
 
-/// The first non-fatal diagnostic the compiler emits. Before this,
-/// `CompileOutput::diagnostics` was constructed empty and sorted, so no caller
-/// could ever observe a warning and `Diagnostic::warning` had zero callers.
 #[test]
 fn an_unreferenced_fragment_warns_without_failing_the_compile() {
     let output = compile_fixture(
@@ -5913,8 +5570,6 @@ fn an_unreferenced_fragment_warns_without_failing_the_compile() {
     );
 }
 
-/// A `pattern` is never reported, however unreferenced: patterns are the
-/// emitting declarations, so nothing referencing them is the normal case.
 #[test]
 fn an_unreferenced_pattern_is_not_a_warning() {
     let output = compile_fixture("pat.lx", "a := [upos=NOUN].\nb := [upos=VERB].\n");
@@ -5929,8 +5584,6 @@ fn an_unreferenced_pattern_is_not_a_warning() {
     );
 }
 
-/// The warning renders through the ordinary renderer, with the `warning` label
-/// the severity fix made possible.
 #[test]
 fn an_unused_fragment_warning_renders_as_a_warning() {
     let source = "fragment unused := [upos=NOUN].\np := [upos=VERB].\n";
@@ -6735,7 +6388,7 @@ fn scalar_variables_keep_candidate_paths_independent() {
 }
 
 #[test]
-fn scalar_variables_agree_with_where_equality() {
+fn scalar_variables_match_where_equality() {
     let tokens = ["同じ", "同じ", "違う", "違う"]
         .map(|lemma| token_with_attrs(&[(TokenAttributeIndex::Lemma, lemma)]));
     let matches = |source| {
@@ -7090,4 +6743,53 @@ fn pinned_regular_path_distinguishes_repetition_from_relation_families() {
     ] {
         assert_eq!(count_named_nodes(root, kind), count, "{root}");
     }
+}
+
+#[test]
+fn a_document_peer_test_is_part_of_a_definitions_drift_identity() {
+    let drift = |left: &str, right: &str| {
+        report_catalog_drift(&[
+            PatternSource::named("left.lx", left),
+            PatternSource::named("right.lx", right),
+        ])
+        .unwrap()
+        .entries
+        .len()
+    };
+    let relation = |peer: &str| {
+        format!("object := (?<p> [lemma=読む]) where relation(pas, $p.head -[\"ヲ\"]-> {peer}).\n")
+    };
+    let entity = |peer: &str| format!("same := (?<a> []) where same_entity($a.head, {peer}).\n");
+    for catalog in [relation, entity] {
+        let book = catalog("(?<x> [lemma=本])");
+        assert_eq!(drift(&book, &book), 0);
+        assert_eq!(drift(&book, &catalog("(?<x> [lemma=彼])")), 1);
+        assert_eq!(drift(&book, &catalog("(?<x> [])")), 1);
+    }
+}
+
+#[test]
+fn referent_qualifies_pas_bridging_and_coreference_edges() {
+    let compile = |layer: &str| {
+        compile_catalog(
+            PatternSource::named(
+                "referent.lx",
+                &format!(
+                    "x := (?<p> []) where relation({layer}, $p.head -[* & referent=著者]-> _).\n"
+                ),
+            ),
+            CompileLimits::default(),
+        )
+    };
+    for layer in ["pas", "bridging", "coreference"] {
+        compile(layer).unwrap();
+    }
+    let Err(error) = compile("discourse") else {
+        panic!("referent compiled on the discourse layer");
+    };
+    let error = error.to_string();
+    assert!(
+        error.contains("unknown annotation property in this constraint"),
+        "{error}"
+    );
 }

@@ -54,7 +54,7 @@ impl FsmBuilder {
     ///
     /// # Errors
     ///
-    /// Every error of [`Self::build`], and those
+    /// Every error of [`Self::build`], and those that
     /// [`compile_catalog_with_vectors`](crate::fsm::compile_catalog_with_vectors)
     /// adds.
     pub fn build_with_vectors(

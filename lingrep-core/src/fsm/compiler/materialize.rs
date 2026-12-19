@@ -7,7 +7,7 @@ use super::limits::CompileLimits;
 use super::model::ExprTree as _;
 use super::model::{
     BoundAnnotationConstraint, BoundExpr, BoundProgram, CaptureDeclId, CaptureId,
-    ExecutionDefinition, ExecutionExpr, ExecutionRoute, ParsedAnnotationConstraint,
+    ExecutionDefinition, ExecutionExpr, ExecutionRoute, NamedAnnotationConstraint,
     ParsedSpanOperand, RelationLabels, RelationPropertyTest, RelationTarget, SourceSpan,
     SpanOperand, SpanPosition, SpanPropertyTest,
 };
@@ -224,7 +224,7 @@ pub(super) struct AnnotatedSpanPath {
     pub(super) span: SourceSpan,
 }
 
-/// Reads the span constraints a definition's `within_span` and
+/// Reads the span constraints that a definition's `within_span` and
 /// `span_dependency` annotations declare.
 ///
 /// # Errors
@@ -302,7 +302,7 @@ pub(super) fn annotated_span_paths(
                 serde_json::from_value(entry.value.clone()).map_err(|e| invalid(&e.to_string()))?;
             if edge.kind.is_empty() || edge.governor == edge.dependent {
                 return Err(invalid(
-                    "a dependency needs a kind and two distinct captures",
+                    "a dependency requires a kind and two distinct captures",
                 ));
             }
             (
@@ -377,9 +377,9 @@ struct Materializer<'a> {
     assertion_occurrences: &'a super::assertion::OccurrenceSites,
 }
 
-fn annotation_source(constraint: &ParsedAnnotationConstraint) -> Option<SourceSpan> {
+fn annotation_source(constraint: &NamedAnnotationConstraint) -> Option<SourceSpan> {
     match constraint {
-        ParsedAnnotationConstraint::Alternate {
+        NamedAnnotationConstraint::Alternate {
             capture: (_, source),
             ..
         } => Some(*source),
@@ -390,17 +390,17 @@ fn annotation_source(constraint: &ParsedAnnotationConstraint) -> Option<SourceSp
     }
 }
 
-fn annotation_owned_bytes(constraint: &ParsedAnnotationConstraint) -> usize {
+fn annotation_owned_bytes(constraint: &NamedAnnotationConstraint) -> usize {
     let bytes = match constraint {
-        ParsedAnnotationConstraint::SpanPath { kind, nodes } => kind.len().saturating_add(
+        NamedAnnotationConstraint::SpanPath { kind, nodes } => kind.len().saturating_add(
             nodes
                 .len()
                 .saturating_mul(std::mem::size_of::<SpanOperand>()),
         ),
-        ParsedAnnotationConstraint::Alternate { properties, .. } => {
+        NamedAnnotationConstraint::Alternate { properties, .. } => {
             property_bytes(properties, |test| test.value.len())
         }
-        ParsedAnnotationConstraint::Relation { filter, .. } => filter
+        NamedAnnotationConstraint::Relation { filter, .. } => filter
             .label
             .as_ref()
             .map_or(0, String::len)
@@ -408,7 +408,7 @@ fn annotation_owned_bytes(constraint: &ParsedAnnotationConstraint) -> usize {
                 &filter.properties,
                 RelationPropertyTest::string_bytes,
             )),
-        ParsedAnnotationConstraint::SharedEntity { .. } => 0,
+        NamedAnnotationConstraint::SharedEntity { .. } => 0,
     };
     let bytes = constraint.document_bindings().map(CompactString::len).fold(
         std::mem::size_of::<BoundAnnotationConstraint>().saturating_add(bytes),
@@ -679,7 +679,7 @@ impl Materializer<'_> {
                 };
                 let owner = std::mem::replace(&mut self.origin, definition.span);
                 let expanded = self.expand(
-                    definition.expr().expect("lexicon references are refused"),
+                    definition.expr().expect("lexicon references are rejected"),
                     &nested_path,
                     nested_scope,
                     &mut nested_bindings,
@@ -854,7 +854,7 @@ impl Materializer<'_> {
     fn annotation_constraints(
         &mut self,
         metadata: &super::model::Metadata,
-        paths: &[ParsedAnnotationConstraint],
+        paths: &[NamedAnnotationConstraint],
         expr: &ExecutionExpr,
         definition_span: SourceSpan,
     ) -> Result<Box<[BoundAnnotationConstraint]>, CompileError> {
@@ -892,6 +892,20 @@ impl Materializer<'_> {
             self.owned_bytes = self
                 .owned_bytes
                 .saturating_add(annotation_owned_bytes(path));
+            if let Some(predicates) = path.peer_test() {
+                let label = self
+                    .bound
+                    .sources
+                    .source_label(annotation_source(path).unwrap_or(definition_span).source());
+                self.owned_bytes = self
+                    .owned_bytes
+                    .saturating_add(size_of_val(predicates.as_ref()));
+                for predicate in predicates {
+                    self.owned_bytes = self
+                        .owned_bytes
+                        .saturating_add(super::nfa::predicate_owned_bytes(predicate, &label)?);
+                }
+            }
             if self.owned_bytes > self.limits.max_generated_owned_bytes() {
                 return Err(self.at(
                     annotation_source(path).unwrap_or(definition_span),
@@ -915,7 +929,7 @@ impl Materializer<'_> {
                 })
             };
             constraints.push(match path {
-                ParsedAnnotationConstraint::SpanPath { kind, nodes } => {
+                NamedAnnotationConstraint::SpanPath { kind, nodes } => {
                     BoundAnnotationConstraint::SpanPath {
                         kind: kind.clone(),
                         nodes: nodes
@@ -925,7 +939,7 @@ impl Materializer<'_> {
                             .collect::<Result<Box<[_]>, _>>()?,
                     }
                 }
-                ParsedAnnotationConstraint::Alternate {
+                NamedAnnotationConstraint::Alternate {
                     capture: (name, source),
                     properties,
                 } => BoundAnnotationConstraint::Alternate {
@@ -935,20 +949,25 @@ impl Materializer<'_> {
                     ),
                     properties: properties.clone(),
                 },
-                ParsedAnnotationConstraint::Relation { anchor, filter } => {
-                    BoundAnnotationConstraint::Relation {
-                        anchor: bind_span(anchor)?,
-                        filter: filter.clone(),
-                    }
-                }
-                ParsedAnnotationConstraint::SharedEntity {
+                NamedAnnotationConstraint::Relation {
+                    anchor,
+                    filter,
+                    peer_test,
+                } => BoundAnnotationConstraint::Relation {
+                    anchor: bind_span(anchor)?,
+                    filter: filter.clone(),
+                    peer_test: peer_test.clone(),
+                },
+                NamedAnnotationConstraint::SharedEntity {
                     anchor,
                     membership,
                     endpoint_name,
+                    peer_test,
                 } => BoundAnnotationConstraint::SharedEntity {
                     anchor: bind_span(anchor)?,
                     membership: *membership,
                     endpoint_name: endpoint_name.clone(),
+                    peer_test: peer_test.clone(),
                 },
             });
         }
@@ -1033,10 +1052,7 @@ impl Materializer<'_> {
                     &format!("duplicate count binding `${name}`"),
                 ));
             }
-            // Charged over the *resolved* set, so a `@name` term costs what
-            // its members cost rather than what its reference spells. That is
-            // the same accounting rule `[x in @S]` follows, and it is what
-            // keeps a large set behind a short reference inside the budget.
+            // Charge resolved label members rather than the reference spelling.
             let label_bytes = match &relation.labels {
                 RelationLabels::Any => 0,
                 RelationLabels::Listed(labels) => labels
@@ -1432,7 +1448,7 @@ impl Materializer<'_> {
                 DiagnosticCode::WhereCaptureUndefined,
                 &format!(
                     "`{clause}` operand `${name}` resolves to more than one \
-                     materialized capture; a constraint needs exactly one"
+                     materialized capture; a constraint requires exactly one"
                 ),
             )),
             None => {

@@ -1,22 +1,7 @@
-//! BCCWJ distribution reader: the pure value layer behind the `bccwj` corpus
-//! format.
+//! BCCWJ distribution reader over `C-XML/` zipped entries and `DOC/` context tables.
 //!
-//! A BCCWJ distribution is a directory holding two trees — `C-XML/` (zipped
-//! C-XML document entries) and `DOC/` (tab-separated context tables). The
-//! reader is split into a value layer and a lowering:
-//!
-//! - [`xml::parse_entry`] parses one C-XML entry into [`xml::BccwjDocument`]
-//!   values (paragraphs with tag sets and sentences). It is pure and total
-//!   over well-formed entries: a `&[u8]` in, a value out, no I/O.
-//! - [`metadata::BccwjMetadata`] is the join table over the `DOC/` context
-//!   tables, built once per stream.
-//! - [`discovery::BccwjInventory`] enumerates the zips and the context files
-//!   in byte-sorted order, and [`discovery::BccwEvents`] lowers documents to
-//!   [`super::CorpusEvent`]s over a caller-owned open handle.
-//!
-//! The `DOC/` context files are part of the *source identity* (they change
-//! what the reader emits for every document), so the seams observe them
-//! through `lingrep_corpus::SourceObservation`.
+//! The `DOC/` context tables affect emitted document metadata and therefore form part
+//! of the corpus source identity.
 
 pub mod discovery;
 pub mod metadata;
@@ -24,17 +9,11 @@ pub mod xml;
 
 pub use crate::corpus::zip::{zip_entries, zip_entry_names, zip_file_stat};
 
-/// The seam-facing reader values, re-exported so a consumer never reaches
-/// into the module layout.
 pub use discovery::{BccwEvents, BccwjInventory, BccwjMetadataLock, BccwjZip, basename_from_entry};
 pub use metadata::{BccwjBuildNotes, BccwjMetadata, DocMetadata, Sampling, Subcorpus};
 pub use xml::{BccwjDocument, parse_entry};
 
-/// Opens the zip container over an already-open handle, under the same
-/// container rules as the event stream.
-///
-/// The event stream opens its own container; this supports callers such as the
-/// differential harness that list and read entries directly.
+/// Opens a BCCWJ zip archive over an open file handle.
 pub fn open_zip_archive(
     file: std::fs::File,
 ) -> std::io::Result<zip::ZipArchive<std::io::BufReader<std::fs::File>>> {
@@ -72,13 +51,8 @@ use std::collections::BTreeMap;
 ///
 static NDC9_TSV: &str = include_str!("data/ndc9.tsv");
 
-/// The parsed NDC9 table, loaded once. The generator validates every row
-/// (one notation, one or more labels, no tabs or newlines, empty labels
-/// limited to the known heading gaps), so parsing cannot fail at run time;
-/// the defensive `if let` keeps this total without a panic path. Empty
-/// labels are preserved verbatim: the reference map carries them, and a
-/// genre value that equals a gap notation would otherwise derive a
-/// different `category`.
+/// Parsed NDC9 table; empty labels at heading gaps are preserved verbatim so
+/// gap notations derive the same `category` as the reference table.
 static NDC9: std::sync::LazyLock<BTreeMap<String, Vec<String>>> = std::sync::LazyLock::new(|| {
     NDC9_TSV
         .lines()
@@ -98,11 +72,8 @@ mod tests {
     #[test]
     fn the_checked_in_table_matches_the_pinned_shape() {
         assert_eq!(NDC9.len(), 12_387);
-        // The plan's spot checks: 913 expands to three labels, 91 to one.
         assert_eq!(NDC9["913"], vec!["日本文学", "小説", "物語"]);
         assert_eq!(NDC9["91"], vec!["日本文学（綱目）"]);
-        // A known heading gap carries an empty label verbatim (five fields,
-        // the third empty), matching the reference map exactly.
         assert_eq!(NDC9["440.14"].len(), 5);
         assert!(NDC9["440.14"][2].is_empty());
     }

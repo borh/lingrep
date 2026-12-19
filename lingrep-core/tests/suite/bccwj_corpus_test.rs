@@ -1,6 +1,6 @@
-//! The BCCWJ reader contract, driven through [`BccwEvents`] over a
-//! synthetic distribution. All text is self-authored (§2): no BCCWJ content
-//! is recorded in any tracked artifact.
+//! BCCWJ reader tests over synthetic, self-authored distributions.
+//!
+//! No BCCWJ corpus content is recorded in any tracked fixture.
 
 use std::fs::{self, File};
 use std::io::{self, Write};
@@ -10,13 +10,9 @@ use lingrep_core::corpus::TraversalLimits;
 use lingrep_core::corpus::bccwj::{BccwEvents, BccwjInventory, Sampling, Subcorpus, zip_file_stat};
 use lingrep_core::corpus::structured::{CorpusEvent, MetadataScalar, MetadataValue};
 
-/// The synthetic `Joined_info` table (20 columns per the reference,
-/// spec §3.2): row `one` (book, permission granted) and row `solo`
-/// (book review).
+/// Synthetic 20-column BCCWJ `Joined_info.txt` table with rows `one` and `solo`.
 const JOINED: &str = "a	b	c	d	e	f	g	h	i	j	k	l	m	n	o	p	q	r	s\none	book	題一		vol	resp	社一	2000	isbn	page							著一			LB\nsolo	book	題二		vol2	resp2	社二	2001	isbn2	page2							著二			PN\n";
 
-/// Writes a synthetic distribution (all text self-authored) with the given
-/// zips (logical name → entry name/XML pairs) and returns the root.
 fn distribution(zips: &[(&str, &[(&str, &str)])]) -> tempfile::TempDir {
     let dir = tempfile::tempdir().expect("tempdir");
     let doc = dir.path().join("DOC");
@@ -70,8 +66,6 @@ fn collect(events: &mut BccwEvents) -> Vec<CorpusEvent> {
         .collect()
 }
 
-/// The metadata the synthetic `one` row derives at `fixed` sampling — the
-/// exact object shape `DocMetadata::to_json` emits for it.
 fn row_metadata_one_fixed() -> Vec<(String, MetadataValue)> {
     let scalar = |value: &str| MetadataValue::Scalar(MetadataScalar::String(value.to_owned()));
     let mut values = vec![
@@ -105,8 +99,6 @@ fn row_metadata_one_fixed() -> Vec<(String, MetadataValue)> {
 
 #[test]
 fn a_two_zip_distribution_streams_documents_in_inventory_order() {
-    // One FIXED and one VARIABLE zip; the entries mix coded and uncoded
-    // wrapper tags to pin the D2 projection at the stream level.
     let speech = "<article><speech><paragraph><sentence><orth>引用文。</orth></sentence></paragraph></speech></article>";
     let plain =
         "<article><paragraph><sentence><orth>本文。</orth></sentence></paragraph></article>";
@@ -135,7 +127,6 @@ fn a_two_zip_distribution_streams_documents_in_inventory_order() {
         ]
     );
 
-    // Zip one (FIXED): plain paragraph, no coded tags → empty labels.
     let mut events = open_events(dist.path(), "C-XML/FIXED/PN/PN.zip");
     let fixed = collect(&mut events);
     assert_eq!(
@@ -165,9 +156,6 @@ fn a_two_zip_distribution_streams_documents_in_inventory_order() {
         ]
     );
 
-    // Zip two (VARIABLE): the coded `speech` survives, the uncoded
-    // `article`/`paragraph` wrappers do not; paragraph metadata stays
-    // empty.
     let mut events = open_events(dist.path(), "C-XML/VARIABLE/LB/LB.zip");
     let variable = collect(&mut events);
     let starts: Vec<_> = variable
@@ -200,7 +188,6 @@ fn the_stream_is_deterministic_across_runs() {
 
 #[test]
 fn a_missing_basename_fails_naming_zip_and_entry() {
-    // The table rows are `one` and `solo`; the entry yields basename `two`.
     let xml = "<article><paragraph><sentence><orth>文。</orth></sentence></paragraph></article>";
     let dist = distribution(&[("C-XML/FIXED/LB/LB.zip", &[("LBa/two.xml", xml)])]);
     let mut events = open_events(dist.path(), "C-XML/FIXED/LB/LB.zip");

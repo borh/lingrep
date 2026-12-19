@@ -204,7 +204,7 @@ impl SourceMetadataProjection {
         matches!(self.divisions, DivisionSelection::Selected(_))
     }
 
-    /// Projects selected values under their actual owners, preserving division identities.
+    /// Projects selected values under their owners and preserves division identities.
     pub fn project(
         &self,
         document: &Metadata,
@@ -397,8 +397,8 @@ impl MetadataValue {
 }
 
 impl MetadataScalar {
-    /// The text a `--where` comparison or membership test compares with its
-    /// literal, so the string `"1"` and the number `1` compare equal.
+    /// Returns the text that a `--where` comparison compares against its literal,
+    /// so string `"1"` and number `1` compare equal.
     #[must_use]
     pub fn comparison_text(&self) -> String {
         match self {
@@ -421,11 +421,8 @@ impl MetadataScalar {
 
 /// Types a JSON object as document metadata.
 ///
-/// Public because it is the **single** typing rule for both execution paths.
-/// The direct reader types frontmatter here; a prepared artifact stores the
-/// same object as `document_metadata.metadata_json` and must type it
-/// identically, or a `--where` clause would mean two different things
-/// depending on how the corpus was read.
+/// Both direct frontmatter readers and prepared-artifact `document_metadata.metadata_json`
+/// loaders use this rule so `--where` evaluates identically on both paths.
 ///
 /// # Errors
 ///
@@ -601,22 +598,9 @@ pub struct AdmittedSentence {
     pub metadata: Metadata,
 }
 
-/// `Sentence` is far larger than its sibling variants and is not boxed.
-///
-/// `clippy::large_enum_variant` fires when the largest variant exceeds the
-/// second largest by more than 200 bytes, and `AdmittedSentence` sat exactly
-/// at that boundary once `BoundTokenSentence` gained character offsets — so
-/// the next small field added anywhere inside it would fail the lint on a file
-/// its author never touched. The lint's own remedy is boxing, which reaches
-/// roughly nine production sites plus `lingrep-corpus`'s suites and a bench, and
-/// buys one heap allocation per sentence on a path that moves an event per
-/// sentence through the reader iterators. That cost has not been measured, so
-/// the variant stays unboxed until it is. Allowed here rather than raising
-/// `enum-variant-size-threshold` in `clippy.toml`, which would weaken the lint
-/// for every other enum in the workspace to answer a fact about this one.
 #[allow(
     clippy::large_enum_variant,
-    reason = "moving the sentence inline beats one allocation per sentence on the streaming path"
+    reason = "Sentence variant stays inline while boxing cost on the streaming path is unmeasured"
 )]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AdmittedCorpusEvent {
@@ -680,8 +664,8 @@ struct DivisionNesting {
     last_reader_division: Option<u64>,
 }
 
-/// Open divisions and division observations, with the [`StructuralContext`]
-/// they form memoized until either changes.
+/// Open divisions and division observations, with their [`StructuralContext`]
+/// memoized until either changes.
 #[derive(Default)]
 struct ActiveStructure {
     divisions: BTreeMap<DivisionId, (Arc<Division>, usize)>,
@@ -768,10 +752,8 @@ impl ActiveStructure {
 struct Scoped {
     clause: ScopeClause,
     counts: ScopeCounts,
-    /// The current document's metadata, retained **only** while its outcome is
-    /// [`DocumentOutcome::RequiresSentences`]. A metadata-only clause therefore
-    /// never clones a document's frontmatter, which is the common case and the
-    /// one every run took before section scope existed.
+    /// Retained only while the current document's outcome is
+    /// [`DocumentOutcome::RequiresSentences`].
     document_metadata: Metadata,
 }
 
@@ -793,7 +775,7 @@ impl<I> AdmittedCorpus<I> {
         }
     }
 
-    /// Restricts the stream to documents the clause admits.
+    /// Restricts the stream to documents that `clause` admits.
     #[must_use]
     pub fn with_scope(mut self, clause: ScopeClause) -> Self {
         self.scope = Some(Scoped {
@@ -982,10 +964,7 @@ impl<I> AdmittedCorpus<I> {
                 self.structure.start_document();
                 if let Some(scoped) = &mut self.scope {
                     self.outcome = scoped.clause.evaluate_document(&metadata);
-                    // A document that reaches sentence evaluation is admitted
-                    // at document grain: it was *in scope*, whether or not any
-                    // of its sentences turn out to be. The two grains can
-                    // diverge, and the report records each grain separately.
+                    // Documents reaching sentence evaluation are counted as admitted at document grain.
                     scoped.counts.record_document(match self.outcome {
                         DocumentOutcome::Decided(verdict) => verdict,
                         DocumentOutcome::RequiresSentences => Verdict::Admitted,

@@ -1,8 +1,5 @@
 #![allow(clippy::unwrap_used)]
-//! Scope applied at direct-input sentence admission.
-//!
-//! The runner-side skip lives in `execution_runner`, beside the partitioner
-//! helpers it needs.
+//! Scope filtering during direct-input sentence admission.
 
 use lingrep_core::corpus::{AdmittedCorpus, AdmittedCorpusEvent, CorpusEvent, metadata_from_json};
 use lingrep_core::scope::ScopeClause;
@@ -35,8 +32,6 @@ fn events(documents: &[(serde_json::Value, &[&str])]) -> Vec<std::io::Result<Cor
 
 #[test]
 fn a_direct_scope_skip_consumes_no_sentence_id() {
-    // Ordinals compact, exactly like the empty-line skip on the line above the
-    // scope skip. A skipped sentence has never consumed an id on this path.
     let corpus = AdmittedCorpus::new(
         events(&[
             (serde_json::json!({"year": "2005"}), &["古い"] as &[&str]),
@@ -111,7 +106,7 @@ fn an_unscoped_reader_admits_every_document_and_counts_nothing_as_excluded() {
     assert_eq!(
         corpus.into_parts().1,
         lingrep_core::corpus::ScopeCounts::default(),
-        "an unscoped run tallies no scope counts"
+        "an unscoped run records zero scope counts"
     );
 }
 
@@ -126,8 +121,6 @@ fn a_partially_read_document_returns_counts_through_its_last_read() {
     )
     .with_scope(ScopeClause::parse("@document.year >= 2010").unwrap());
 
-    // Document start, paragraph start, then two sentences — stopping before
-    // the paragraph and document ever close.
     for _ in 0..4 {
         corpus.next().unwrap().unwrap();
     }
@@ -150,8 +143,6 @@ fn a_closed_document_is_counted_before_reading_the_next_document() {
     )
     .with_scope(ScopeClause::parse("@document.year >= 2010").unwrap());
 
-    // Document start, paragraph start, two sentences, paragraph end, document
-    // end: the first document is complete.
     for _ in 0..6 {
         corpus.next().unwrap().unwrap();
     }

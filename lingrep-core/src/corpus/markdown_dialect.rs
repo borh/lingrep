@@ -38,7 +38,7 @@ static SIGNIFICANCE_MARK: LazyLock<Regex> = LazyLock::new(|| {
 pub enum DivLine {
     Open(BTreeSet<String>),
     Close,
-    /// A colon fence the dialect does not define. Never silently ignored.
+    /// A colon fence that the dialect does not define; causes a parse error.
     Malformed,
 }
 
@@ -61,17 +61,11 @@ pub fn strip_attribute_spans(line: &str) -> String {
     ATTRIBUTE_SPAN.replace_all(line, "").into_owned()
 }
 
-/// Classify a colon fence.
+/// Classifies a colon fence line (`:::+`).
 ///
-/// A fence opens only when its remainder is exactly one attribute span naming
-/// at least one class. Anything else structural-looking is `Malformed`: opening
-/// on `::: nonsense` would swallow the line and shift the div depth silently.
-///
-/// "Exactly one span" is checked against the whole remainder, not just its
-/// first and last byte. `{.a} {.b}` opens and closes with braces but is two
-/// spans, and `parse_classes` reads only the first, so accepting it would
-/// open with `{a}` and drop `.b` silently. It is not valid pandoc; unioning the
-/// two would be a guess, and this dialect rejects rather than guesses.
+/// Returns [`DivLine::Open`] only when the remainder after the colons is a single
+/// attribute span containing at least one `.class`; returns [`DivLine::Close`] for a
+/// bare fence and [`DivLine::Malformed`] for any other trailing content.
 pub fn parse_div(line: &str) -> Option<DivLine> {
     let colons = line
         .chars()
@@ -80,8 +74,6 @@ pub fn parse_div(line: &str) -> Option<DivLine> {
     if colons < 3 {
         return None;
     }
-    // `colons` counts leading `:` characters; each is one ASCII byte, so the
-    // byte offset equals the char count and is a char boundary.
     #[expect(
         clippy::string_slice,
         reason = "`colons` counts leading ASCII ':' bytes, a char boundary"
@@ -90,7 +82,6 @@ pub fn parse_div(line: &str) -> Option<DivLine> {
     if rest.is_empty() {
         return Some(DivLine::Close);
     }
-    // The one span `parse_classes` will read must be the whole remainder.
     let Some(span) = ATTRIBUTE_SPAN.find(rest) else {
         return Some(DivLine::Malformed);
     };
@@ -109,8 +100,6 @@ pub fn parse_heading(line: &str) -> Option<(usize, BTreeSet<String>)> {
         .chars()
         .take_while(|character| *character == '#')
         .count();
-    // `level` counts leading `#` characters; each is one ASCII byte, so the
-    // byte offset equals the char count and is a char boundary.
     #[expect(
         clippy::string_slice,
         reason = "`level` counts leading ASCII '#' bytes, a char boundary"
@@ -126,12 +115,10 @@ pub fn parse_heading(line: &str) -> Option<(usize, BTreeSet<String>)> {
     Some((level, parse_classes(heading)))
 }
 
-/// The raw HTML form opening this line, if the dialect rejects it.
+/// Returns the opening raw HTML construct on `line` if rejected by the dialect.
 ///
-/// Covers element openers and closers, declarations, processing instructions
-/// and CDATA — every raw block form except comments, which are skipped
-/// elsewhere. Autolinks (`<https://…>`, `<a@b.c>`) are prose: an element name
-/// is followed by whitespace, `>`, or `/`, never `:` or `@`.
+/// Covers element openers and closers, declarations, processing instructions, and
+/// CDATA, excluding `<!-- ... -->` comments and autolinks (`<https://...>`, `<a@b.c>`).
 pub fn raw_html_form(line: &str) -> Option<&str> {
     if line.starts_with("<!--") {
         return None;
@@ -146,9 +133,6 @@ pub fn raw_html_form(line: &str) -> Option<&str> {
         let end = declaration
             .find(|character: char| !character.is_ascii_alphabetic())
             .unwrap_or(declaration.len());
-        // `declaration` is the line after `<!`; its first `end` bytes are all
-        // ASCII alphabetic (the `find` above stops at the first non-letter),
-        // so byte `2 + end` is a char boundary and `line[1]` is `!`.
         #[expect(
             clippy::string_slice,
             reason = "`<!` plus `end` ASCII alphabetic bytes ends on a char boundary"
@@ -161,8 +145,6 @@ pub fn raw_html_form(line: &str) -> Option<&str> {
     let end = rest
         .find(|character: char| !character.is_ascii_alphanumeric() && character != '-')
         .unwrap_or(rest.len());
-    // The first `end` bytes of `rest` are all ASCII alphanumeric or `-` (the
-    // `find` above stops at the first other byte), so `end` is a char boundary.
     #[expect(
         clippy::string_slice,
         reason = "`end` is the length of a run of ASCII tag-name bytes"
@@ -171,8 +153,7 @@ pub fn raw_html_form(line: &str) -> Option<&str> {
     if tag.is_empty() || !tag.starts_with(|c: char| c.is_ascii_alphabetic()) {
         return None;
     }
-    // An autolink continues with `:` or `@`; an HTML tag does not.
-    // `end` is the length of the ASCII tag-name run above, a char boundary.
+    // Autolinks continue with `:` or `@` rather than whitespace, `>`, or `/`.
     #[expect(
         clippy::string_slice,
         reason = "`end` is the length of a run of ASCII tag-name bytes"
@@ -184,19 +165,10 @@ pub fn raw_html_form(line: &str) -> Option<&str> {
     }
 }
 
-/// Classify a fence opener on an **already left-trimmed** line.
+/// Classifies a backtick or tilde code fence opener on a left-trimmed line.
 ///
-/// Indentation is the caller's business, and both fence predicates take the
-/// line the same way. They must: an opener that its own closer cannot close
-/// swallows every line between them, and the reader has no way to notice: an
-/// opener given a trimmed line and a closer given a raw one would open an
-/// 8-space fence and never close it.
-///
-/// A fence is a fence at any indentation. CommonMark stops recognizing one past
-/// 3 spaces because at 4 it becomes an *indented code block*, but this dialect
-/// does not model indented code blocks, so that rule has nothing to separate
-/// here and its only effect would be to leak the fence and its contents into
-/// the corpus as prose. "Fenced code is skipped" holds unconditionally instead.
+/// Matches fences regardless of original indentation; pass left-trimmed lines
+/// to both `opens_fence` and [`closes_fence`].
 pub fn opens_fence(trimmed: &str) -> Option<(char, usize)> {
     let marker = trimmed.chars().next()?;
     if !matches!(marker, '`' | '~') {
@@ -219,8 +191,8 @@ pub(super) fn closes_display_math(trimmed: &str) -> bool {
     trimmed.trim_end().ends_with("$$")
 }
 
-/// Whether an already left-trimmed line closes an open fence. Takes its line
-/// exactly as `opens_fence` does; see there.
+/// Reports whether a left-trimmed line closes a code fence opened with `marker`
+/// and `minimum_length`.
 pub fn closes_fence(trimmed: &str, marker: char, minimum_length: usize) -> bool {
     let Some((found_marker, length)) = opens_fence(trimmed) else {
         return false;
@@ -323,9 +295,6 @@ fn recover_known_conversion_artifacts(line: &str) -> String {
     let line = SI_NOTATION
         .replace_all(&line, |captures: &regex::Captures<'_>| {
             let notation = captures.get(0).expect("whole regex capture").as_str();
-            // `SI_NOTATION` matches `<si…>`, so the capture starts with ASCII
-            // `<` and ends with ASCII `>`, making both slice ends char
-            // boundaries and the capture at least 3 bytes long.
             #[expect(
                 clippy::string_slice,
                 reason = "SI_NOTATION capture begins with ASCII '<' and ends with ASCII '>'"
@@ -407,15 +376,7 @@ fn recover_known_conversion_artifacts(line: &str) -> String {
         .into_owned()
 }
 
-/// The two structural label carriers, tracked independently.
-///
-/// Divs and heading sections are separate structures; neither contains the
-/// other. Both are bounded by document depth, never by document length.
-///
-/// `active` is cached rather than rebuilt per line: the reference corpus has
-/// 26,132 prose lines against ~2,634 structure lines — roughly 10:1 — and this
-/// is the pre-tokenization streaming path. (Under this dialect one prose line
-/// is one sentence, so the prose-line count is the permissive sentence total.)
+/// Tracks active section labels from open Pandoc divs and the heading hierarchy independently.
 #[derive(Debug, Default)]
 pub struct LabelStacks {
     divs: Vec<BTreeSet<String>>,
@@ -429,8 +390,7 @@ impl LabelStacks {
         self.refresh();
     }
 
-    /// Close the innermost div. Returns `false` when nothing was open, which
-    /// the caller reports as an error rather than absorbing.
+    /// Closes the innermost div, returning `false` if no div is open.
     pub fn close_div(&mut self) -> bool {
         let closed = self.divs.pop().is_some();
         if closed {
@@ -456,30 +416,11 @@ impl LabelStacks {
         self.refresh();
     }
 
-    /// Labels in force: every open div, plus the nearest labeled ancestor
-    /// heading.
+    /// Returns labels currently in force: all open divs plus the nearest labeled ancestor heading.
     pub fn active(&self) -> &BTreeSet<String> {
         &self.active
     }
 
-    /// Heading resolution takes the nearest *labeled* ancestor. Not the most
-    /// recent heading: 506 corpus headings carry no class and would reset the
-    /// section to nothing. Not the union of ancestors either: heading level is
-    /// an unreliable section-semantics signal here, so union would hold labels
-    /// active together that are not jointly in force. 246 labeled headings
-    /// across 42 of the 100 documents sit under another labeled heading, and 7
-    /// of those nest a bibliography under the conclusion, across 6 documents.
-    /// A bibliography is
-    /// not part of the conclusion, so union would label every bibliography line
-    /// `conclusion` and `--md-include-sections conclusion` would pull in the
-    /// references.
-    ///
-    /// A heading class sometimes names the section it introduces and sometimes
-    /// names the heading's own text, and nothing here can tell which: this
-    /// stack is a pure structure over whatever classes it is handed. The reader
-    /// resolves that upstream, filtering the caller-declared self-labels out of
-    /// a heading's classes before the push, so a class that reaches here always
-    /// labels the section beneath it. See `DEFAULT_SELF_LABELS`.
     fn refresh(&mut self) {
         let mut labels: BTreeSet<String> = self.divs.iter().flatten().cloned().collect();
         if let Some((_, classes)) = self
@@ -494,36 +435,17 @@ impl LabelStacks {
     }
 }
 
-/// Labels seen in the input, shared with the caller for typo diagnostics.
-///
-/// A [`MarkdownDiagnostics`] sink wraps this so a caller can inject one per
-/// stream and read what labels the reader observed, without the reusable
-/// reader configuration owning mutable state.
+/// Shared set of labels observed during a stream for unused-label diagnostics.
 pub type ObservedLabels = Arc<Mutex<BTreeSet<String>>>;
 
-/// Heading classes that describe the heading's own text rather than the
-/// section it introduces. Declared, not inferred: the corpus offers no
-/// structural signal — `results` (214 headings, 0 divs) and `title` (133, 0)
-/// are indistinguishable by carrier, level, or frequency.
+/// Default heading classes that describe the heading itself rather than the section below it.
 pub const DEFAULT_SELF_LABELS: &str = "title,subtitle";
 pub const DEFAULT_MAX_FRONTMATTER_BYTES: usize = 128 * 1024;
 /// Schema revision for the canonical Markdown reader-tag encoding.
 pub const MARKDOWN_READER_SCHEMA_REVISION: u32 = 13;
 const MARKDOWN_READER_TAG_DOMAIN: &[u8] = b"lingrep-core/markdown-reader-tag";
 
-/// Append a label set to `encoded`: the label count, then each label's byte
-/// length followed by its bytes.
-///
-/// Length prefixes are what make the encoding injective. Three label sets feed
-/// one hash, so the encoding must recover which set each label came from, and a
-/// separator can only do that while it cannot appear in the data. Labels are
-/// opaque and arbitrary — `--md-self-labels` and `--md-*-sections` are free-form
-/// strings and `parse_labels` only splits on `,` and trims, so `[`, `]`, `=` and
-/// newlines all reach here verbatim. A label spelling a separator would shift a
-/// following field into a preceding one and collide two readings onto one cache.
-/// A length says how many bytes to consume without consulting them, so no label
-/// content can forge a boundary. `BTreeSet` iterates sorted, so construction
-/// order cannot change the result.
+/// Encodes `labels` with little-endian u64 count and byte-length prefixes in sorted order.
 fn encode_labels(encoded: &mut Vec<u8>, labels: &BTreeSet<String>) {
     encoded.extend_from_slice(&(labels.len() as u64).to_le_bytes());
     for label in labels {
@@ -532,44 +454,32 @@ fn encode_labels(encoded: &mut Vec<u8>, labels: &BTreeSet<String>) {
     }
 }
 
-/// How a Markdown corpus is *read*: which labelled sections are admitted,
-/// which heading classes propagate, and whether converter artifacts are
-/// recovered. Configuration only — it never owns observed labels, so a
-/// reusable config can stream many documents without one stream's labels
-/// leaking into another's diagnostics.
+/// Reusable configuration for reading a Markdown corpus dialect stream.
 ///
-/// The labels a stream observes are written into a per-stream
-/// [`MarkdownDiagnostics`] sink the caller injects at the streaming boundary;
-/// see [`read_markdown_events`] and the `stream_input_*` functions.
+/// Observed section labels are written into a per-stream [`MarkdownDiagnostics`] sink
+/// passed to [`read_markdown_events`] so the configuration holds no mutable state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MarkdownReaderConfig {
     pub policy: SectionPolicy,
-    /// Heading classes that label only their own heading. Empty is legal: it
-    /// means every heading class introduces a section.
+    /// Heading classes that label only their own heading. Empty means every heading class introduces a section.
     pub self_labels: BTreeSet<String>,
     recover_conversion_artifacts: bool,
     max_frontmatter_bytes: usize,
 }
 
-/// The labels one stream observed, injected per stream so a reusable
-/// [`MarkdownReaderConfig`] never carries mutable state across streams.
+/// Per-stream sink recording section labels observed during reading.
 ///
-/// The caller retains its own clone; the reader writes into the shared
-/// `Arc<Mutex<…>>`, and the caller reads
-/// [`MarkdownDiagnostics::observed_labels`] after the stream completes. Two
-/// sinks do not implement `PartialEq`: the identity of a sink is not the
-/// accumulated content, and a sink is a write-target rather than a value.
+/// Callers retain a clone and read [`Self::observed_labels`] after the stream finishes.
 #[derive(Debug, Clone, Default)]
 pub struct MarkdownDiagnostics(ObservedLabels);
 
 impl MarkdownDiagnostics {
-    /// The labels this sink has recorded so far.
+    /// Returns the labels recorded by this sink.
     pub fn observed_labels(&self) -> BTreeSet<String> {
         self.0.lock().expect("observed labels lock").clone()
     }
 
-    /// Records one label this stream observed. The Markdown dialect and the
-    /// BCCWJ reader both feed the same unused-label report through this.
+    /// Records one observed label for unused-label diagnostics.
     pub fn observe_label(&self, label: &str) {
         self.0
             .lock()
@@ -613,40 +523,16 @@ impl MarkdownReaderConfig {
         self
     }
 
-    /// An opaque discriminator for the corpus this reader configuration
-    /// produces, for use as part of a token cache key: two configurations that
-    /// could emit different sentences from one file must not share a cache.
+    /// Returns a nonzero hash identifying the semantic configuration of this reader.
     ///
-    /// Every semantic field that can move a line into or out of a successful
-    /// emitted corpus must reach the tag: the policy decides which labelled
-    /// sections are admitted; the self-label set decides which heading classes
-    /// propagate, and so which lines the policy ever sees; recovery decides
-    /// whether lines carrying converter artifacts are read at all or rejected.
-    /// Two runs differing only in any one of them read two different corpora,
-    /// and each omission has already served one run's cache to the other.
-    ///
-    /// `max_frontmatter_bytes` is excluded from semantic identity. As a
-    /// resource guard, a value can reject a document, but two sufficiently
-    /// large values that both complete emit the same corpus and must select the
-    /// same reader and analysis identities.
-    ///
-    /// A method, not a free function taking the parts: this is the mechanism the
-    /// omissions above came from. Computed from loose arguments away from the
-    /// struct, a field could be added to `MarkdownReaderConfig` and never reach
-    /// the key — which is exactly how `recover_conversion_artifacts` arrived.
-    /// The destructure below is load-bearing for the same reason: it names
-    /// every field with no `..` rest pattern, so a new field is a compile error
-    /// here and someone must decide whether it changes what is read.
-    ///
-    /// The schema domain and revision are always encoded. A changed reader
-    /// schema therefore cannot silently claim a cache produced by an older
-    /// interpretation of the same source bytes.
+    /// Covers `policy`, `self_labels`, `recover_conversion_artifacts`, and
+    /// [`MARKDOWN_READER_SCHEMA_REVISION`]; excludes `max_frontmatter_bytes` because
+    /// resource limits do not alter emitted sentences on a completed read.
     pub fn reader_tag(&self) -> u64 {
         self.reader_tag_at(MARKDOWN_READER_SCHEMA_REVISION)
     }
 
-    /// [`Self::reader_tag`] as reader schema `revision` encoded it, for
-    /// recognising an artifact an earlier ling built.
+    /// Computes [`Self::reader_tag`] using an explicit schema `revision`.
     #[must_use]
     pub fn reader_tag_at(&self, revision: u32) -> u64 {
         let Self {
@@ -660,13 +546,8 @@ impl MarkdownReaderConfig {
         let mut encoded = Vec::new();
         encoded.extend_from_slice(MARKDOWN_READER_TAG_DOMAIN);
         encoded.extend_from_slice(&revision.to_le_bytes());
-        // A fixed-width leading field, so it cannot be confused with the
-        // length-prefixed label data that follows it.
         encoded.push(u8::from(*recover_conversion_artifacts));
-        // `None` ("admit every label") and `Some(empty)` ("admit nothing") are
-        // opposite readings carrying no labels to tell them apart, so the variant is
-        // marked rather than inferred: the stream then holds a fixed three fields
-        // whichever variant this is, and stays decodable without knowing the policy.
+        // Distinguish `include = None` (admit all) from `Some(empty)` (admit none).
         match include {
             None => encoded.push(0u8),
             Some(include) => {
@@ -678,16 +559,13 @@ impl MarkdownReaderConfig {
         encode_labels(&mut encoded, self_labels);
 
         let tag = xxh3_64(&encoded);
-        // Zero means the historical untagged reader at the cache boundary.
-        // xxh3 does not promise a nonzero output, so reserve it explicitly.
+        // Zero is reserved for untagged caches.
         if tag == 0 { 1 } else { tag }
     }
 }
 
+/// Active multiline construct and the 1-based line that opened it.
 #[derive(Debug, Clone, Copy)]
-/// Every non-`Body` variant carries the line that opened it, so a block cannot
-/// be entered without recording where — the alternative, a line field alongside
-/// `block`, can drift out of step with it and go unnoticed.
 enum Block {
     Frontmatter {
         opened_at: usize,
@@ -707,9 +585,6 @@ enum Block {
 }
 
 impl Block {
-    /// The construct this block is waiting to have terminated and the line that
-    /// opened it, or `None` for `Body` — the one state in which the input may
-    /// legitimately end.
     fn unterminated(self) -> Option<(&'static str, usize)> {
         match self {
             Block::Frontmatter { opened_at } => Some(("YAML frontmatter", opened_at)),
@@ -771,19 +646,10 @@ struct DialectIterator<R: BufRead> {
     table: Option<PipeTable>,
     block: Block,
     stacks: LabelStacks,
-    /// Currently open divs, outermost first, mirroring `stacks`' div stack.
-    ///
-    /// Kept here rather than in `LabelStacks` because that stack is a pure
-    /// structure over the classes it is handed — the same decision that keeps
-    /// self-labels out of it. Opening line and division ordinal are stream
-    /// provenance, not labels: they would be threaded through `open_div` and
-    /// ignored by `refresh`/`active`, earning the type nothing, while the
-    /// provenance they need already lives here.
+    /// Open divs (outermost first), parallel to `stacks`.
     open_divs: Vec<OpenDiv>,
     next_division_id: u64,
     config: MarkdownReaderConfig,
-    /// The per-stream sink the reader writes observed labels into. Never shared
-    /// with `config`, so the reusable configuration carries no mutable state.
     diagnostics: MarkdownDiagnostics,
     line_number: usize,
     phase: StreamPhase,
@@ -842,8 +708,7 @@ pub struct SentenceLine {
     pub text: String,
 }
 
-/// Reads one document as [`read_markdown_events`] does and returns the
-/// sentences [`AdmittedCorpus`] admits from it, in order, with their lines.
+/// Reads a Markdown document and returns admitted sentences with their 1-based source lines.
 pub fn read_markdown_sentence_lines<R: BufRead>(
     reader: R,
     config: MarkdownReaderConfig,
@@ -953,20 +818,8 @@ impl<R: BufRead> DialectIterator<R> {
         Ok(false)
     }
 
-    /// Report structure left open when the input ends. Emitted once.
-    ///
-    /// `Block::Body` is the only legitimate terminal state: every other block
-    /// swallows the lines that follow it, so ending inside one means the rest
-    /// of the document was silently discarded. That is reported ahead of the
-    /// div depth, because an unterminated block is what makes the depth
-    /// untrustworthy — a `:::` inside an unclosed fence was never counted, so
-    /// the depth is a symptom and the open block is the cause.
-    ///
-    /// Both name the line that opened the structure, not the line the input ran
-    /// out on: "at end of input" is where the reader noticed, never where the
-    /// fault is. For divs that is the *outermost* open one, which together with
-    /// the count bounds the suspect region to [that line, end of input] — the
-    /// innermost bounds nothing, since the rest opened earlier and unnamed.
+    /// Reports any unclosed block or div using its opening line (preferring unclosed
+    /// blocks over divs), or closes the document.
     fn finish(&mut self) -> Option<io::Result<CorpusEvent>> {
         if self.phase == StreamPhase::Drained {
             return self.queued_event().map(Ok);
@@ -1116,8 +969,6 @@ impl<R: BufRead> DialectIterator<R> {
                 minimum_length,
                 ..
             } => {
-                // Trimmed, exactly as the opener was: the two sides classifying
-                // a fence differently is what swallows documents.
                 if closes_fence(line.trim_start(), marker, minimum_length) {
                     self.block = Block::Body;
                 }
@@ -1139,9 +990,6 @@ impl<R: BufRead> DialectIterator<R> {
             return Ok(None);
         }
 
-        // `content` is the line minus any comments that prefix it. It is what
-        // gets emitted, so the tail of a closed comment reaches the corpus
-        // instead of being dropped with the comment that preceded it.
         let mut content = line;
         let mut trimmed = content.trim_start();
         if trimmed.is_empty() {
@@ -1156,16 +1004,7 @@ impl<R: BufRead> DialectIterator<R> {
             ));
         }
 
-        // A comment is a prefix, not a licence to drop the rest of the line.
-        // Comments do not nest, so each ends at its *first* `-->`: scanning to
-        // the last would read `<!-- a --> 本文 <!-- b -->` as one comment and
-        // discard 本文 — the same silent drop, one line further along. Reducing
-        // one comment at a time also leaves a reopened comment visible to the
-        // next turn, so `<!-- a --> <!-- b` still opens the block.
-        //
-        // The tail falls through to the ordinary classification below rather
-        // than being emitted: a `:::` fence behind a comment is still a fence,
-        // and raw HTML behind one is still an error.
+        // Strip leading comments one at a time at the first `-->` so trailing prose or markup is still classified.
         while trimmed.starts_with("<!--") {
             let Some(end) = trimmed.find("-->") else {
                 self.table = None;
@@ -1174,8 +1013,6 @@ impl<R: BufRead> DialectIterator<R> {
                 };
                 return Ok(None);
             };
-            // `end` is `trimmed.find("-->")`, and `-->` is 3 ASCII bytes, so
-            // `end + 3` lands just past the marker on a char boundary.
             #[expect(
                 clippy::string_slice,
                 reason = "`end` is a char boundary and '-->' is 3 ASCII bytes"
@@ -1189,10 +1026,6 @@ impl<R: BufRead> DialectIterator<R> {
             content = trimmed;
         }
 
-        // Recovery normalizes what the comment loop left, not the raw line: the
-        // innards of a stripped comment must not decide whether the surviving
-        // tail is recoverable. It runs before `raw_html_form` because that is
-        // the rejection it exists to pre-empt.
         let recovered;
         let (content, trimmed) = if self.config.recover_conversion_artifacts {
             recovered = recover_known_conversion_artifacts(content);
@@ -1295,13 +1128,7 @@ impl<R: BufRead> DialectIterator<R> {
             return Ok(None);
         }
 
-        // A heading labels the section it introduces. It is structure, not a
-        // sentence, so it updates the stacks and yields nothing.
-        //
-        // Self-labels are filtered out before the push: they describe the
-        // heading's own text, which is never emitted, so propagating them would
-        // label the whole section beneath with something that names nothing.
-        // `LabelStacks` stays a pure structure and never learns the concept.
+        // Filter self-labels before pushing so they do not propagate to following sentences.
         if let Some((level, classes)) = parse_heading(trimmed) {
             self.table = None;
             self.observe(&classes);
@@ -1310,8 +1137,6 @@ impl<R: BufRead> DialectIterator<R> {
                 .cloned()
                 .collect();
             self.stacks.push_heading(level, introduces);
-            // `level` comes from `parse_heading`'s count of leading ASCII '#'
-            // on the same `trimmed`, so it is a char boundary.
             #[expect(
                 clippy::string_slice,
                 reason = "`level` counts leading ASCII '#' bytes of `trimmed`"
@@ -1413,20 +1238,10 @@ mod reader_tag_tests {
         labels(DEFAULT_SELF_LABELS)
     }
 
-    /// A label set built without going through `parse_labels`' comma split, so a
-    /// test can name a label containing whatever bytes it likes.
     fn raw_labels<const N: usize>(names: [&str; N]) -> BTreeSet<String> {
         names.iter().map(|name| (*name).to_owned()).collect()
     }
 
-    /// The tag of a *strict* reading — conversion-artifact recovery off — which
-    /// is the reading every aliasing test below is written under.
-    ///
-    /// Recovery is named in the helper rather than left to a default, because
-    /// the whole point of the change this helper serves is that the tag is a
-    /// function of a whole `MarkdownReaderConfig`. A helper spelled `tag(policy,
-    /// self_labels)` would hide the third field the same way the free function
-    /// did, and the next field would hide behind it too.
     fn strict_tag(policy: SectionPolicy, self_labels: BTreeSet<String>) -> u64 {
         let options = MarkdownReaderConfig::with_self_labels(policy, self_labels);
         assert!(
@@ -1436,7 +1251,6 @@ mod reader_tag_tests {
         options.reader_tag()
     }
 
-    /// The same reading with conversion-artifact recovery on.
     fn recovering_tag(policy: SectionPolicy, self_labels: BTreeSet<String>) -> u64 {
         MarkdownReaderConfig::with_self_labels(policy, self_labels)
             .recover_conversion_artifacts()
@@ -1515,10 +1329,7 @@ mod reader_tag_tests {
         for variant in variants {
             assert_ne!(baseline, variant);
         }
-        assert_ne!(
-            baseline, 0,
-            "zero is reserved for the historical untagged reader"
-        );
+        assert_ne!(baseline, 0, "zero is reserved for untagged caches");
     }
 
     #[test]
@@ -1615,9 +1426,6 @@ mod reader_tag_tests {
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(64))]
 
-        // Differential, not injectivity: the finite generator uses eight literal
-        // labels with at most three labels per field and compares the production
-        // tag to an independently assembled canonical byte encoding.
         #[test]
         fn bounded_reader_tags_match_the_canonical_encoding(
             include in prop_oneof![Just(None), bounded_label_set().prop_map(Some)],
@@ -1670,7 +1478,6 @@ mod primitive_tests {
         let cases = [
             ("見出し {.methods}", "見出し "),
             ("x {.a .b} y", "x  y"),
-            // Non-dot braces are mathematics, not structure.
             ("値は {ij} です", "値は {ij} です"),
             ("{T \\to \\infty}", "{T \\to \\infty}"),
         ];
@@ -1687,7 +1494,6 @@ mod primitive_tests {
             (":::::", Some(DivLine::Close)),
             ("::", None),
             ("普通の文です。", None),
-            // Structural-looking garbage must be loud, not shift div depth.
             ("::: nonsense", Some(DivLine::Malformed)),
             ("::: {#id}", Some(DivLine::Malformed)),
             ("::: {.a} trailing", Some(DivLine::Malformed)),
@@ -1699,26 +1505,16 @@ mod primitive_tests {
 
     #[test]
     fn a_div_fence_with_several_attribute_spans_is_malformed_not_half_read() {
-        // `parse_classes` reads only the first span, so `::: {.a} {.b}` opened
-        // with `{a}` and dropped `.b` silently. It is not valid pandoc, so
-        // it is rejected; unioning the classes would be a guess, and this
-        // parser avoids guessing.
         assert!(matches!(
             parse_div("::: {.a} {.b}"),
             Some(DivLine::Malformed)
         ));
 
-        // The single-span fence — the only form the corpus contains — is
-        // untouched: one span covering the whole remainder still opens.
         assert!(matches!(parse_div("::: {.a}"), Some(DivLine::Open(_))));
         assert!(matches!(parse_div("::: {.a .b}"), Some(DivLine::Open(_))));
 
         assert!(matches!(parse_div("::: x{.a}"), Some(DivLine::Malformed)));
 
-        // A `}` inside an attribute value ends the span early, so the remainder
-        // is no longer one span even though it opens `{` and closes `}`. Pandoc
-        // would accept it; this dialect does not define it, and it now says so
-        // instead of opening with a half-read class list.
         assert!(matches!(
             parse_div("::: {.a name=\"x}y\"}"),
             Some(DivLine::Malformed)
@@ -1746,7 +1542,6 @@ mod primitive_tests {
             ("<?xml version=\"1.0\"?>", Some("?")),
             ("<![CDATA[x]]>", Some("![CDATA[")),
             ("<!-- TABLE REMOVED START -->", None),
-            // Autolinks and ordinary prose are not HTML blocks.
             ("<https://example.com/a>", None),
             ("<user@example.com>", None),
             ("普通の文です。", None),
@@ -1759,8 +1554,6 @@ mod primitive_tests {
 
     #[test]
     fn inline_text_joins_events_into_one_unit() {
-        // The reader this replaces emitted one unit per Text event, shattering
-        // sentences: two sentences became six units.
         assert_eq!(
             inline_text("これは**強調**された文です。"),
             "これは強調された文です。"
@@ -1793,10 +1586,6 @@ mod primitive_tests {
             assert_eq!(closes_fence(input, '`', 3), expected, "{input:?}");
         }
 
-        // The invariant, not an example of it: whatever opens must close. When
-        // the two disagreed, the lines between an opener and the closer that
-        // could not close it vanished with no diagnostic. Both take the trimmed
-        // line, so indentation cannot make them diverge.
         for indentation in ["", " ", "   ", "        "] {
             let fence = format!("{indentation}```");
             let trimmed = fence.trim_start();
@@ -1820,13 +1609,6 @@ mod stack_tests {
 
     #[test]
     fn closing_a_div_keeps_a_label_an_enclosing_div_still_carries() {
-        // `refresh` rebuilds `active` from the divs that remain, so a label two
-        // divs share survives the inner one closing. Subtracting the closed
-        // div's classes instead would drop `figure` here while still passing
-        // `nested_divs_union_their_classes`, whose labels are disjoint. The
-        // cache exists for throughput, which is exactly the pressure that
-        // invites an incremental rewrite — so the property is pinned, not left
-        // correct-by-construction.
         let mut stacks = LabelStacks::default();
         stacks.open_div(labels("figure"));
         stacks.open_div(labels("caption,figure"));
@@ -1843,7 +1625,6 @@ mod stack_tests {
 
     #[test]
     fn classless_subheadings_inherit_the_nearest_labeled_ancestor() {
-        // 506 corpus headings carry no class; they must not reset the section.
         let mut stacks = LabelStacks::default();
         stacks.push_heading(2, labels("methods"));
         stacks.push_heading(3, labels(""));
@@ -1852,9 +1633,6 @@ mod stack_tests {
 
     #[test]
     fn a_level_one_title_does_not_label_the_whole_document() {
-        // {.title} sits on 120 level-1 headings. Union-of-ancestors would make
-        // every line in those papers a `title` line, and the default policy
-        // would discard the paper.
         let mut stacks = LabelStacks::default();
         stacks.push_heading(1, labels("title"));
         assert_eq!(*stacks.active(), labels("title"));
@@ -1972,11 +1750,6 @@ mod reader_tests {
 
     #[test]
     fn recovery_normalizes_the_comment_tail_and_not_the_raw_line() {
-        // Comment stripping runs first and recovery normalizes what it left.
-        // Recovering from the raw line instead would resurrect the stripped
-        // comment: the tail is re-derived from bytes that still contain it, and
-        // the comment reaches the corpus as prose. Nothing else pins the order
-        // of these two — they were written independently and meet only here.
         assert_eq!(
             read_recovering("<!-- FIGURE REMOVED --> <sup>1</sup> 本文です。\n"),
             ["1 本文です。"]
@@ -1985,8 +1758,6 @@ mod reader_tests {
 
     #[test]
     fn a_comment_tail_that_recovery_empties_is_not_emitted() {
-        // `<br>` recovers to a space, so this line has no prose left once the
-        // comment is stripped. It must yield nothing rather than a blank line.
         assert_eq!(read_recovering("<!-- c --> <br>\n"), Vec::<String>::new());
     }
 
@@ -2376,18 +2147,12 @@ mod reader_tests {
 
     #[test]
     fn prose_after_a_closing_comment_is_not_dropped() {
-        // The line closed its comment and the tail was thrown away with it, so
-        // this yielded []. A comment is a prefix, not a licence to drop a line.
         let markdown = "<!-- TABLE REMOVED --> 本文です。\n";
         assert_eq!(read_all(markdown, permissive()), ["本文です。"]);
     }
 
     #[test]
     fn a_comment_tail_is_classified_not_emitted_blind() {
-        // A `:::` fence hiding behind a comment tail is still a fence, and the
-        // heading behind one still labels its section. Emitting the tail as
-        // prose would put structure in the corpus — a worse failure than the
-        // drop being fixed.
         let fence = "<!-- x --> ::: {.abstract}\n要旨です。\n:::\n";
         assert_eq!(read_all(fence, permissive()), ["要旨です。"]);
 
@@ -2407,22 +2172,15 @@ mod reader_tests {
 
     #[test]
     fn a_line_that_closes_and_reopens_a_comment_stays_open() {
-        // The reopened comment has no `-->` of its own on this line, so the
-        // block must still open; otherwise `hidden` leaks into the corpus.
         let markdown = "前です。\n<!-- a --> <!-- b\nhidden\n-->\n後です。\n";
         assert_eq!(read_all(markdown, permissive()), ["前です。", "後です。"]);
     }
 
     #[test]
     fn a_comment_ends_at_its_first_close_not_its_last() {
-        // Comments do not nest: each ends at its own `-->`. Scanning to the
-        // LAST `-->` on the line would treat everything up to it as one comment
-        // and silently drop the prose between two of them — the very defect
-        // this pair of tests exists to close.
         let between = "<!-- a --> 本文です。 <!-- b -->\n";
         assert_eq!(read_all(between, permissive()), ["本文です。 "]);
 
-        // Chained comments before the prose reduce one at a time.
         let chained = "<!-- a --> <!-- b --> 本文です。\n";
         assert_eq!(read_all(chained, permissive()), ["本文です。"]);
     }
@@ -2447,7 +2205,6 @@ mod reader_tests {
 
     #[test]
     fn a_fence_closes_however_the_two_sides_are_indented() {
-        // The mixed case: over-indented opener, flush closer.
         let markdown = "前です。\n\n        ```\nlet hidden = 1;\n```\n\n後です。\n";
         assert_eq!(read_all(markdown, permissive()), ["前です。", "後です。"]);
     }
@@ -2481,7 +2238,7 @@ mod reader_tests {
     #[test]
     fn raw_html_blocks_are_a_loud_error() {
         let error = read("前です。\n<div>\nhidden\n</div>\n", permissive())
-            .expect_err("raw HTML must not be silently skipped");
+            .expect_err("raw HTML must be rejected");
         assert!(
             error
                 .to_string()
@@ -2524,10 +2281,7 @@ mod reader_tests {
     }
 
     #[test]
-    fn an_unclosed_block_error_names_the_line_that_opened_it() {
-        // "at end of input" names the fault but not its site. In a truncated
-        // 500-line paper that is a hunt rather than a fix. The line that opened
-        // the block is the site; the line the input ran out on is not.
+    fn an_unclosed_block_error_reports_its_opening_line() {
         let error =
             read("本文です。\n\n```rust\ncode\n", permissive()).expect_err("unclosed fence");
         let message = error.to_string();
@@ -2537,9 +2291,7 @@ mod reader_tests {
     }
 
     #[test]
-    fn an_unclosed_frontmatter_error_names_the_line_that_opened_it() {
-        // The likeliest real case: a truncated download. Frontmatter can only
-        // open on line 1, so reporting the *last* line read would say "line 3".
+    fn an_unclosed_frontmatter_error_reports_its_opening_line() {
         let error =
             read("---\ntitle: X\n本文です。\n", permissive()).expect_err("unclosed frontmatter");
         let message = error.to_string();
@@ -2550,7 +2302,7 @@ mod reader_tests {
     }
 
     #[test]
-    fn an_unclosed_comment_error_names_the_line_that_opened_it() {
+    fn an_unclosed_comment_error_reports_its_opening_line() {
         let error = read("前です。\n<!--\nhidden\n", permissive()).expect_err("unclosed comment");
         let message = error.to_string();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
@@ -2560,7 +2312,7 @@ mod reader_tests {
     }
 
     #[test]
-    fn an_unclosed_div_error_names_the_line_that_opened_it() {
+    fn an_unclosed_div_error_reports_its_opening_line() {
         let error = read("::: {.caption}\n図です。\n", permissive()).expect_err("unclosed div");
         let message = error.to_string();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
@@ -2569,11 +2321,7 @@ mod reader_tests {
     }
 
     #[test]
-    fn an_unclosed_div_error_names_the_outermost_open_div() {
-        // Two are open, so the choice is observable. The outermost is named:
-        // with the count, it bounds the suspect region to [line 3, EOF], which
-        // contains every one of the open openers. The innermost bounds nothing
-        // — the others opened before it, at unnamed lines.
+    fn an_unclosed_div_error_reports_the_outermost_open_div() {
         let markdown = "本文です。\n\n::: {.outer}\n::: {.inner}\n図です。\n";
         let error = read(markdown, permissive()).expect_err("two unclosed divs");
         let message = error.to_string();
@@ -2587,8 +2335,6 @@ mod reader_tests {
 
     #[test]
     fn closing_an_inner_div_still_reports_the_outer_opening_line() {
-        // The tracked opening lines must pop with the stack and from the same
-        // end: closing `.inner` must retire line 2, not line 1.
         let markdown = "::: {.outer}\n::: {.inner}\n図です。\n:::\n";
         let error = read(markdown, permissive()).expect_err("outer div never closed");
         let message = error.to_string();
@@ -2602,10 +2348,6 @@ mod reader_tests {
 
     #[test]
     fn an_open_block_is_reported_ahead_of_a_div_it_hides() {
-        // Precedence, restated with line numbers. The `::: {.inner}` on line 4
-        // is inside the fence and was never counted, so the div depth is a
-        // symptom; the fence is the cause. The named line is the fence's (3),
-        // not the unclosed `.caption` div's (1).
         let markdown = "::: {.caption}\n\n```rust\n::: {.inner}\ncode\n";
         let error = read(markdown, permissive()).expect_err("unclosed fence");
         let message = error.to_string();
@@ -2616,7 +2358,6 @@ mod reader_tests {
 
     #[test]
     fn a_well_formed_document_still_ends_cleanly() {
-        // Guard against over-triggering: normal input must not error.
         let markdown = "---\ntitle: X\n---\n\n本文です。\n\n::: {.caption}\n図です。\n:::\n";
         assert_eq!(read_all(markdown, permissive()), ["本文です。", "図です。"]);
     }
@@ -2639,10 +2380,6 @@ mod reader_tests {
 
     #[test]
     fn a_self_label_does_not_propagate_to_the_section_below_it() {
-        // {.title} sits on 133 headings and zero divs. It describes the heading's
-        // own text, which is never emitted — so it must label nothing beneath it.
-        // Propagating it discarded 1,127 lines across 77 of 100 papers, abstracts
-        // included, whenever `title` was excluded.
         let markdown = "# 論文題目 {.title}\n\n::: {.abstract}\n要旨です。\n:::\n";
         let policy = SectionPolicy::new(None, SectionPolicy::parse_labels("title"));
         assert_eq!(read_all(markdown, policy), ["要旨です。"]);
@@ -2673,7 +2410,6 @@ mod reader_tests {
 
     #[test]
     fn the_self_label_set_is_caller_declared_not_hardcoded() {
-        // The vocabulary is open: a corpus may name its self-labels anything.
         let markdown = "# 見出し {.banner}\n\n本文です。\n";
         let config = MarkdownReaderConfig::with_self_labels(
             SectionPolicy::new(None, SectionPolicy::parse_labels("banner")),
@@ -2692,8 +2428,6 @@ mod reader_tests {
 
     #[test]
     fn a_div_class_is_never_treated_as_a_self_label() {
-        // Self-labels describe headings. A div bounds real content, so the same
-        // name on a div must still exclude that content.
         let markdown = "::: {.title}\n題目です。\n:::\n\n本文です。\n";
         let policy = SectionPolicy::new(None, SectionPolicy::parse_labels("title"));
         assert_eq!(read_all(markdown, policy), ["本文です。"]);
@@ -2704,18 +2438,11 @@ mod reader_tests {
         let markdown = "# 論文題目 {.title}\n\n本文です。\n";
         let policy =
             SectionPolicy::new(Some(SectionPolicy::parse_labels("title")), BTreeSet::new());
-        // `title` never labels an emitted line, so an include list naming only
-        // `title` admits nothing.
         assert_eq!(read_all(markdown, policy), Vec::<String>::new());
     }
 
     #[test]
     fn declaring_no_self_labels_lets_every_heading_class_introduce_a_section() {
-        // The caller's declaration replaces the shipped default rather than
-        // accreting onto it: `DEFAULT_SELF_LABELS` is an opinion, not a floor.
-        // Pairs with `a_heading_carrying_only_self_labels_leaves_the_section_
-        // unlabeled` — same input and include list, opposite outcome — so the
-        // self-label set is isolated as the only cause.
         let markdown = "# 論文題目 {.title}\n\n本文です。\n";
         let config = MarkdownReaderConfig::with_self_labels(
             SectionPolicy::new(Some(SectionPolicy::parse_labels("title")), BTreeSet::new()),
@@ -2734,10 +2461,6 @@ mod reader_tests {
 
     #[test]
     fn a_heading_mixing_a_self_label_and_a_section_label_keeps_the_section_label() {
-        // The filter removes only the declared self-labels. `{.title .methods}`
-        // does not occur in the reference corpus — title/subtitle are always solo
-        // there — so nothing else pins this. It is the property that makes
-        // filtering safe, and an unpinned safety property is an assumption.
         let markdown = "# 見出し {.title .methods}\n\n本文です。\n";
         let policy = SectionPolicy::new(
             Some(SectionPolicy::parse_labels("methods")),

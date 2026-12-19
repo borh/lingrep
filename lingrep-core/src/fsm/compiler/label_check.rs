@@ -100,6 +100,11 @@ pub(super) fn literal_errors(
                 }
             }
         }
+        for constraint in definition.annotation_constraints() {
+            for predicate in constraint.peer_test().into_iter().flatten() {
+                collect_predicate(predicate, &mut literals);
+            }
+        }
         let location = bound.sources.location(definition.span);
         for (attribute, literal, authored) in literals {
             let Some(declaration) = in_file

@@ -1,17 +1,8 @@
-//! Cost of scope conditioning at direct-input sentence admission.
+//! Benchmarks scope conditioning during direct sentence admission.
 //!
-//! This isolates the direct-ingestion path, where metadata-only scope is
-//! evaluated per document and section scope per sentence. Performance bars and
-//! measurements live in `docs/PERFORMANCE_REQUIREMENTS.md`.
-//!
-//! The metadata-only bar matters most. A clause naming no section does not
-//! use the section-scope pass, so a regression in that bar means the two-pass
-//! split is wrong, not slow, and has no optimization remedy.
-//!
-//! The three original cases isolate the reader: they drive `AdmittedCorpus`
-//! directly and count admitted sentences, so tokenization is not in the
-//! measurement.
-//!
+//! All cases drive `AdmittedCorpus` directly without tokenization.
+//! Metadata-only clauses evaluate per document and section clauses evaluate per
+//! sentence; performance bars live in `docs/PERFORMANCE_REQUIREMENTS.md`.
 
 #[cfg(not(target_env = "msvc"))]
 #[global_allocator]
@@ -25,13 +16,9 @@ use std::hint::black_box;
 const DOCUMENTS: u64 = 100;
 const SENTENCES_PER_DOCUMENT: u64 = 100;
 
-/// 10,000 sentences over 100 documents, half of them from 2013 and half from
-/// 2005, so a `year >= 2010` clause admits exactly half.
-///
-/// Sentences alternate between the `methods` and `results` labels, so
-/// `@section in {methods, results}` admits *every* sentence. That isolates the
-/// per-sentence evaluation cost from the skip's saving, which would otherwise
-/// flatter the number.
+/// Builds the fixture so `year >= 2010` admits half of the documents and
+/// `@section in {methods, results}` admits every sentence to measure
+/// per-sentence evaluation cost without skip savings.
 fn corpus_events(labelled: bool) -> Vec<std::io::Result<CorpusEvent>> {
     let mut events = Vec::new();
     for document in 0..DOCUMENTS {
@@ -88,8 +75,7 @@ fn admission(criterion: &mut Criterion) {
     let unlabelled = corpus_events(false);
     let mut group = criterion.benchmark_group("scope_admission");
 
-    // Keep an unlabelled comparison point: otherwise label construction becomes
-    // fixture cost in the unscoped measurement.
+    // Baseline without sentence labels to separate cloning labels from scope evaluation.
     group.bench_function("unscoped_unlabelled", |bencher| {
         bencher.iter(|| {
             let corpus = AdmittedCorpus::new(unlabelled.iter().map(clone_event));
@@ -134,9 +120,8 @@ fn admission(criterion: &mut Criterion) {
     group.finish();
 }
 
-/// The reader consumes owned events, and the corpus is built once outside the
-/// timed region, so each iteration clones. The clone is identical across all
-/// three cases and so cancels out of the comparison.
+/// Each iteration clones a prebuilt fixture event because `AdmittedCorpus`
+/// consumes owned events; the four labelled cases incur identical clone cost.
 fn clone_event(event: &std::io::Result<CorpusEvent>) -> std::io::Result<CorpusEvent> {
     match event {
         Ok(event) => Ok(event.clone()),

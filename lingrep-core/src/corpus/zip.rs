@@ -1,9 +1,7 @@
-//! ZIP container values shared by the archive readers.
+//! Shared ZIP container utilities for archive-backed corpus readers.
 //!
-//! Two formats ship as ZIP archives and need the same two facts about a
-//! container: which entries it holds, in one deterministic order, and whether
-//! the file that was hashed is still the file being parsed. Both derivations
-//! live here so the BCCWJ and Soranoha readers cannot disagree about either.
+//! Provides deterministic byte-sorted entry listing and file-stat snapshots
+//! for detecting archive modification between hashing and parsing.
 
 use std::fs::{self, File};
 use std::io::{self, Read, Seek};
@@ -36,11 +34,11 @@ pub(crate) fn zip_file_stat_from_metadata(metadata: &fs::Metadata) -> ZipFileSta
     }
 }
 
-/// Stat one open handle for the ZIP-integrity comparison.
+/// Captures file metadata from an open handle for end-of-stream integrity checks.
 ///
 /// # Errors
 ///
-/// When the handle cannot be stat-ed.
+/// Returns an error if `file.metadata()` fails.
 pub fn zip_file_stat(file: &File) -> io::Result<ZipFileStat> {
     Ok(zip_file_stat_from_metadata(&file.metadata()?))
 }

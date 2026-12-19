@@ -64,7 +64,6 @@ impl StateMachineData {
         self.push(from, TransitionLabel::epsilon(), to);
     }
 
-    /// Lowers `element` from `start`, returning the states it can end in.
     fn lower_element(&mut self, element: &PatternElement, start: usize) -> Vec<usize> {
         match element {
             PatternElement::And(elements) => {

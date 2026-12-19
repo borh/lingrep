@@ -2,8 +2,8 @@
 #![allow(clippy::panic)]
 //! `CompilerStats` reported for whole catalogs and builder registrations.
 //!
-//! `generated_owned_bytes` is left out: it charges `size_of` values, which
-//! change with the features a build enables.
+//! `generated_owned_bytes` is omitted because it depends on `size_of` values
+//! that vary with enabled Cargo features.
 
 use lingrep_core::fsm::{CompileLimits, CompilerStats, FsmBuilder, PatternSource, compile_catalog};
 use lingrep_core::testing::catalogs::tracked_catalog_sources;

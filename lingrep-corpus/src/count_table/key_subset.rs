@@ -10,8 +10,8 @@ use super::{
 };
 
 /// Exact equality on named scalar fields of a compound key: `$n.lemma = 坂`
-/// admits the key `{$n.lemma: 坂, …}` and not `{$n.lemma: 寺坂, …}`. Fields
-/// the predicate does not name are unrestricted.
+/// admits the key `{$n.lemma: 坂, …}` and not `{$n.lemma: 寺坂, …}`. Unnamed
+/// fields are unrestricted.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct KeyEquals {
     fields: Vec<(String, String)>,
@@ -32,7 +32,7 @@ pub enum KeyFieldError {
     ListField { pattern: String, field: String },
 }
 
-/// The occurrences of the entries a [`KeyEquals`] admits under a mask.
+/// Occurrences of the entries that a [`KeyEquals`] admits under a document mask.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct KeySubset {
     pub occurrences: u64,
@@ -58,8 +58,6 @@ impl KeyEquals {
         &self.fields
     }
 
-    /// Whether every named field of `group` equals its value. A group that
-    /// is not a compound key, or lacks a named field, is not admitted.
     fn admits(&self, pattern: &str, group: &Group<'_>) -> Result<bool, KeyFieldError> {
         let Group::Key(fields) = group else {
             return Ok(self.fields.is_empty());
@@ -81,12 +79,12 @@ impl KeyEquals {
 }
 
 impl CountTable {
-    /// The field names of `pattern`'s keys, in schema then field order;
-    /// empty for a pattern without entries or without compound keys.
+    /// Field names of `pattern`'s keys in schema then field order; empty when
+    /// `pattern` has no entries or no compound keys.
     ///
     /// # Errors
     ///
-    /// A corrupt table.
+    /// Returns an error if the table is corrupt or `pattern` is out of range.
     pub fn pattern_key_fields(&self, pattern: usize) -> Result<Vec<String>, CountTableError> {
         let mut schemas = BTreeSet::new();
         for entry in self.pattern_range(pattern)? {
@@ -109,13 +107,13 @@ impl CountTable {
         Ok(fields)
     }
 
-    /// Checks that every field `key` names is a field of `pattern`'s keys.
-    /// A pattern without entries has no fields to check, and its subset is
-    /// empty.
+    /// Checks that every field named by `key` exists on `pattern`'s keys.
+    /// Returns `Ok(Ok(()))` when `pattern` has no entries.
     ///
     /// # Errors
     ///
-    /// The outer error is the table's own; the inner one names the field.
+    /// Returns an outer error for table corruption and an inner
+    /// [`KeyFieldError`] for an unknown field.
     pub fn check_key_equals(
         &self,
         pattern: usize,
@@ -137,11 +135,12 @@ impl CountTable {
         Ok(Ok(()))
     }
 
-    /// Whether `entry` of `pattern` is in `key`'s subset.
+    /// Reports whether `entry` of `pattern` is admitted by `key`.
     ///
     /// # Errors
     ///
-    /// The outer error is the table's own; the inner one is a list field.
+    /// Returns an outer error for table corruption and an inner
+    /// [`KeyFieldError::ListField`] if a named field holds a list.
     pub fn key_admits(
         &self,
         pattern: usize,
@@ -155,14 +154,14 @@ impl CountTable {
         Ok(key.admits(self.pattern_name(pattern)?, &group))
     }
 
-    /// The occurrences, documents and entries of `pattern` under `mask`
-    /// whose keys `key` admits, summed over every entry before any ranking
-    /// or limit.
+    /// Sums occurrences, documents, and entries of `pattern` under `mask` whose
+    /// keys are admitted by `key`, across all entries before any ranking or limit.
     ///
     /// # Errors
     ///
-    /// The outer error is the table's own, including
-    /// [`CountTableError::Cancelled`]; the inner one names the field.
+    /// Returns an outer [`CountTableError`] for table corruption or cancellation
+    /// ([`CountTableError::Cancelled`]), and an inner [`KeyFieldError`] for an
+    /// invalid or list-valued field.
     pub fn key_subset(
         &self,
         pattern: usize,

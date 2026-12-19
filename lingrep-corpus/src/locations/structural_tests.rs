@@ -116,7 +116,7 @@ fn mapped_locations_provide_random_access_and_document_names() {
 }
 
 #[test]
-fn writer_rejects_new_document_ids_that_disagree_with_document_ordinal_order() {
+fn writer_rejects_new_document_ids_out_of_document_ordinal_order() {
     let directory = tempdir().unwrap();
     let path = directory.path().join("locations.v1");
     let mut writer = location_writer(&path);
@@ -249,9 +249,7 @@ fn mapped_sentence_detects_a_corrupt_payload_lazily() {
 }
 
 #[test]
-fn verifying_one_block_does_not_excuse_a_later_corrupt_one() {
-    // Two full blocks plus a remainder, so a block other than the first is
-    // reached and the last one is short.
+fn verifying_one_block_does_not_skip_verifying_a_later_corrupt_block() {
     const RECORDS_PER_BLOCK: u64 = 1024;
     let total = RECORDS_PER_BLOCK * 2 + 5;
     let directory = tempdir().unwrap();
@@ -264,8 +262,7 @@ fn verifying_one_block_does_not_excuse_a_later_corrupt_one() {
     }
     writer.finish(analysis(1)).unwrap();
 
-    // Corrupt one record inside the second block. 128 is the record section
-    // offset; the block's payload starts one block of records in.
+    // The record section starts at byte 128 with 24-byte records.
     let mut bytes = std::fs::read(&path).unwrap();
     let second_block_payload = 128 + usize::try_from(RECORDS_PER_BLOCK * 24).unwrap();
     bytes[second_block_payload + 40] ^= 1;
@@ -273,8 +270,6 @@ fn verifying_one_block_does_not_excuse_a_later_corrupt_one() {
     std::fs::write(&corrupt, bytes).unwrap();
 
     let mapped = MappedLocations::open(&corrupt, &analysis(1)).unwrap();
-    // Read every sentence of block 0 first, so the mapping has a verified block
-    // recorded before it ever reaches the corrupt one.
     for ordinal in 0..RECORDS_PER_BLOCK {
         assert_eq!(
             mapped.sentence(ordinal).unwrap().corpus_sentence_ordinal,
@@ -282,8 +277,6 @@ fn verifying_one_block_does_not_excuse_a_later_corrupt_one() {
         );
     }
     let requested = RECORDS_PER_BLOCK + 700;
-    // Entering block 1 anywhere must still verify it. Start away from its first
-    // record, since the checksum covers the block and not the record read.
     assert!(matches!(
         mapped.sentence(requested),
         Err(CorpusError::VerificationMismatch {

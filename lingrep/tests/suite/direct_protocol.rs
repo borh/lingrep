@@ -4735,6 +4735,122 @@ selected_reading := [lemma=来る & juman.posid=2 & juman.semantics=NIL & knp.fe
 }
 
 #[test]
+fn relation_and_entity_peers_test_the_head_word_of_their_far_span() {
+    let directory = TempDir::new().unwrap();
+    let input = directory.path().join("peers.conllu");
+    let output = directory.path().join("peers.lingcorpus");
+    let patterns = directory.path().join("peers.lx");
+    std::fs::write(
+        &input,
+        concat!(
+            "# sent_id = first\n",
+            r#"# lingrep_spans = [{"kind":"knp.base_phrase","start":0,"end":2,"head":0},{"kind":"knp.base_phrase","start":2,"end":3,"head":2}]"#,
+            "\n",
+            r#"# lingrep_relations = {"version":1,"edges":[],"entities":[{"entity":1,"span":0,"membership":"identity"}]}"#,
+            "\n1\t太郎\t太郎\t_\t_\t_\t_\t_\t_\t_\n2\tが\tが\t_\t_\t_\t_\t_\t_\t_\n3\t来た\t来る\t_\t_\t_\t_\t_\t_\t_\n\n",
+            "# sent_id = second\n",
+            r#"# lingrep_spans = [{"kind":"knp.base_phrase","start":0,"end":3,"head":1},{"kind":"knp.base_phrase","start":3,"end":5,"head":3},{"kind":"knp.base_phrase","start":5,"end":6,"head":5},{"kind":"knp.base_phrase","start":0,"end":3}]"#,
+            "\n",
+            r#"# lingrep_relations = {"version":1,"edges":["#,
+            r#"{"layer":"pas","label":"ヲ","source_span":2,"target":{"kind":"span","sentence":"second","span":0}},"#,
+            r#"{"layer":"pas","label":"ガ","source_span":2,"target":{"kind":"span","sentence":"first","span":0}},"#,
+            r#"{"layer":"pas","label":"ガ","source_span":2,"target":{"kind":"span","sentence":"second","span":1}},"#,
+            r#"{"layer":"pas","label":"ニ","source_span":2,"target":{"kind":"referent","referent":"著者"}},"#,
+            r#"{"layer":"pas","label":"デ","source_span":2,"target":{"kind":"span","sentence":"second","span":3}}"#,
+            r#"],"entities":[{"entity":1,"span":1,"membership":"identity"}]}"#,
+            "\n1\tその\tその\t_\t_\t_\t_\t_\t_\t_\n2\t本\t本\t_\t_\t_\t_\t_\t_\t_\n3\tを\tを\t_\t_\t_\t_\t_\t_\t_\n4\t彼\t彼\t_\t_\t_\t_\t_\t_\t_\n5\tが\tが\t_\t_\t_\t_\t_\t_\t_\n6\t読む\t読む\t_\t_\t_\t_\t_\t_\t_\n\n",
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        &patterns,
+        r#"
+object := (?<p> [lemma=読む]) where relation(pas, $p.head -["ヲ"]-> (?<arg> [lemma=本])).
+first_word := (?<p> [lemma=読む]) where relation(pas, $p.head -["ヲ"]-> (?<arg> [lemma=その])).
+earlier_subject := (?<p> [lemma=読む]) where relation(pas, $p.head -["ガ"]-> (?<arg> [lemma=太郎])).
+other_subject := (?<p> [lemma=読む]) where relation(pas, $p.head -["ガ"]-> (?<arg> [lemma!=太郎])).
+later_predicate := (?<a> [lemma=太郎]) where relation(pas, (?<pred> [lemma=読む]) -["ガ"]-> $a.head).
+author := (?<p> [lemma=読む]) where relation(pas, $p.head -["ニ" & referent=著者]-> _).
+reader := (?<p> [lemma=読む]) where relation(pas, $p.head -["ニ" & referent=読者]-> _).
+referent_word := (?<p> [lemma=読む]) where relation(pas, $p.head -["ニ"]-> (?<arg> [lemma=著者])).
+headless := (?<p> [lemma=読む]) where relation(pas, $p.head -["デ"]-> (?<arg> [lemma!=x])).
+headless_any := (?<p> [lemma=読む]) where relation(pas, $p.head -["デ"]-> (?<arg> [])).
+same_person := (?<a> [lemma=太郎]) where same_entity($a.head, (?<peer> [lemma=彼])).
+wrong_person := (?<a> [lemma=太郎]) where same_entity($a.head, (?<peer> [lemma=本])).
+"#,
+    )
+    .unwrap();
+    crate::support::build_corpus(&input, &output);
+    let query = |prepared: bool, scope: Option<&str>| {
+        let mut cmd = lingrep();
+        cmd.args(["--json", "matches", "--patterns"]).arg(&patterns);
+        if let Some(scope) = scope {
+            cmd.args(["--where", scope]);
+        }
+        if prepared {
+            cmd.arg("--corpus").arg(&output);
+        } else {
+            cmd.arg(&input);
+        }
+        let events = match_events(&cmd.assert().success().get_output().clone());
+        events
+            .iter()
+            .map(|event| {
+                let data = &event["data"];
+                serde_json::json!([data["pattern"], data["surface"], data["graph_bindings"]])
+            })
+            .collect::<Vec<_>>()
+    };
+    let span = |sentence: u64, span: u64| serde_json::json!({"kind": "span", "sentence_ordinal": sentence, "span_id": span});
+    let peer = |name: &str, endpoint: serde_json::Value| {
+        serde_json::json!([{
+            "name": name,
+            "binding_kind": "document",
+            "value": {"kind": "endpoint", "endpoint": endpoint},
+        }])
+    };
+    let matches = query(true, None);
+    assert_eq!(matches, query(false, None));
+    assert_eq!(
+        matches,
+        [
+            serde_json::json!(["later_predicate", "太郎", peer("pred", span(1, 2))]),
+            serde_json::json!(["same_person", "太郎", peer("peer", span(1, 1))]),
+            serde_json::json!(["author", "読む", null]),
+            serde_json::json!(["earlier_subject", "読む", peer("arg", span(0, 0))]),
+            serde_json::json!(["headless_any", "読む", peer("arg", span(1, 3))]),
+            serde_json::json!(["object", "読む", peer("arg", span(1, 0))]),
+            serde_json::json!(["other_subject", "読む", peer("arg", span(1, 1))]),
+        ]
+    );
+    let scope = Some("@sentence.sent_id = second");
+    let scoped = query(true, scope);
+    assert_eq!(scoped, query(false, scope));
+    assert_eq!(
+        scoped
+            .iter()
+            .map(|record| record[0].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["author", "headless_any", "object", "other_subject"]
+    );
+
+    std::fs::write(
+        &patterns,
+        "inflected := (?<p> []) where relation(pas, $p.head -[*]-> (?<arg> [unidic.cform=連用形])).\n",
+    )
+    .unwrap();
+    let check = lingrep()
+        .args(["check", "--schema", "conllu", "--patterns"])
+        .arg(&patterns)
+        .assert()
+        .success();
+    assert!(
+        String::from_utf8_lossy(&check.get_output().stdout)
+            .contains("unidic.cform — referenced by `inflected`")
+    );
+}
+
+#[test]
 fn native_shared_entities_find_transitive_peers_and_respect_scope() {
     let directory = TempDir::new().unwrap();
     let input = directory.path().join("mentions.conllu");

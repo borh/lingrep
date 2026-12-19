@@ -210,17 +210,17 @@ pub fn document_metadata(
     let Some(raw) = row.metadata_json.as_deref() else {
         return Ok(lingrep_core::corpus::Metadata::default());
     };
-    let refuse = |message: String| ScopeResolutionError {
+    let reject = |message: String| ScopeResolutionError {
         document_id: Some(row.document_id),
         message,
     };
     let value = serde_json::from_str::<serde_json::Value>(raw).map_err(|error| {
-        refuse(format!(
+        reject(format!(
             "stored document metadata is not valid JSON: {error}"
         ))
     })?;
     metadata_from_json(value, "prepared document metadata").map_err(|error| {
-        refuse(format!(
+        reject(format!(
             "stored document metadata is not valid metadata: {error}"
         ))
     })
@@ -228,7 +228,7 @@ pub fn document_metadata(
 
 #[derive(Debug)]
 pub enum PreparedScopeError {
-    /// The clause names `@section` and the artifact records no section label.
+    /// The clause references `@section` and the artifact records no section label.
     NoSectionLabels,
     Corpus(CorpusError),
     Resolution(ScopeResolutionError),
@@ -399,7 +399,7 @@ mod tests {
     }
 
     #[test]
-    fn the_admission_set_names_exactly_the_admitted_documents() {
+    fn the_admission_set_contains_exactly_the_admitted_documents() {
         let rows = vec![
             row(0, 0, 1, Some(r#"{"year": "2013"}"#)),
             row(7, 1, 1, Some(r#"{"year": "2005"}"#)),
@@ -413,7 +413,7 @@ mod tests {
     }
 
     #[test]
-    fn a_document_with_no_stored_metadata_is_a_missing_field_exclusion() {
+    fn a_document_without_stored_metadata_counts_as_missing_field_exclusion() {
         let clause = ScopeClause::parse("@document.year >= 2010").unwrap();
 
         let resolved =
@@ -423,7 +423,7 @@ mod tests {
     }
 
     #[test]
-    fn unparseable_stored_json_fails_the_run_and_names_the_document() {
+    fn unparseable_stored_json_fails_the_run_and_reports_the_document() {
         let clause = ScopeClause::parse("@document.year >= 2010").unwrap();
 
         let error = resolve_scope(
@@ -437,7 +437,7 @@ mod tests {
         assert_eq!(error.document_id, Some(DocumentId::new(4)));
         assert!(
             error.message.contains("metadata"),
-            "the failure must name what was malformed: {}",
+            "the failure must identify the malformed metadata: {}",
             error.message
         );
     }
@@ -535,7 +535,7 @@ mod tests {
     }
 
     #[test]
-    fn a_metadata_excluded_document_contributes_no_sentences_and_keeps_its_reason() {
+    fn a_metadata_excluded_document_contributes_no_sentences_and_retains_exclusion_reason() {
         let clause = ScopeClause::parse("@document.year >= 2010 & @section = methods").unwrap();
         let rows = vec![
             row(0, 0, 3, Some(r#"{"year":"2013"}"#)),
@@ -556,7 +556,7 @@ mod tests {
     }
 
     #[test]
-    fn a_document_with_no_metadata_still_answers_a_pure_section_clause() {
+    fn a_document_without_metadata_still_matches_a_pure_section_clause() {
         let clause = ScopeClause::parse("@section = methods").unwrap();
 
         let resolved = resolve_scope(

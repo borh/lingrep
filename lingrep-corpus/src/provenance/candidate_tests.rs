@@ -52,7 +52,7 @@ fn selected_layout_round_trips_exact_text_ranges_and_word_alignment() {
 }
 
 #[hegel::test(test_cases = 200, derandomize = true)]
-fn bounded_decode_agrees_with_unbounded_decode_exactly_within_the_raw_limit(tc: hegel::TestCase) {
+fn bounded_decode_matches_unbounded_decode_within_the_raw_limit(tc: hegel::TestCase) {
     use hegel::generators as g;
     let size = tc.draw(g::integers::<usize>()) % 4097;
     let character = char::from_u32(tc.draw(g::integers::<u32>())).unwrap_or('\0');

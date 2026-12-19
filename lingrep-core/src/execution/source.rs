@@ -105,12 +105,11 @@ impl SentenceLocation {
     }
 }
 
-/// The surface count key for a token span. Each observed source gap contributes
-/// one space. A multi-token key requires offsets on both sides of each boundary.
+/// Computes the surface count key for a token span, inserting one space per observed source gap.
+/// A multi-token key requires offsets on both sides of each boundary.
 ///
-/// The gap is [`source_space_before`](crate::token_match::source_space_before),
-/// the decision [`display_text`](crate::token_match::display_text) shows, so a
-/// key equals the displayed text of its span wherever a key exists.
+/// Uses [`source_space_before`](crate::token_match::source_space_before), matching the spacing
+/// produced by [`display_text`](crate::token_match::display_text).
 ///
 /// # Errors
 ///
@@ -286,7 +285,7 @@ pub enum ExecutionBatch {
 }
 
 impl ExecutionBatch {
-    /// A tokenized batch whose residency the executor must derive.
+    /// Creates a tokenized batch whose residency charges are computed by the executor.
     #[must_use]
     pub fn tokenized(sentences: Vec<ExecutionSentence<Vec<TokenInfo>>>) -> Self {
         Self::Tokenized {
@@ -295,11 +294,11 @@ impl ExecutionBatch {
         }
     }
 
-    /// A tokenized batch carrying the exact residency its source computed.
+    /// Creates a tokenized batch carrying precomputed residency charges.
     ///
-    /// The charges must be parallel to `sentences` and must equal what
-    /// [`estimate_token_info_bytes`](super::estimate_token_info_bytes) would
-    /// return for each; the executor validates the first and trusts the second.
+    /// `charges` must have the same length as `sentences` and match
+    /// [`estimate_token_info_bytes`](super::estimate_token_info_bytes) per sentence;
+    /// the executor validates the length and trusts the values.
     #[must_use]
     pub fn tokenized_with_charges(
         sentences: Vec<ExecutionSentence<Vec<TokenInfo>>>,
@@ -345,24 +344,14 @@ pub trait SentenceBatchSource {
         false
     }
 
-    /// Declares whether the executor may run this source one batch ahead of
-    /// publication, on its own thread.
+    /// Declares whether the executor may pull one batch ahead of publication on a dedicated thread.
     ///
-    /// Opting in costs one extra resident batch and lets a source that stops
-    /// early produce one batch nobody consumes. A source may say yes only if
-    /// **how far it read is not observable** — nothing it reports, and nothing
-    /// derived from it, may depend on the reader's position rather than on
-    /// what was published.
+    /// Opting in retains one additional batch and may pull one unconsumed batch on early stop.
+    /// Return `true` only when no reported metric or derived state depends on how far the source
+    /// read rather than what was published (for example, prepared-corpus sources qualify; direct
+    /// sources with `ObservedPrefix` accounting do not).
     ///
-    /// A prepared-corpus source qualifies: its scope universe is precomputed from
-    /// the whole artifact and stays `basis: Corpus` whether or not the run
-    /// stopped early. A direct source does not — it reports
-    /// `basis: ObservedPrefix`, whose counts are by definition whatever its
-    /// reader observed — and has little to gain, since its `next_batch` reads
-    /// lines while tokenization happens on the consumer side.
-    ///
-    /// Wrappers must delegate this alongside `next_batch` so that each source
-    /// retains its admission and accounting behavior. There is no default.
+    /// Wrapper implementations must delegate this method alongside `next_batch`.
     fn wants_lookahead(&self) -> bool;
 }
 
@@ -400,10 +389,8 @@ impl<S: SentenceBatchSource + ?Sized> SentenceBatchSource for &mut S {
     }
 }
 
-/// Returns the cache projection required by a compiled lingrep patterns run.
-///
-/// Matcher-observed attributes are supplemented with `orth`, which aggregate
-/// sinks use to render match and context surfaces.
+/// Returns the sorted, deduplicated cache projection required by `fsm`, always
+/// including `text` for rendering match and context surfaces.
 #[must_use]
 pub fn cached_run_attributes(fsm: &CompiledCatalog) -> Vec<AttributeKey> {
     let mut attributes = fsm.execution_attributes();

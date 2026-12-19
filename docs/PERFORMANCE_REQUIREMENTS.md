@@ -1,6 +1,6 @@
 # Performance and Functionality Requirements
 
-These are targets for the supported `CompiledCatalog` matcher and compressed
+These targets apply to the supported `CompiledCatalog` matcher and compressed
 V1 artifacts. If a change misses a target, record the measurement, trade-off,
 and plan. Use a fresh baseline on the same pinned workload.
 
@@ -42,8 +42,9 @@ separately.
 
 Throughput bars are per worker: pin the run to one core (`taskset -c N`, which
 also limits `ling` to one worker) and divide the corpus's token count by wall
-time. First-run throughput analyzes text during the run; prepared-artifact
-throughput reads a `ling corpus build` artifact.
+time. First-run throughput measures runs that analyze text during execution;
+prepared-artifact query throughput measures runs that read a `ling corpus build`
+artifact.
 
 Evaluate the memory row against the greater of the stated input multiple and
 the declared working-set budget.
@@ -52,14 +53,14 @@ the declared working-set budget.
 
 Preserve exact direct and prepared output parity for the same admitted source,
 analyzer identity, token schema, and catalog. Open lazily for queries and
-reserve complete component hashing for explicit verification. Matching a
-prepared corpus is held to the prepared-artifact throughput bar above. Keep
+reserve complete component hashing for explicit verification. Prepared-corpus
+matching must meet the prepared-artifact query throughput bar above. Keep
 the compressed token component below 25 bytes per token.
 
 ### N-gram lingrep patterns profile
 
 Use `ling summarize --patterns patterns/lexicon/ngrams.lx`. It covers orders one
-through five within sentence boundaries and inherits the CLI limits.
+through five within sentence boundaries and is subject to the CLI limits.
 
 #### Sentence-final lingrep patterns profile
 
@@ -120,10 +121,10 @@ and provides a correctness smoke case.
 2. Compare complete canonical output for all substantive catalogs in
    compressed V1 mode. Normalize only
    `lingrep::protocol::query::RUN_VARIANT_FIELDS`.
-3. For Tier 2, use at least three balanced blocks for the primary and each
+3. For Tier 2, use at least three balanced blocks for the primary catalog and each
    catalog in an affected runtime regime. Run at least one fresh-process
    pair on every other catalog.
-4. For Tier 3, use at least five balanced blocks on the primary and at least
+4. For Tier 3, use at least five balanced blocks on the primary catalog and at least
    three on each other substantive catalog.
 5. Resolve guardrails per catalog. An interval admitting a regression beyond
    its predeclared ceiling remains unresolved even if the mean passes.
@@ -163,7 +164,7 @@ Use the report's occupancy estimate before selecting a primary metric.
 The `matches` template measures record emission. The `summarize` template
 includes matching and publication without emitting every record. Both use
 the query/v2 parity check. Declare `--stream-output` when disk capacity
-requires it and the catalog has modest output. Hashing can pace wall time,
+requires it and the catalog has modest output. Hashing can determine wall time,
 so adjudication flags catalogs whose CPU interval excludes parity while
 their wall interval admits it. Keep the stream mode and hasher affinity in
 the seal.
@@ -182,7 +183,7 @@ just perf-work --baseline before.json
 The screen counts matcher and publication work by catalog. A timing run
 can establish lower costs even when the counts stay fixed. Use the
 prepared pipeline for decode allocations and the real command for output
-or queue measurements. Synthetic workloads serve characterization and
+or queue measurements. Use synthetic workloads for characterization and
 counted-work tests. Retention uses the catalog matrix above.
 [Campaign instructions and calibration](PERFORMANCE_GUIDE.md#native-campaigns-on-linux-and-macos)
 
@@ -268,8 +269,8 @@ Rendered HTML is capped at 2 MiB.
 
 Requests to read match context share the coordinator's scan permit and retain
 it through blocking decoding, including after request cancellation. No page
-loads an entire document or scans the corpus's document inventory. Oversized
-sentences receive placeholders and remain addressable by paging.
+request loads an entire document or scans the corpus's document inventory.
+Oversized sentences receive placeholders and remain addressable by paging.
 
 ### Permalinks
 

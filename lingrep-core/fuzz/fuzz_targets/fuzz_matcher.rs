@@ -4,8 +4,6 @@ use lingrep_core::fsm::{compile_catalog, CompileLimits, CompiledCatalog, Match, 
 use lingrep_core::token_match::TokenInfo;
 use std::sync::OnceLock;
 
-/// Pre-built compiled matchers for fuzzing.
-/// Using OnceLock for thread-safe lazy initialization
 static PATTERNS: OnceLock<[CompiledCatalog; 3]> = OnceLock::new();
 
 fn get_patterns() -> &'static [CompiledCatalog; 3] {
@@ -23,24 +21,19 @@ fn get_patterns() -> &'static [CompiledCatalog; 3] {
     })
 }
 
-/// Generate TokenInfo from fuzz input bytes
-/// Handles odd byte lengths by padding or truncating
 fn generate_tokens(data: &[u8]) -> Vec<TokenInfo> {
     let mut tokens = Vec::new();
 
-    // Each token needs at least 2 bytes (pos1 length, orth length)
     let chunk_size = 2;
     for chunk in data.chunks(chunk_size) {
         let mut token = TokenInfo::default();
 
-        // Use first byte as pos1 tag (cycle through common tags)
         if let Some(&byte) = chunk.first() {
             let pos_tags = ["NOUN", "VERB", "AUX", "ADJ", "PART"];
             let tag = pos_tags[byte as usize % pos_tags.len()];
             token.set_pos1(tag);
         }
 
-        // Use second byte as orth (generate a string)
         if let Some(&byte) = chunk.get(1) {
             let orth = format!("token_{}", byte);
             token.set_orth(orth);
@@ -52,18 +45,14 @@ fn generate_tokens(data: &[u8]) -> Vec<TokenInfo> {
     tokens
 }
 
-// Fuzzer for the compiled matcher.
-// Tests pattern matching with edge case token sequences
 fuzz_target!(|data: &[u8]| {
-    // Use first byte to select pattern, rest as token data
     if data.is_empty() {
         return;
     }
 
-    let pattern_idx = data[0] % 3; // Select from 3 pre-built patterns
+    let pattern_idx = data[0] % 3;
     let fsm = &get_patterns()[pattern_idx as usize];
 
-    // Generate tokens from remaining bytes
     let tokens = generate_tokens(&data[1..]);
 
     let (pattern, tags): (&str, &[u8]) = match pattern_idx {

@@ -94,7 +94,6 @@ impl DirectoryEntry {
 /// finish out of order.
 pub(crate) struct TokenWriter {
     schema: TokenSchema,
-    /// Shared with every in-flight encoder, which is why it is behind an `Arc`.
     full_projection: Arc<BoundProjection>,
     buffered: Vec<BoundTokenSentence>,
     buffered_upper_bound: u64,
@@ -110,7 +109,6 @@ fn block_encoders() -> usize {
     (cpus / 4).clamp(*BLOCK_ENCODERS.start(), *BLOCK_ENCODERS.end())
 }
 
-/// One block, encoded, compressed and checksummed, awaiting its turn.
 struct EncodedBlock {
     residency: Vec<u64>,
     stored: Vec<u8>,
@@ -120,12 +118,6 @@ struct EncodedBlock {
     checksum: [u8; 32],
 }
 
-/// Turns one complete block into the bytes and counts the writer will append.
-///
-/// Pure in its arguments, which is the whole reason it can run anywhere: it
-/// reads no writer state and advances no position. Everything order-dependent
-/// — where the bytes land, which sentences they cover — is decided by
-/// [`BlockRecorder::write`], on one thread, in order.
 fn encode_recorded_block(
     buffered: &[BoundTokenSentence],
     projection: &BoundProjection,
@@ -161,11 +153,8 @@ fn encode_recorded_block(
     })
 }
 
-/// One block on its way from an encoder to the writer.
 type PendingBlock = Receiver<Result<EncodedBlock, CorpusError>>;
 
-/// Owns every append-only output of the token component and advances them one
-/// block at a time.
 struct BlockRecorder {
     file: File,
     directory: BudgetedScratch,
@@ -177,7 +166,6 @@ struct BlockRecorder {
 }
 
 impl BlockRecorder {
-    /// Appends one encoded block to every output it owns.
     fn write(&mut self, block: EncodedBlock) -> Result<(), CorpusError> {
         for resident in &block.residency {
             self.residency.append(&resident.to_le_bytes())?;
@@ -199,10 +187,6 @@ impl BlockRecorder {
         Ok(())
     }
 
-    /// Writes the directory, the residency table, the footer and the header.
-    ///
-    /// This runs on the caller's thread after the recorder thread has been
-    /// joined, because it needs every block's contribution to be final.
     fn finish(mut self, analysis: AnalysisIdentity) -> Result<(), CorpusError> {
         let directory_offset = self.file.stream_position()?;
         self.directory.sync_all()?;
@@ -271,13 +255,6 @@ fn copy_table(
     Ok(())
 }
 
-/// The caller's end of the recorder thread.
-///
-/// A recording failure ends the thread, which disconnects the channel, so the
-/// next send fails. That is the only failure path: [`Self::send`] answers a
-/// disconnect by joining, which surfaces the error the recorder actually hit
-/// rather than a channel-shaped stand-in. No error is shared through a lock,
-/// because the thread's own return value already carries exactly one.
 struct RecorderHandle {
     blocks: Option<SyncSender<PendingBlock>>,
     thread: Option<JoinHandle<Result<BlockRecorder, CorpusError>>>,
@@ -290,10 +267,6 @@ impl RecorderHandle {
             .name("lingrep-block-recorder".into())
             .spawn(move || {
                 let mut recorder = recorder;
-                // Ordering is still inherent. The queue is FIFO and each entry
-                // is that block's own result channel, so waiting on the front
-                // one *is* waiting for the next block in sequence — there is no
-                // reorder buffer and no sequence number to get wrong.
                 for pending in jobs {
                     let encoded = pending
                         .recv()
@@ -315,7 +288,6 @@ impl RecorderHandle {
             .as_ref()
             .ok_or_else(|| invalid("block recorder is already finished"))?;
         if sender.send(block).is_err() {
-            // Disconnected means the recorder returned; join to learn why.
             self.join()?;
             return Err(invalid("block recorder stopped without reporting an error"));
         }
@@ -333,10 +305,7 @@ impl RecorderHandle {
 }
 
 impl Drop for RecorderHandle {
-    /// A `TokenWriter` dropped without `finish` — a cancelled or failed build —
-    /// must not leave the recorder thread holding the staging file. Dropping
-    /// the sender ends its loop; the join discards whatever it returns, because
-    /// the build that would have reported it is already over.
+    // Close the channel and join so staging cleanup does not race an open file handle.
     fn drop(&mut self) {
         drop(self.blocks.take());
         if let Some(thread) = self.thread.take() {
@@ -413,9 +382,6 @@ impl TokenWriter {
         })
     }
 
-    /// Takes the sentence by value because it is buffered until the block
-    /// flushes and every caller already owns it; borrowing would require a deep
-    /// clone.
     pub(crate) fn push_bound_sentence(
         &mut self,
         sentence: BoundTokenSentence,
@@ -473,9 +439,8 @@ impl TokenWriter {
         Ok((self.postings.take(), self.encoders))
     }
 
-    /// Hands the buffered block to the recorder. Returns as soon as the queue
-    /// accepts it, which is the whole point; the error a previous block hit
-    /// arrives here rather than at the block that caused it.
+    /// Enqueues the buffered block for encoding and recording; errors from
+    /// earlier blocks surface here or at `finish`.
     fn flush_block(&mut self) -> Result<(), CorpusError> {
         if self.buffered.is_empty() {
             return Ok(());
@@ -485,8 +450,6 @@ impl TokenWriter {
         let (encoded, pending) = sync_channel(1);
         let projection = Arc::clone(&self.full_projection);
         self.encoders.spawn(move || {
-            // A closed receiver means the writer is already gone, which the
-            // caller learns from its own send below.
             let _ = encoded.send(encode_recorded_block(&block, &projection));
         });
         self.recorder.send(pending)
@@ -1248,8 +1211,6 @@ pub struct PreparedWaveBatch<T> {
     pub blocks: Vec<T>,
 }
 
-/// One decompressed, checksum-verified and fully scanned block, the corpus
-/// ordinal of its first sentence, and the record offsets that scan found.
 struct LoadedBlock {
     first_sentence: u64,
     tables: yoke::Yoke<DecodedTables<'static>, Vec<u8>>,
@@ -1259,8 +1220,8 @@ struct LoadedBlock {
 pub struct PreparedSentenceSource {
     reader: TokenReader,
     decode_pool: Option<Arc<rayon::ThreadPool>>,
-    /// The block the previous batch decoded last, so a walk that takes fewer
-    /// sentences per batch than a block holds loads each block once.
+    /// Most recently decoded block, retained across small batches to avoid
+    /// re-decoding the same block.
     last_block: Option<Box<LoadedBlock>>,
     logical_pending: usize,
     enhanced: Option<Arc<EnhancedReader>>,
@@ -1632,7 +1593,6 @@ impl PreparedSentenceSource {
         self
     }
 
-    /// Selects and packs the next batch of ordinals from the walk.
     fn pack_next(&mut self, limits: &ExecutionLimits) -> Result<Packed, OrdinalError> {
         let max_sentences = if self.document_links.is_some() {
             1
@@ -1673,7 +1633,6 @@ impl PreparedSentenceSource {
         )
     }
 
-    /// Drops the ordinals the postings prove absent and counts them.
     fn drop_proven_absent(
         &mut self,
         ordinals: Vec<u64>,
@@ -1801,7 +1760,7 @@ impl PreparedSentenceSource {
                 PreparedProvenanceLookup::Shared { view, runtime } => runtime
                     .block_on(view.scoped_document_links(sentence, *requirements, admits_peer)),
             };
-            let links = match links {
+            let mut links = match links {
                 Err(CorpusError::Io(error))
                     if error.kind() == std::io::ErrorKind::Interrupted && cancelled() =>
                 {
@@ -1812,6 +1771,32 @@ impl PreparedSentenceSource {
                     message: error.to_string(),
                 })?,
             };
+            let peers = if requirements.peer_tokens {
+                links.peer_sentence_ordinals()
+            } else {
+                Vec::new()
+            };
+            if !peers.is_empty() {
+                let graphs = self
+                    .enhanced
+                    .as_ref()
+                    .filter(|_| self.projection.graph_column.is_some())
+                    .map(|enhanced| enhanced.observations(&peers))
+                    .transpose()
+                    .map_err(|error| self.fail(peers[0], error))?;
+                let decoded = self
+                    .reader
+                    .decode_bound_ordinals_reusing(
+                        &peers,
+                        &self.projection,
+                        false,
+                        self.decode_pool.as_deref(),
+                        Some(&mut self.last_block),
+                        graphs.as_deref(),
+                    )
+                    .map_err(|error| self.fail(peers[0], error))?;
+                links.peer_sentences = peers.into_iter().zip(decoded).collect();
+            }
             if let Some(words) = decoded.pop() {
                 decoded.push(words.with_document_links(links));
             }
@@ -2377,20 +2362,10 @@ fn encode_block(
     projection: &BoundProjection,
 ) -> Result<Vec<u8>, CorpusError> {
     let token_count = sentences.iter().map(BoundTokenSentence::len).sum::<usize>();
-    // Not the default hasher: every token attribute value in the block is
-    // looked up here, which made SipHash 16.5% of a `corpus build` profile.
-    // The keys are token
-    // values from the corpus being prepared by the same process, so there is
-    // no untrusted-input boundary for a hash flood to cross, and the string
-    // table's order is insertion order rather than iteration order — the
-    // encoded block is byte-identical either way.
+    // FxHashMap is safe over local corpus tokens and deterministic because
+    // strings are emitted in insertion order rather than map iteration order.
     let mut ids = FxHashMap::<String, u32>::default();
     let mut strings = Vec::<String>::new();
-    // One traversal, not two. Interning assigns the id and the cell is written
-    // with it immediately, so each value is hashed once and each token row is
-    // walked once. The cells trail the string table in the encoded block, so
-    // they are built here and appended after it below; the bytes are the same
-    // either order.
     let mut cells = Vec::<u8>::with_capacity(token_count * projection.len() * 4);
     for sentence in sentences {
         for token_index in 0..sentence.len() {
@@ -2595,8 +2570,8 @@ fn block_tables<'a>(
     let sentence_offset = BLOCK_HEADER_LEN + strings_len;
     let sentence_len = sentences * SENTENCE_ENTRY_LEN;
     let sentences = slice(raw, sentence_offset, sentence_len)?;
-    // Each sentence has a flags word. Even a missing scalar or an empty
-    // set needs one word per cell after the variable-length annotations.
+    // Each sentence has a flags word; even a missing scalar or empty set
+    // occupies one word per cell after the variable-length annotations.
     let start = (sentence_offset + sentence_len) as usize;
     let end = (tokens as usize)
         .checked_mul(width * 4)
@@ -2722,7 +2697,7 @@ impl<'a> DecodedCells<'a> {
             }
             Self::Mixed(values) => values.finish(),
         }
-        .map_err(|_| invalid("decoded values disagree with projection"))
+        .map_err(|_| invalid("decoded values differ from projection"))
     }
 }
 
@@ -2800,7 +2775,7 @@ impl SharedScalarBuilder {
                 len as u32,
                 value_bytes,
             )
-            .map_err(|_| invalid("decoded values disagree with projection"))?
+            .map_err(|_| invalid("decoded values differ from projection"))?
             .with_char_offsets(char_offsets)
             .with_spans(spans)
             .map_err(invalid)?;
@@ -3000,8 +2975,8 @@ fn decode_rows(
         } else {
             &[]
         };
-        // Graph projections have always grown offsets by appending each span.
-        // Capacity affects both batch admission and the published tokenized_bytes.
+        // Graph projections grow offsets by appending rather than pre-sizing,
+        // because Vec capacity affects batch admission and published tokenized_bytes.
         let mut spans = if selected && present && char_offsets && graphs.is_none() {
             Vec::with_capacity(range.len())
         } else {
@@ -3340,8 +3315,7 @@ fn validate_char_span(previous: Option<CharSpan>, span: CharSpan) -> Result<(), 
     Ok(())
 }
 
-/// Returns the id this value already carries, assigning the next one when the
-/// block has not seen it before. Ids start at 1; 0 is the absent-value marker.
+// IDs start at 1; 0 marks an absent value.
 fn intern(
     value: &str,
     ids: &mut FxHashMap<String, u32>,
@@ -3416,8 +3390,6 @@ fn encoded_sentence_upper_bound(
             )
             .ok_or_else(|| invalid("offset size overflow"))?;
     }
-    // Every cell takes four bytes, and every value in it a four-byte length
-    // and its text.
     let (values, value_bytes) = sentence.value_extent();
     (sentence.len() as u64)
         .checked_mul(projection.len() as u64)
@@ -4309,7 +4281,7 @@ mod tests {
     }
 
     #[test]
-    fn typed_offsets_preserve_selected_spans_and_refuse_malformed_tables() {
+    fn typed_offsets_preserve_selected_spans_and_reject_malformed_tables() {
         let schema = TokenSchema::new([
             SchemaAttribute::new("text", AttributeKind::Scalar).unwrap(),
             SchemaAttribute::new("lemma", AttributeKind::Scalar).unwrap(),
@@ -4732,25 +4704,6 @@ mod tests {
         assert!(decode_block(&raw[..last], entry, &scalars, &[0], false, None).is_err());
     }
 
-    /// `encode_block` walks each token row once, interning a value and writing
-    /// the cell that refers to it in the same step. Two properties follow, and
-    /// an artifact's identity is its bytes, so a future restructuring that
-    /// breaks either one renames every prepared artifact rather than merely
-    /// encoding them differently:
-    ///
-    /// * the string table is ordered by **first encounter** along that single
-    ///   traversal — sentence, then token, then attribute ordinal, then set
-    ///   member;
-    /// * a repeat of a value already seen — later in the same set, under
-    ///   another attribute, or in a later token — refers to the existing id
-    ///   rather than adding a second entry.
-    ///
-    /// The row below mixes every case the traversal distinguishes: a scalar, a
-    /// set, an absent scalar, an empty set, and one value shared between a set
-    /// member and a later scalar. The set is authored `["Sing", "Plur",
-    /// "Sing"]` and reaches the encoder as `["Plur", "Sing"]`, because the
-    /// dense row deduplicates and orders set members on construction — which
-    /// is why `Plur` is interned first.
     #[test]
     fn typed_block_interns_in_first_encounter_order_along_one_traversal() {
         let schema = TokenSchema::new([
@@ -4784,18 +4737,12 @@ mod tests {
         let table = decode_strings(slice(&raw, 32, strings_len as u64).unwrap()).unwrap();
         assert_eq!(table, ["走る", "Plur", "Sing", "犬"]);
 
-        // The cells refer to that table, so decoding reproduces the row.
         let entry = block_entry(&raw, 1, 3);
         let decoded =
             decode_block(&raw, entry, &plan(&schema, &projection), &[0], true, None).unwrap();
         assert_eq!(decoded[0], sentence);
     }
 
-    /// Blocks cross a channel to the recorder thread, so push order — the file
-    /// holds blocks in push order, and each block its sentences in push order
-    /// — follows from the channel being FIFO with one producer and one
-    /// consumer. This writes **three** blocks rather than one, because a
-    /// single-block artifact cannot observe a reordering at all.
     #[test]
     fn typed_multi_block_writes_are_ordered_and_byte_identical() {
         let schema = TokenSchema::new([
@@ -4900,13 +4847,6 @@ mod tests {
         }
     }
 
-    /// A failure inside the recorder has to reach the caller. It cannot be
-    /// returned by the push that caused it — that push has already gone — so
-    /// it surfaces at the next block boundary or at `finish`, whichever comes
-    /// first. What must not happen is a silent success or a hang.
-    ///
-    /// The trigger is the temporary-storage budget, which the recorder charges
-    /// for every residency entry it appends.
     #[test]
     fn typed_a_recorder_failure_reaches_the_caller() {
         let schema =
@@ -4945,7 +4885,7 @@ mod tests {
     }
 
     #[test]
-    fn typed_reader_refuses_a_schema_identity_from_another_kind() {
+    fn typed_reader_rejects_a_schema_identity_from_another_kind() {
         let schema =
             TokenSchema::new([
                 SchemaAttribute::new("feat.Number", AttributeKind::StringSet).unwrap(),

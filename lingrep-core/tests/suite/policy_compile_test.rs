@@ -22,7 +22,6 @@ pub(crate) fn compile(
     )
 }
 
-/// `CompileOutput` is not `Debug`, so `expect_err` is unavailable.
 fn compile_err(text: &str, why: &str) -> lingrep_core::fsm::CompileError {
     match compile(text) {
         Ok(_) => panic!("expected compilation to fail: {why}"),
@@ -30,8 +29,6 @@ fn compile_err(text: &str, why: &str) -> lingrep_core::fsm::CompileError {
     }
 }
 
-/// A diagnostic about a metadata value points at its key, not the annotated
-/// definition.
 #[test]
 fn a_policy_value_diagnostic_points_at_its_own_key() {
     const SOURCE: &str = "output_name: \"published\"\npriority_order: \"yes\"\nbad := [text=a].\n";
@@ -46,7 +43,7 @@ fn a_policy_value_diagnostic_points_at_its_own_key() {
     assert_eq!(
         &SOURCE[range.clone()],
         "priority_order",
-        "the diagnostic names the key whose value is wrong"
+        "the diagnostic span covers the invalid key"
     );
     assert!(
         range.start > SOURCE.find("output_name").expect("first key present"),
@@ -98,8 +95,6 @@ renamed := [text=a].
 
 #[test]
 fn a_policy_reference_to_no_definition_fails_compilation() {
-    // Reuses the body-level error code: an operand naming `@missing` and
-    // a body-level `@missing` both produce `UndefinedReference`.
     let error = compile_err(
         "dangling := [text=a].\n\
          policy\n  exclude @dangling with: @missing, relation: within, evidence: raw.\nend\n",
@@ -113,7 +108,7 @@ fn a_policy_reference_to_no_definition_fails_compilation() {
         .expect("reported as an undefined reference");
     assert!(
         diagnostic.message.contains("missing"),
-        "the message must name the operand: {}",
+        "the message must include the missing operand: {}",
         diagnostic.message
     );
 }
@@ -139,8 +134,6 @@ bad := [text=a].
 
 #[test]
 fn a_suspected_typo_warns_without_failing() {
-    // An unrecognized key one edit from a recognized one is inert, and
-    // inert-but-plausible is exactly what a researcher cannot see by reading.
     let output = compile(
         r#"
 output_namme: "x"
@@ -160,7 +153,6 @@ typo := [text=a].
         "{}",
         warning.message
     );
-    // Inert means inert: the misspelling must not be honored as policy.
     assert!(!output.matcher.catalog_policy().declared());
 }
 
@@ -168,7 +160,7 @@ typo := [text=a].
 fn the_synthesis_namespace_is_not_authorable() {
     let error = compile_err(
         "__policy__collide := [text=a].",
-        "the reserved prefix is refused in source",
+        "the reserved prefix must be rejected in source",
     );
     assert!(
         error
@@ -220,7 +212,6 @@ end
         "the researcher's own pattern is still published: {published:?}"
     );
 
-    // The evidence half: the fragment's own span is matched and reported.
     let tokens = [token("論"), token("引用")];
     let matches = output.matcher.find_matches(&tokens);
     let synthesized: Vec<&Match> = matches
@@ -235,13 +226,6 @@ end
     assert_eq!((synthesized[0].start, synthesized[0].end), (1, 2));
 }
 
-/// The direct-matching counterpart of the execution seam.
-///
-/// `execute` applies policy for every run surface, but previews, playgrounds,
-/// and embedders match a sentence directly and never reach it. Before this
-/// existed the TUI playground published raw records — synthesized
-/// `__policy__*` names among them — and lingrep-web's sample view held its own copy
-/// of the rule. Both surfaces must show what the catalog publishes.
 #[test]
 fn find_published_matches_applies_policy_where_find_matches_does_not() {
     let output = compile(
@@ -288,12 +272,10 @@ end
     assert_eq!(
         (cited[0].start, cited[0].end),
         (0, 1),
-        "the declared trim shrank the span, so policy really ran"
+        "the declared detach trimmed the span"
     );
 }
 
-/// A catalog declaring nothing must not pay for the engine's existence, and
-/// must not observe it either.
 #[test]
 fn find_published_matches_equals_find_matches_without_a_declaration() {
     let output = compile("plain := [text=論].").expect("catalog compiles");
@@ -310,7 +292,6 @@ fn find_published_matches_equals_find_matches_without_a_declaration() {
 
 #[test]
 fn a_referenced_pattern_synthesizes_nothing() {
-    // It already emits, so there is nothing to observe that is not observed.
     let output = compile(
         r#"
 pattern aside := [text=注].
@@ -350,10 +331,6 @@ end
 
 #[test]
 fn a_catalog_declaring_no_policy_is_untouched() {
-    // The load-bearing guarantee: adding a policy engine must be invisible to
-    // every catalog that does not ask for one. `patterns/discourse/sentence-final-expressions.lx` is the
-    // largest
-    // tracked catalog and declares no policy key.
     let sources = lingrep_core::testing::catalogs::tracked_catalog_sources();
     let (_, text) = sources
         .iter()
@@ -416,8 +393,6 @@ fn sf_experimental_declares_its_result_policy() {
         "subjects declared in `%trailing_copula`: {policy:#?}"
     );
 
-    // `だ` survives in sentences with only S0 matches because the
-    // `%s0_conditional` group excludes it from the `require` statement.
     for (group, expected) in [
         ("upper_layer", 79),
         ("s0_conditional", 3),
@@ -430,13 +405,11 @@ fn sf_experimental_declares_its_result_policy() {
             "`%{group}` membership: {policy:#?}"
         );
     }
-    // Layer identity lives in `layer:` metadata alone: no `%S<n>` group is
-    // declared.
     for gone in ["S0", "S1", "S2", "S3"] {
         assert_eq!(
             policy.group_index().members_of(gone),
             None,
-            "`%{gone}` is no longer declared: {policy:#?}"
+            "`%{gone}` is not declared: {policy:#?}"
         );
     }
 
@@ -465,9 +438,6 @@ fn sf_experimental_declares_its_result_policy() {
         "the distance rule and the という rule: {policy:#?}"
     );
 
-    // Each referenced fragment synthesizes exactly one hidden emitter, and none
-    // may ever be publishable. A fragment never emits, so an `exclude` naming
-    // one needs an evidence emitter to have records to relate against.
     assert_eq!(
         policy
             .hidden()
@@ -485,10 +455,6 @@ fn sf_experimental_declares_its_result_policy() {
         "the synthesized emitter must stay out of the public catalog"
     );
 
-    // Pin the complete program in authored order and authored text; position
-    // is semantic, because `evidence: current` reads what earlier statements
-    // left. The block declares no `resolve`: overlapping definitions are all
-    // counted, and `--overlaps longest` adds a `resolve` only to such a block.
     let authored: Vec<&str> = policy
         .program()
         .labels()
@@ -509,9 +475,6 @@ fn sf_experimental_declares_its_result_policy() {
     );
 }
 
-/// The tracked catalog's compiled policy.
-///
-/// Shared so every policy-shape assertion reads the same compiled catalog.
 fn sf_experimental_policy() -> lingrep_core::fsm::CatalogPolicy {
     let sources = lingrep_core::testing::catalogs::tracked_catalog_sources();
     let (_, text) = sources
@@ -528,15 +491,6 @@ fn sf_experimental_policy() -> lingrep_core::fsm::CatalogPolicy {
     .clone()
 }
 
-/// The distance rule reads the same declared anchor the という rule reads.
-///
-/// Asserted on the two `Admit` ops naming the same anchor, not on either one
-/// alone: pinning the anchor of `admit @という` a second time would not verify
-/// the distance rule.
-///
-/// `sentence_end` is reserved and resolves without declaration, so a distance
-/// rule written against it compiles, runs, and measures against the raw token
-/// count, an anchor the catalog's other `admit` does not use.
 #[test]
 fn both_admits_measure_against_the_same_declared_anchor() {
     let policy = sf_experimental_policy();
@@ -563,12 +517,6 @@ fn both_admits_measure_against_the_same_declared_anchor() {
     );
 }
 
-// --- `groups:`, the group selector -------------------------------------------
-
-/// A definition may belong to several groups, and `%g` selects it from each.
-///
-/// List membership permits the same definition to participate in overlapping
-/// `detach` and `resolve` groups.
 #[test]
 fn a_definition_may_belong_to_several_groups() {
     let policy = catalog_policy_for(
@@ -580,10 +528,6 @@ fn a_definition_may_belong_to_several_groups() {
     assert_eq!(index.members_of("b").map(<[_]>::len), Some(2));
 }
 
-/// Membership alone adjudicates nothing.
-///
-/// A group is inert until a policy statement selects it; both overlapping
-/// members publish here.
 #[test]
 fn group_membership_alone_adjudicates_nothing() {
     let matcher = matcher_for(
@@ -608,9 +552,6 @@ fn group_membership_alone_adjudicates_nothing() {
     assert_eq!(records.len(), 2, "overlapping group members both publish");
 }
 
-/// An empty list provides no groups, so it is rejected. Writing no key is how a
-/// definition joins no group; an empty list is a value the author did not
-/// finish.
 #[test]
 fn an_empty_groups_list_is_rejected() {
     let diagnostics = compile_errors("groups: []\np := [upos=NOUN].\n");
@@ -624,7 +565,7 @@ fn an_empty_groups_list_is_rejected() {
 }
 
 #[test]
-fn a_groups_list_of_non_strings_is_refused() {
+fn a_groups_list_of_non_strings_is_rejected() {
     let diagnostics = compile_errors("groups: [1]\np := [upos=NOUN].\n");
     assert!(
         diagnostics
@@ -635,14 +576,8 @@ fn a_groups_list_of_non_strings_is_refused() {
     );
 }
 
-/// A group name must be spellable as `%name`.
-///
-/// A group that cannot be referenced can be declared and never selected — an
-/// inert declaration that still looks executable. The accepted set is the
-/// grammar's identifier, including non-ASCII, because definition names here are
-/// routinely Japanese and a group has no reason to be stricter.
 #[test]
-fn a_group_name_that_cannot_be_written_as_a_reference_is_refused() {
+fn a_group_name_that_cannot_be_written_as_a_reference_is_rejected() {
     for name in [
         "",
         " ",
@@ -677,7 +612,7 @@ fn a_group_name_the_grammar_accepts_is_admitted() {
 }
 
 #[test]
-fn a_repeated_group_name_is_refused() {
+fn a_repeated_group_name_is_rejected() {
     let diagnostics = compile_errors("groups: [\"g\", \"g\"]\np := [upos=NOUN].\n");
     assert!(
         diagnostics
@@ -687,7 +622,7 @@ fn a_repeated_group_name_is_refused() {
     );
 }
 
-fn refusal(text: &str, why: &str) -> String {
+fn error_message(text: &str, why: &str) -> String {
     let error = compile_err(text, why);
     match error
         .diagnostics
@@ -699,14 +634,13 @@ fn refusal(text: &str, why: &str) -> String {
     }
 }
 
-/// A one-definition catalog carrying `line` as its only policy.
 fn declaring(line: &str) -> String {
     format!("{line}\np := [text=a].\n")
 }
 
 #[test]
-fn an_unknown_transform_operation_names_the_operations_that_exist() {
-    let message = refusal(
+fn an_unknown_transform_operation_lists_valid_operations() {
+    let message = error_message(
         &declaring("transform: [{op: \"reticulate\"}]"),
         "an invented operation is fatal",
     );
@@ -716,11 +650,8 @@ fn an_unknown_transform_operation_names_the_operations_that_exist() {
 }
 
 #[test]
-fn a_substitute_with_no_later_join_is_refused_as_provably_inert() {
-    // In v1 the only reader of a substitution is `join`; the renderer registry
-    // is empty. So this declaration would pass `check` and produce output
-    // byte-identical to omitting it.
-    let message = refusal(
+fn a_substitute_with_no_later_join_is_rejected_as_inert() {
+    let message = error_message(
         &declaring("transform: [{op: \"substitute\", component: \"last\", attr: \"lemma\"}]"),
         "a substitution nothing renders is fatal",
     );
@@ -729,9 +660,7 @@ fn a_substitute_with_no_later_join_is_refused_as_provably_inert() {
 
 #[test]
 fn a_join_before_a_substitute_does_not_satisfy_the_check() {
-    // Order is the meaning of the list. A `join` that ran *before* the
-    // substitution rendered a unit the substitution cannot reach.
-    let message = refusal(
+    let message = error_message(
         &declaring(
             "transform: [{op: \"join\"}, {op: \"substitute\", component: \"last\", attr: \"lemma\"}]",
         ),
@@ -741,8 +670,8 @@ fn a_join_before_a_substitute_does_not_satisfy_the_check() {
 }
 
 #[test]
-fn a_drop_edge_without_an_edge_is_refused_rather_than_defaulted() {
-    let message = refusal(
+fn a_drop_edge_without_an_edge_is_rejected_without_default() {
+    let message = error_message(
         &declaring(r#"transform: [{op: "drop_edge", drop: "[upos=AUX]"}, {op: "join"}]"#),
         "which edge is removed has no default",
     );
@@ -751,11 +680,8 @@ fn a_drop_edge_without_an_edge_is_refused_rather_than_defaulted() {
 }
 
 #[test]
-fn a_guard_naming_a_definition_points_at_the_key_that_takes_one() {
-    // Reference-driven removal is a `policy` block's `detach`; admitting it
-    // here too would ship two mechanisms answering
-    // one question.
-    let message = refusal(
+fn a_guard_referencing_a_definition_suggests_detach() {
+    let message = error_message(
         &declaring(
             r#"transform: [{op: "drop_edge", edge: "trailing", drop: "@DA"}, {op: "join"}]"#,
         ),
@@ -765,8 +691,8 @@ fn a_guard_naming_a_definition_points_at_the_key_that_takes_one() {
 }
 
 #[test]
-fn a_multi_token_guard_is_refused_where_the_author_wrote_it() {
-    let message = refusal(
+fn a_multi_token_guard_is_rejected() {
+    let message = error_message(
         &declaring(
             r#"transform: [{op: "drop_edge", edge: "trailing", drop: "[upos=AUX] [upos=ADP]"}, {op: "join"}]"#,
         ),
@@ -776,8 +702,8 @@ fn a_multi_token_guard_is_refused_where_the_author_wrote_it() {
 }
 
 #[test]
-fn a_substitute_targeting_more_than_one_token_says_why_it_is_deferred() {
-    let message = refusal(
+fn a_substitute_targeting_more_than_one_token_lists_supported_components() {
+    let message = error_message(
         &declaring(
             "transform: [{op: \"substitute\", component: \"span\", attr: \"lemma\"}, {op: \"join\"}]",
         ),
@@ -788,17 +714,17 @@ fn a_substitute_targeting_more_than_one_token_says_why_it_is_deferred() {
 }
 
 #[test]
-fn a_tag_map_mixing_sigilled_and_plain_keys_is_refused() {
-    let message = refusal(
+fn a_tag_map_mixing_sigilled_and_plain_keys_is_rejected() {
+    let message = error_message(
         &declaring("tags: {voice: {$head: \"lemma\", plain: \"active\"}}"),
-        "the `$` sigil is what tells a projection from a presence mapping",
+        "the `$` sigil distinguishes a projection from a presence mapping",
     );
     assert!(message.contains("$capture"), "{message}");
 }
 
 #[test]
-fn a_tag_projecting_off_two_captures_is_refused_because_a_tag_holds_one_value() {
-    let message = refusal(
+fn a_tag_projecting_off_two_captures_is_rejected() {
+    let message = error_message(
         &declaring("tags: {voice: {$head: \"lemma\", $tail: \"lemma\"}}"),
         "one tag carries one value",
     );
@@ -806,8 +732,7 @@ fn a_tag_projecting_off_two_captures_is_refused_because_a_tag_holds_one_value() 
 }
 
 #[test]
-fn every_render_is_refused_while_the_registry_is_empty() {
-    // The key and validation mechanism exist even while the registry is empty.
+fn every_render_is_rejected_while_the_registry_is_empty() {
     let error = compile_err(
         &declaring("render: \"verb_unit\""),
         "an unregistered renderer is fatal",
@@ -824,14 +749,6 @@ fn every_render_is_refused_while_the_registry_is_empty() {
 
 #[test]
 fn a_misspelled_transform_key_is_reported_as_a_near_miss() {
-    // One typo detector covers every recognized key, which is the
-    // reason `POLICY_KEYS` is one list rather than a parser-side set plus a
-    // detector-side set.
-    //
-    // A plural, not a transposition: the detector measures **one** edit, and
-    // `transfrom` is two (a swap is a deletion plus an insertion). That is a
-    // property of the detector, not of this key, and it is pinned exhaustively
-    // against full Levenshtein in `policy.rs`.
     let output =
         compile(&declaring("transforms: [{op: \"join\"}]")).expect("a warning still compiles");
     assert!(
@@ -860,7 +777,6 @@ fn an_admit_mapping_accepts_exact() {
     assert_eq!(sole_admit(&policy).0, Terminal::Exact);
 }
 
-/// The distance and anchor of the fixture's one `admit`.
 fn sole_admit(policy: &lingrep_core::fsm::CatalogPolicy) -> (Terminal, String) {
     let mut found = policy.program().ops.iter().filter_map(|op| match op {
         lingrep_core::fsm::policy_program::BoundOp::Admit {
@@ -874,13 +790,13 @@ fn sole_admit(policy: &lingrep_core::fsm::CatalogPolicy) -> (Terminal, String) {
 }
 
 #[test]
-fn an_admit_mapping_is_closed_and_refuses_extra_fields() {
+fn an_admit_mapping_is_closed_and_rejects_extra_fields() {
     let source =
         punct_anchor_with_terminal("{exact: true, anchor: propositional_end, edge: start}");
     let errors = compile_errors(&source);
     assert!(
         errors.iter().any(|d| d.message.contains("edge")),
-        "an unknown `terminal:` field must be refused, not ignored; got {errors:?}"
+        "an unknown `terminal:` field must be rejected; got {errors:?}"
     );
 }
 
@@ -901,19 +817,13 @@ fn an_admit_mapping_requires_exactly_one_distance() {
         let errors = compile_errors(&source);
         assert!(
             errors.iter().any(|d| d.message.contains(expected)),
-            "`terminal: {value}` must be refused for its distance, not incidentally; got {errors:?}"
+            "`terminal: {value}` must be rejected for its distance; got {errors:?}"
         );
     }
 }
 
-/// An `admit` names its anchor bare, and a quoted one says so.
-///
-/// Rejected at the surface rather than left to resolution: a quoted name would
-/// otherwise be reported as an anchor that was never declared, which names the
-/// consequence and not the mistake. This is the separation the metadata form
-/// could not have — there, every value was quoted.
 #[test]
-fn an_admit_refuses_a_quoted_anchor() {
+fn an_admit_rejects_a_quoted_anchor() {
     for value in [
         r#"{within: 5, anchor: "propositional_end"}"#,
         "{within: 5, anchor: 7}",
@@ -924,14 +834,11 @@ fn an_admit_refuses_a_quoted_anchor() {
             errors
                 .iter()
                 .any(|d| d.message.contains("without quoting it")),
-            "`terminal: {value}` must be refused for its anchor; got {errors:?}"
+            "`terminal: {value}` must be rejected for its anchor; got {errors:?}"
         );
     }
 }
 
-/// An `admit` window wide enough to admit nearly every record warns.
-///
-/// The hazard is a property of the admitted distance, independent of syntax.
 #[test]
 fn an_implausibly_large_admit_window_warns() {
     let over = punct_anchor_with_distance(Terminal::Within(65));
@@ -941,7 +848,7 @@ fn an_implausibly_large_admit_window_warns() {
             .iter()
             .any(|d| d.code() == DiagnosticCode::ImplausiblePolicyValue
                 && d.message.contains("65")),
-        "a window over 64 tokens admits nearly everything and must warn; got {warnings:?}"
+        "a window over 64 tokens must emit ImplausiblePolicyValue; got {warnings:?}"
     );
 
     let at = punct_anchor_with_distance(Terminal::Within(64));
@@ -952,10 +859,6 @@ fn an_implausibly_large_admit_window_warns() {
         "64 is the boundary and must not warn"
     );
 }
-
-// ---------------------------------------------------------------------------
-// The `anchor:` declaration
-// ---------------------------------------------------------------------------
 
 #[test]
 fn an_anchor_declaration_records_its_exclude_fragment() {
@@ -995,14 +898,8 @@ end
     assert_eq!(anchors.get("b").map(CompactString::as_str), Some("G"));
 }
 
-/// Every malformed `anchor:` shape, with the code it draws and the word the
-/// message must carry.
-///
-/// The code is the primary assertion; the message fragment is secondary, and
-/// necessary because most of these cases share `InvalidAnchorDeclaration` and
-/// the code alone would not tell them apart.
 #[test]
-fn anchor_diagnostics_refuse_each_malformed_shape() {
+fn anchor_diagnostics_reject_each_malformed_shape() {
     let cases: &[(&str, DiagnosticCode, &str)] = &[
         (
             r#"
@@ -1071,25 +968,16 @@ p := @F(=犬).
     }
 }
 
-/// One `anchor:` name may not mean two things.
-///
-/// Separate from the shape table because it is the *only* duplicate a metadata
-/// block cannot produce by replication: a block attaches its keys to every
-/// definition it wraps, so identical repeats are one claim and must stay legal.
 #[test]
-fn two_declarations_of_one_anchor_name_must_agree() {
+fn two_declarations_of_one_anchor_name_must_match() {
     let conflicting = "anchor: {name: \"a\", exclude: \"F\"}\nfragment F := [text=x].\n\nanchor: {name: \"a\", exclude: \"G\"}\nfragment G := [text=y].\n";
     assert!(
         compile_errors(conflicting).iter().any(|d| {
             d.code() == DiagnosticCode::InvalidAnchorDeclaration
                 && d.message.contains("declared twice")
         }),
-        "an anchor excluding two different fragments has no answer to give"
+        "an anchor excluding two different fragments must fail validation"
     );
-    // The repetition case: the identical `anchor:` declaration written twice
-    // says one thing, so it is one anchor rather than a conflict. Only `F`
-    // carries the claim, because only `F` is excluded — an author writes
-    // `max_nesting:` on the definition it is about.
     let replicated = r#"
 anchor: {name: "a", exclude: "F"}
 max_nesting: {depth: 0, witness: ["これは重要である|。"], divergence: ["これは重要である|（田中）。"]}
@@ -1106,12 +994,6 @@ end
     assert_eq!(catalog_policy_for(replicated).anchors().len(), 1);
 }
 
-/// A disagreement written inside one `anchor:` list is a disagreement.
-///
-/// The diagnostic must not advise deleting the second entry as a repeat:
-/// following that advice changes which fragment the anchor strips, and no
-/// diagnostic reports the change. The same mistake spelled as two blocks gets
-/// the same message.
 #[test]
 fn a_conflict_inside_one_anchor_list_is_reported_as_a_conflict() {
     let source = "anchor: [{name: \"a\", exclude: \"F\"}, {name: \"a\", exclude: \"G\"}]\nfragment F := [text=x].\nanchor: [{name: \"a\", exclude: \"F\"}, {name: \"a\", exclude: \"G\"}]\nfragment G := [text=y].\n";
@@ -1122,25 +1004,18 @@ fn a_conflict_inside_one_anchor_list_is_reported_as_a_conflict() {
                 && d.message.contains("`F`")
                 && d.message.contains("`G`")
         }),
-        "the two excludes disagree and the message must name both; got {errors:?}"
+        "conflicting excludes must report both fragments; got {errors:?}"
     );
-    // An identical repeat still gets the advice to delete the second entry,
-    // which is safe only when the two entries are the same claim.
     let repeat = "anchor: [{name: \"a\", exclude: \"F\"}, {name: \"a\", exclude: \"F\"}]\nfragment F := [text=x].\n";
     assert!(
         compile_errors(repeat).iter().any(|d| {
             d.code() == DiagnosticCode::InvalidAnchorDeclaration
-                && d.message.contains("says nothing the first does not")
+                && d.message.contains("duplicates the first; delete it")
         }),
-        "an identical repeat is safe to delete and should say so"
+        "an identical repeat must report that the duplicate entry is redundant"
     );
 }
 
-/// A malformed `anchor:` on a multi-definition block is reported once.
-///
-/// Block metadata clones onto every definition it wraps, so reading each copy
-/// printed the identical error once per definition, each naming a different
-/// definition as the culprit for a mistake written once.
 #[test]
 fn a_malformed_anchor_on_a_multi_definition_block_is_reported_once() {
     let source = "anchor: {name: \"a\", exclude: \"MISSING\"}\nfragment F := [text=x].\nanchor: {name: \"a\", exclude: \"MISSING\"}\nfragment G := [text=y].\n";
@@ -1151,20 +1026,12 @@ fn a_malformed_anchor_on_a_multi_definition_block_is_reported_once() {
     assert_eq!(reports, 1, "one mistake, one report");
 }
 
-/// Lookaround is permitted inside an `exclude`, and the assertion compiler
-/// walks nested lookaround bodies.
-///
-/// Expressed as a successful compile — `compile_errors` panics on success by
-/// design — with the recorded declaration as the evidence it was accepted.
 #[test]
 fn an_exclude_fragment_may_use_lookaround() {
     let catalog = PUNCT_ANCHOR.replace(
         "fragment TRAILING_APPARATUS := [upos=PUNCT]+.",
         "fragment TRAILING_APPARATUS := [upos=PUNCT]+ not_preceded_by([text=な]).",
     );
-    // The assertion below holds for unmodified `PUNCT_ANCHOR` too, so without
-    // this the test would keep passing the day the needle drifts and stop
-    // exercising lookaround at all. Its `assert_ne!` siblings guard themselves.
     assert!(
         catalog.contains("not_preceded_by"),
         "the lookaround edit must have applied"
@@ -1178,24 +1045,6 @@ fn an_exclude_fragment_may_use_lookaround() {
     );
 }
 
-/// An `exclude` is walked as an assertion body, so a *positive single-token*
-/// `preceded_by` inside one both compiles and reaches the projection.
-///
-/// Not covered by the sibling above, which uses `not_preceded_by`: negative
-/// polarity is never specialized, so that one takes the general path either way.
-/// This shape is the one the assertion compiler declines to register an
-/// occurrence for at the top level, because it lowers to
-/// `PositionAssertion::PreviousToken` and needs none. An `exclude` is compiled
-/// as an assertion body, where that specialization is unavailable — so unless
-/// the fragment is walked as a body, interning it looks up an occurrence that
-/// was never created and aborts the process on a valid catalog.
-///
-/// The lookaround reads `lemma`, which nothing else in [`PUNCT_ANCHOR`] claims,
-/// and the assertion is that `lemma` reaches the projection. That fails unless
-/// the exclude was walked as an assertion body, so the test states its own
-/// subject rather than restating the anchors map its sibling above already
-/// pins — and it additionally shows a *nested* program's attributes arriving,
-/// not just the outer fragment's.
 #[test]
 fn an_exclude_holding_a_specialized_lookaround_is_walked_as_an_assertion_body() {
     let catalog = PUNCT_ANCHOR.replace(
@@ -1218,25 +1067,19 @@ fn an_exclude_holding_a_specialized_lookaround_is_walked_as_an_assertion_body() 
 }
 
 #[test]
-fn an_admit_naming_an_undeclared_anchor_is_refused() {
+fn an_admit_referencing_an_undeclared_anchor_is_rejected() {
     let catalog = "pattern p := [text=x].\n\
                    policy\n  admit @p terminal: {exact: true, anchor: nowhere}.\nend\n";
     assert!(
         compile_errors(catalog).iter().any(|d| {
             d.code() == DiagnosticCode::InvalidPolicyValue && d.message.contains("nowhere")
         }),
-        "an `admit` naming an anchor the catalog never declares must be refused"
+        "an `admit` referencing an undeclared anchor must be rejected"
     );
 }
 
-/// An `admit` is a reference, so it answers the unreferenced-anchor warning.
-///
-/// The warning says an anchor cannot affect any record. An `admit` measuring
-/// against it is precisely a record it affects, so warning here would tell an
-/// author to delete a declaration their program depends on.
 #[test]
 fn an_anchor_measured_against_only_by_an_admit_is_referenced() {
-    // `PUNCT_ANCHOR` declares one anchor and one `admit` measuring against it.
     let warnings = compile_warnings(PUNCT_ANCHOR);
     assert!(
         !warnings
@@ -1260,12 +1103,6 @@ fn an_unresolvable_anchor_does_not_queue_behind_a_body_error() {
     );
 }
 
-/// Two anchors may share one `exclude`, so the unreferenced warning points at
-/// the definition carrying the declaration rather than at the fragment.
-///
-/// Pointing at the fragment reported an unreferenced anchor against a
-/// definition that is used by the other anchor, which is the wrong place to
-/// look for the line to delete. It must point at the `anchor:` key itself.
 #[test]
 fn an_unreferenced_anchor_points_at_its_own_declaration() {
     let catalog = r#"
@@ -1292,7 +1129,7 @@ end
     assert_eq!(
         &catalog[range.clone()],
         "anchor",
-        "the warning names the key that declares the unreferenced anchor"
+        "the warning span covers the key declaring the unreferenced anchor"
     );
     assert_eq!(
         range.start,
@@ -1304,8 +1141,6 @@ end
     );
 }
 
-/// A declared anchor nothing measures against is inert, and inert and honored
-/// look identical from the catalog — so it warns rather than compiling silently.
 #[test]
 fn an_unreferenced_anchor_warns() {
     let catalog = PUNCT_ANCHOR.replace(
@@ -1329,12 +1164,6 @@ fn an_unreferenced_anchor_warns() {
     );
 }
 
-/// An `exclude` fragment is referenced — by the anchor declaration.
-///
-/// Reachability was seeded from emitting definitions only, so declaring an
-/// anchor over a fragment nothing else mentions reported it as never referenced
-/// and unable to match. Both halves of that sentence are false of an anchor's
-/// recognizer.
 #[test]
 fn an_exclude_fragment_is_not_reported_unused() {
     let warnings = compile_warnings(PUNCT_ANCHOR);
@@ -1345,10 +1174,6 @@ fn an_exclude_fragment_is_not_reported_unused() {
         "an anchor's exclude fragment is referenced by the declaration; got {warnings:?}"
     );
 }
-
-// ---------------------------------------------------------------------------
-// The anchor-set digest
-// ---------------------------------------------------------------------------
 
 #[test]
 fn structurally_identical_catalogs_share_a_digest() {
@@ -1366,8 +1191,6 @@ fn a_different_exclude_predicate_changes_the_digest() {
     );
 }
 
-/// The root expression is byte-identical in both; only a transitively
-/// referenced helper differs. Hashing the root alone would call these equal.
 #[test]
 fn a_changed_transitive_helper_changes_the_digest() {
     let base = r#"
@@ -1382,11 +1205,6 @@ policy
   admit @p terminal: {exact: true, anchor: a}.
 end
 "#;
-    // `[unidic.pos2=句点]` rather than a body the fixture's own `max_nesting:` claim
-    // would stop being true of: both bodies recognize a trailing `。` and
-    // neither recognizes `（`, so the depth-0 claim holds either way while the
-    // digest still has to notice the substitution. Checked by hand — nothing
-    // tokenizes this fixture, so no test would notice if it stopped holding.
     let changed = base.replace(
         "fragment INNER := [upos=PUNCT].",
         "fragment INNER := [unidic.pos2=句点].",
@@ -1397,7 +1215,6 @@ end
     );
 }
 
-/// Only a nested lookaround body differs.
 #[test]
 fn a_changed_nested_lookaround_body_changes_the_digest() {
     let base = PUNCT_ANCHOR.replace(
@@ -1411,7 +1228,6 @@ fn a_changed_nested_lookaround_body_changes_the_digest() {
     );
 }
 
-/// Polarity is semantics, not decoration.
 #[test]
 fn a_changed_lookaround_polarity_changes_the_digest() {
     let base = PUNCT_ANCHOR.replace(
@@ -1435,8 +1251,6 @@ fn a_changed_repetition_bound_changes_the_digest() {
     );
 }
 
-/// Declaring nothing changes nothing: a catalog with no anchors carries the
-/// default digest, not the hash of an empty walk.
 #[test]
 fn a_catalog_with_no_anchors_has_the_empty_digest() {
     assert_eq!(
@@ -1446,19 +1260,10 @@ fn a_catalog_with_no_anchors_has_the_empty_digest() {
     assert_ne!(
         matcher_for(PUNCT_ANCHOR).catalog_policy().anchor_digest(),
         &AnchorSetDigest::default(),
-        "a catalog that declares one must not carry the empty digest"
+        "a catalog that declares an anchor must not carry the empty digest"
     );
 }
 
-/// An `exclude` fragment's attributes must reach the cache projection.
-///
-/// `pos` is used by nothing else in [`PUNCT_ANCHOR`]: the only emitting pattern
-/// reads `orth`, and the fragment is named only by the `anchor:` declaration.
-/// Nothing about the projection is inherited from *declaring* an anchor — the
-/// projection is the union over installed assertion programs, so the fragment
-/// has to be interned as one. A catalog whose anchor reads an attribute the
-/// cache did not project would evaluate that anchor against absent values and
-/// silently pick the wrong boundary.
 #[test]
 fn an_attribute_used_only_in_an_anchor_exclude_is_projected() {
     let matcher = punct_anchor_matcher();
@@ -1466,17 +1271,11 @@ fn an_attribute_used_only_in_an_anchor_exclude_is_projected() {
         matcher
             .required_attributes()
             .contains(&TokenAttributeIndex::Pos.into()),
-        "an anchor exclude's attributes must reach the projection, as a \
-         lookaround body's do; got {:?}",
+        "an anchor exclude's attributes must reach the projection; got {:?}",
         matcher.required_attributes()
     );
 }
 
-/// A declared anchor's `max_nesting` reaches the compiled matcher, split.
-///
-/// The sentinel is resolved at compile time, so a stored entry cannot carry a
-/// spelling the verifier would have to re-validate. What the tokenizer is
-/// handed is the sentence *without* the marker.
 #[test]
 fn a_nesting_claim_reaches_the_compiled_matcher() {
     let matcher = punct_anchor_matcher();
@@ -1493,10 +1292,8 @@ fn a_nesting_claim_reaches_the_compiled_matcher() {
     assert_eq!(claim.witness[0].to_string(), "これは重要である|。");
 }
 
-/// An `exclude` fragment without a declared depth bound is a recognizer whose
-/// approximation nobody recorded.
 #[test]
-fn an_exclude_fragment_without_a_nesting_claim_is_refused() {
+fn an_exclude_fragment_without_a_nesting_claim_is_rejected() {
     let source = PUNCT_ANCHOR
         .lines()
         .filter(|line| !line.trim_start().starts_with("max_nesting:"))
@@ -1537,9 +1334,8 @@ fn a_malformed_nesting_claim_reports_without_a_dictionary() {
     }
 }
 
-/// A claim nothing executes is as inert as an unchecked number.
 #[test]
-fn a_nesting_claim_on_a_fragment_that_is_no_anchor_exclude_is_refused() {
+fn a_nesting_claim_on_a_fragment_that_is_no_anchor_exclude_is_rejected() {
     let source = PUNCT_ANCHOR.to_owned()
         + "\nmax_nesting: {depth: 0, witness: [\"a|b\"], divergence: [\"c|d\"]}\nfragment UNCLAIMED := [upos=SYM]+.\n";
     let errors = compile_errors(&source);
@@ -1562,7 +1358,7 @@ fn a_nesting_claim_replicated_across_a_block_is_read_once() {
 }
 
 #[test]
-fn a_nesting_claim_on_a_nullable_fragment_names_nullable_pattern() {
+fn a_nesting_claim_on_a_nullable_fragment_reports_nullable_pattern() {
     let source = PUNCT_ANCHOR.replace("[upos=PUNCT]+.", "[upos=PUNCT]?.");
     let errors = compile_errors(&source);
     assert!(
@@ -1573,12 +1369,6 @@ fn a_nesting_claim_on_a_nullable_fragment_names_nullable_pattern() {
     );
 }
 
-/// `max_nesting` is engine-recognized, so a misspelling of it is inert — and
-/// inert and honored look identical from the catalog.
-///
-/// Written on the emitting pattern's block, leaving the real claim in place:
-/// misspelling *that* one draws the missing-claim error instead, which is a
-/// different report about a different mistake.
 #[test]
 fn a_misspelled_max_nesting_is_suggested() {
     let warnings = compile_warnings(
@@ -1592,19 +1382,6 @@ fn a_misspelled_max_nesting_is_suggested() {
     );
 }
 
-/// A byte-identical claim in a *separate* block is a second claim.
-///
-/// The replica rule tolerates one `max_nesting:` line reaching several
-/// definitions because a metadata block attaches its keys to every definition
-/// it wraps. Value identity does not establish that: the claim is attached to
-/// whichever fragment the block happens to wrap, so two blocks spelling the
-/// same claim are two claims about two fragments, and the second is attached to
-/// a fragment no anchor excludes.
-///
-/// The asymmetry with `read_anchor_declarations`' `already_read` is the point.
-/// Two identical `anchor: {name: a, exclude: F}` declarations express matching
-/// semantics wherever written because the declaration names its own subject.
-/// A claim does not — its subject is the definition carrying it.
 #[test]
 fn an_identical_claim_in_a_separate_block_is_still_unreferenced() {
     let source = PUNCT_ANCHOR.to_owned()
@@ -1619,19 +1396,8 @@ fn an_identical_claim_in_a_separate_block_is_still_unreferenced() {
     );
 }
 
-/// A nullable `exclude` carrying no claim is told about the nullability.
-///
-/// This is what makes `read_nesting_claims`' placement after `bind` load-bearing
-/// rather than merely reasoned. Both faults are real here, and `compile_program`
-/// returns on `policy_errors` before binding — so reading claims pre-bind would
-/// report the missing claim and never reach `resolve_anchors`, telling the
-/// author to document the depth of a recognizer that can never be built.
-///
-/// `a_nesting_claim_on_a_nullable_fragment_names_nullable_pattern` does not
-/// cover this: it replaces only the fragment body, so the claim stays present
-/// and well-formed and no claim error arises either way.
 #[test]
-fn a_nullable_exclude_without_a_claim_still_names_nullable_pattern() {
+fn a_nullable_exclude_without_a_claim_reports_nullable_pattern() {
     let source = PUNCT_ANCHOR
         .replace("[upos=PUNCT]+.", "[upos=PUNCT]?.")
         .lines()
@@ -1643,7 +1409,7 @@ fn a_nullable_exclude_without_a_claim_still_names_nullable_pattern() {
         errors
             .iter()
             .any(|d| d.code() == DiagnosticCode::NullablePattern),
-        "the nullability is the cause, and the diagnostic the author needs; got {errors:?}"
+        "the nullability diagnostic must be reported; got {errors:?}"
     );
     assert!(
         !errors
@@ -1653,13 +1419,6 @@ fn a_nullable_exclude_without_a_claim_still_names_nullable_pattern() {
     );
 }
 
-/// A statement's label is the researcher's own text, not a re-rendering.
-///
-/// Reconstructing the statement from the bound IR would be a second spelling of
-/// the language, free to drift from the grammar and from itself. Slicing the
-/// source cannot drift: if the label and the file disagree, the span is wrong —
-/// and the span is what every policy diagnostic already points with, so a
-/// disagreement here is a defect those diagnostics share.
 #[test]
 fn a_statement_label_is_its_source_text_and_line() {
     let matcher = matcher_for(
@@ -1678,12 +1437,6 @@ fn a_statement_label_is_its_source_text_and_line() {
     assert_eq!(labels[0].line(), 4, "1-based, counting the policy header");
 }
 
-/// A statement broken across lines labels on one line, at its first.
-///
-/// The label is a display artifact for a progress channel that writes whole
-/// lines, so an embedded newline would corrupt that surface rather than inform
-/// it. Collapsing runs of whitespace also makes the label independent of the
-/// author's indentation, which no reader of a trace is asking about.
 #[test]
 fn a_multi_line_statement_collapses_to_one_label_line() {
     let matcher = matcher_for(
@@ -1721,8 +1474,6 @@ fn labels_and_operations_stay_index_aligned() {
     assert!(program.labels()[2].text().starts_with("admit @a"));
 }
 
-// --- publish: ----------------------------------------------------------------
-
 #[test]
 fn a_published_attribute_joins_the_projection_without_constraining_anything() {
     let plain = matcher_for("pattern p := [upos=VERB].\n");
@@ -1738,7 +1489,6 @@ fn a_published_attribute_joins_the_projection_without_constraining_anything() {
     assert!(!names(&plain).contains(&"conllu.misc".to_owned()));
     assert!(names(&declared).contains(&"conllu.misc".to_owned()));
 
-    // And it constrains nothing: the two catalogs match identically.
     let tokens = tokens_with_pos(&["VERB", "NOUN"]);
     assert_eq!(plain.find_matches(&tokens), declared.find_matches(&tokens));
 }
@@ -1755,8 +1505,6 @@ fn a_published_attribute_binds_against_either_value_kind() {
             SchemaAttribute::new("conllu.misc", kind).unwrap(),
         ])
         .unwrap();
-        // Through the projection a run actually binds with, which is what
-        // carries publication attributes; `bind` alone resolves matching.
         let bound = matcher
             .bind_with_projection(
                 &schema,
@@ -1775,7 +1523,7 @@ fn a_published_attribute_binds_against_either_value_kind() {
 }
 
 #[test]
-fn an_unusable_publish_list_is_refused() {
+fn an_unusable_publish_list_is_rejected() {
     for (line, expected) in [
         ("publish: []", "a non-empty list"),
         ("publish: \"conllu.misc\"", "a non-empty list"),
@@ -1783,13 +1531,11 @@ fn an_unusable_publish_list_is_refused() {
         ("publish: [\"Not An Attribute\"]", "not a token attribute"),
         ("publish: [\"conllu.misc\", \"conllu.misc\"]", "named twice"),
     ] {
-        let message = refusal(&declaring(line), line);
+        let message = error_message(&declaring(line), line);
         assert!(message.contains(expected), "{line}: {message}");
     }
 }
 
-/// A fragment never emits, so it publishes nothing — the same warning every
-/// other publication key draws there.
 #[test]
 fn publish_on_a_fragment_is_ineffective_policy() {
     let warnings =

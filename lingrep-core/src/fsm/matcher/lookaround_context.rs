@@ -25,7 +25,7 @@ pub struct ContextWindow<'a, S: TokenSequence + ?Sized> {
     pub after: Vec<ContextSegment<'a, S>>,
 }
 
-/// The context window for each scope a caller can supply.
+/// Context window for each scope that a caller supplies.
 ///
 /// A `within=` lookaround whose scope has no window matches sentence-locally.
 pub struct LookaroundContext<'a, S: TokenSequence + ?Sized> {

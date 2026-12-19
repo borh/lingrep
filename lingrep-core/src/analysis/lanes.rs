@@ -95,23 +95,16 @@ where
         for (_, run) in analyzed {
             merged.extend(run?.into_inputs().into_vec());
         }
-        // Revalidated as one batch: each lane validated only its own run, and
-        // the whole-batch invariant — strictly increasing input ids — is a
-        // property of the concatenation, not of any part.
+        // Revalidate the concatenated batch: each lane checked only its own run,
+        // and strictly increasing input IDs holds only across the merged sequence.
         ValidatedAnalysisBatch::new(merged)
     }
 }
 
-/// Cuts inputs into at most `parts` contiguous runs of roughly equal bytes.
-///
-/// Never returns an empty run: a lane with nothing to do is a task that costs
-/// more to schedule than to run, so fewer inputs than lanes simply uses fewer
-/// lanes.
+/// Splits `inputs` into at most `parts` nonempty contiguous runs of roughly equal byte length.
 pub(crate) fn partition_by_bytes(inputs: Vec<TextUnit>, parts: usize) -> Vec<Vec<TextUnit>> {
-    debug_assert!(parts > 0, "a partition needs at least one part");
+    debug_assert!(parts > 0, "a partition requires at least one part");
     let total = inputs.iter().map(TextUnit::len).sum::<usize>();
-    // Each run must still be able to take at least one input, or a corpus of
-    // long-then-short sentences would leave a tail for one lane.
     let per_part = total.div_ceil(parts).max(1);
     let remaining_inputs = inputs.len();
     let mut partitioned = Vec::with_capacity(parts.min(remaining_inputs));
@@ -123,8 +116,6 @@ pub(crate) fn partition_by_bytes(inputs: Vec<TextUnit>, parts: usize) -> Vec<Vec
         current_bytes += bytes;
         let parts_left = parts - partitioned.len();
         let inputs_left = remaining_inputs - index - 1;
-        // Cut when this run has taken its share, while a later run still
-        // remains and still has an input to take.
         if current_bytes >= per_part && parts_left > 1 && inputs_left > 0 {
             partitioned.push(std::mem::take(&mut current));
             current_bytes = 0;
@@ -198,29 +189,18 @@ mod tests {
         }
     }
 
-    /// Balancing is by bytes, not by count: the point of the split is that
-    /// lanes finish together, and analysis cost tracks input length.
     #[test]
     fn a_partition_balances_bytes_rather_than_input_count() {
         let partitioned = partition_by_bytes(units(&["aaaaaaaa", "b", "c", "d"]), 2);
         assert_eq!(shapes(&partitioned), vec![vec![8], vec![1, 1, 1]]);
     }
 
-    /// Fewer inputs than lanes uses fewer lanes rather than scheduling
-    /// tasks with nothing in them.
     #[test]
     fn fewer_inputs_than_lanes_use_fewer_runs() {
         let partitioned = partition_by_bytes(units(&["a", "b"]), 8);
         assert_eq!(shapes(&partitioned), vec![vec![1], vec![1]]);
     }
 
-    /// The property the whole type exists to preserve: what a batch analyzes
-    /// to does not depend on how many lanes analyzed it.
-    ///
-    /// Asserted per analyzer, because the invariant is a property of each
-    /// analyzer's session as much as of the split: a session that carried
-    /// cross-sentence state would break it, and whether a session carries such
-    /// state depends on each analyzer's implementation.
     #[test]
     fn lane_count_does_not_change_what_a_vibrato_batch_analyzes_to() {
         let Some(plan) = vibrato_test_plan() else {
@@ -295,9 +275,6 @@ mod tests {
     }
 
     fn assert_lanes_preserve_analysis<P: AnalyzerPlan + Sync>(plan: &P) {
-        // `upos` rather than a provider-owned key, because this asserts one
-        // property over every analyzer and only the portable keys are common
-        // to all of their schemas.
         let projection = plan
             .schema()
             .bind_projection([AttributeKey::new("upos").expect("upos is a valid key")])
@@ -328,8 +305,6 @@ mod tests {
         }
     }
 
-    /// Available only where a real dictionary is; the invariant is unchanged
-    /// without one, so the test reports rather than fails.
     fn fixed_resource(variable: &str) -> Option<String> {
         std::env::var(variable)
             .ok()

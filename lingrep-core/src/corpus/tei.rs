@@ -607,7 +607,7 @@ mod tests {
             #![proptest_config(ProptestConfig::with_cases(1024))]
 
             #[test]
-            fn direct_analyzer_and_tei_boundaries_agree_on_one_line(text in texts(false)) {
+            fn direct_analyzer_and_tei_boundaries_match_on_one_line(text in texts(false)) {
                 let direct = split_sentence_ja(&text);
                 let unit = TextUnit::sentence(InputUnitId::new(0), text.clone(), NormalizationPolicy::None)
                     .unwrap();

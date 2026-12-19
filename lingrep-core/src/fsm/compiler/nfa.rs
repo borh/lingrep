@@ -272,12 +272,8 @@ impl<'a> CompatibilityLowerer<'a> {
                                 "span equality requires the history execution plan",
                             ));
                         }
-                        // Unreachable from a definition that compiled: `lower`
-                        // routes every definition the tree evaluator owns away
-                        // before descending, exactly as it does for span
-                        // equality. Arriving here is a routing defect, not
-                        // authored input, so it reports the same way its
-                        // sibling above does rather than panicking.
+                        // `lower` routes tree-evaluated definitions away before descending;
+                        // arriving here indicates a routing bug.
                         BoundExpr::Intersection { span, .. } => {
                             return Err(diagnostic_at(
                                 &self.program.sources,
@@ -312,7 +308,7 @@ impl<'a> CompatibilityLowerer<'a> {
                                 })?;
                             work.push(WorkItem::ExitDefinition(*id));
                             work.push(WorkItem::Enter(
-                                definition.expr().expect("lexicon references are refused"),
+                                definition.expr().expect("lexicon references are rejected"),
                             ));
                         }
                     }
@@ -656,8 +652,7 @@ fn generated_output_owned_bytes(
     cost: NfaCost,
     source_label: &Arc<str>,
 ) -> Result<usize, CompileError> {
-    // Preserve the existing conservative charge for the temporary recognition
-    // input and the transition payloads, including the former extra tree copy.
+    // Conservative charge for the temporary recognition input and transition payloads.
     let mut bytes = size_of::<PatternElement>();
     bytes = checked_owned_add(bytes, cost.element_owned_bytes, source_label)?;
     bytes = checked_owned_add(bytes, cost.transition_owned_bytes, source_label)?;
@@ -719,11 +714,7 @@ pub(super) fn predicate_owned_bytes(
     Ok(bytes)
 }
 
-/// Drops per-key spans at the public boundary.
-///
-/// `Pattern.metadata` is `HashMap<CompactString, Value>` and stays that way:
-/// spans are a compiler-internal aid for diagnostics, not part of what a
-/// compiled catalog publishes.
+/// Strips compiler-internal metadata spans before publishing on `Pattern`.
 fn project_metadata(metadata: &Metadata) -> HashMap<CompactString, Value> {
     metadata
         .iter()
@@ -731,13 +722,8 @@ fn project_metadata(metadata: &Metadata) -> HashMap<CompactString, Value> {
         .collect()
 }
 
-/// Owned bytes of the *projected* metadata map a `Pattern` will carry.
-///
-/// Measured off the compiler's entries but sized as the projection: the span
-/// beside each value is compiler-internal and never reaches the catalog. A
-/// materialized default is a real copy in every `Pattern` that carries it, so
-/// every copy is counted here — charging one authored entry once would make
-/// the owned-memory budget understate the artifact.
+/// Computes owned bytes for the projected `Pattern` metadata map, charging
+/// every materialized default entry per pattern.
 fn metadata_owned_bytes(
     metadata: &Metadata,
     source_label: &Arc<str>,

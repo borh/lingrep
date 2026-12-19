@@ -1,7 +1,7 @@
 // Exempt test code from the workspace panic deny-floor (see docs/lint-policy.md).
 #![allow(clippy::panic, clippy::panic_in_result_fn, clippy::unwrap_used)]
 
-use crate::support::refuses_with;
+use crate::support::rejects_with;
 use lingrep_core::fsm::{
     Capture, CompileError, CompileLimits, CompiledCatalog, DiagnosticCode, Match, PatternSource,
     compile_catalog,
@@ -263,7 +263,7 @@ fn any_order_filters_relations_before_each_permutation_selects_longest() {
 }
 
 #[test]
-fn any_order_refuses_shapes_that_are_not_distinct_named_nodes() {
+fn any_order_rejects_shapes_that_are_not_distinct_named_nodes() {
     for (source, code) in [
         (
             "pattern p := any_order((?<only> [])).",
@@ -287,7 +287,7 @@ fn any_order_refuses_shapes_that_are_not_distinct_named_nodes() {
         ),
     ] {
         let error = compile_err(source);
-        assert!(refuses_with(&error, code), "{source}: {error:?}");
+        assert!(rejects_with(&error, code), "{source}: {error:?}");
     }
 }
 
@@ -295,7 +295,7 @@ fn any_order_refuses_shapes_that_are_not_distinct_named_nodes() {
 fn any_order_measures_a_same_as_operand_by_its_capture() {
     let error = compile_err("pattern p := (?<x> [] []) any_order((?<a> same_as($x)), (?<b> [])).");
     assert!(
-        refuses_with(&error, DiagnosticCode::AnyOrderOperandNotSingleToken),
+        rejects_with(&error, DiagnosticCode::AnyOrderOperandNotSingleToken),
         "{error:?}",
     );
     compile("pattern p := (?<x> []) any_order((?<a> same_as($x)), (?<b> [])).");
@@ -309,7 +309,7 @@ fn any_order_uses_the_existing_expansion_budget_instead_of_a_fixed_operand_limit
         .join(", ");
     let error = compile_err(&format!("pattern p := any_order({operands})."));
     assert!(
-        refuses_with(&error, DiagnosticCode::AnyOrderTooComplex),
+        rejects_with(&error, DiagnosticCode::AnyOrderTooComplex),
         "{error:?}",
     );
 }

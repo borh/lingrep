@@ -55,7 +55,7 @@ pub struct ExecutionMetrics {
     pub predicate_evaluations: u64,
     pub predicate_distinct_pairs: u64,
     pub predicate_recomputations: u64,
-    /// Candidates the tree evaluator constructed, before deduplication.
+    /// Candidates constructed by the tree evaluator before deduplication.
     pub candidates_produced: u64,
     /// Those surviving deduplication.
     pub candidates_retained: u64,
@@ -131,16 +131,9 @@ struct CatalogStatic {
     /// every execution definition is a run of unconstrained tokens.
     window_captures: Option<IndexMap<CompactString, Box<[Option<CompactString>]>>>,
     assertion_catalog: CompiledAssertionCatalog,
-    /// Whether **any** materialized execution definition consults a general
-    /// lookaround.
-    ///
-    /// Every definition, not only the ones that become a capture or
-    /// span-equality plan. Narrowing it to those would make the answer correct
-    /// only because the recognition machine happens to cover the rest — exactly
-    /// the cross-half argument [`CompiledCatalog::requires_assertion_session`]
-    /// exists to avoid — so the scan covers more plans than its name suggests.
-    ///
-    /// Only half the answer; see that method for the other half.
+    /// Whether any materialized execution definition queries a general
+    /// lookaround (combined with [`DenseMachine::queries_lookaround`] in
+    /// [`CompiledCatalog::requires_assertion_session`]).
     execution_queries_lookaround: bool,
     anchor_programs: BTreeMap<CompactString, AssertionProgramId>,
     required_attributes: Box<[AttributeKey]>,
@@ -182,7 +175,7 @@ pub struct CompiledCatalog {
     shared: Arc<CatalogStatic>,
 }
 
-/// One definition of a catalog [`CompiledCatalog::token_windows`] describes.
+/// One definition described by [`CompiledCatalog::token_windows`].
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TokenWindow {
     pub name: CompactString,
@@ -501,6 +494,7 @@ impl CompiledCatalog {
                     }
                     _ => {}
                 }
+                document_links.peer_tokens |= constraint.peer_test().is_some();
                 let Some(kind) = constraint.span_kind() else {
                     continue;
                 };
@@ -556,10 +550,8 @@ impl CompiledCatalog {
             .into_iter()
             .collect();
 
-        // Removes synthesized policy emitters from the *public* catalog.
-        // They must keep matching — the engine needs their records as evidence
-        // for a fragment operand — so only `patterns` is filtered, and the
-        // state machine is untouched.
+        // Remove synthesized policy emitters from public `patterns` while
+        // keeping them in the state machine as policy evidence.
         let mut patterns = parts.patterns;
         patterns.retain(|name, _| !crate::fsm::policy::is_hidden(name));
 
@@ -613,22 +605,11 @@ impl CompiledCatalog {
         })
     }
 
-    /// The assertion program recognizing each declared anchor's `exclude`, by
-    /// anchor name.
-    ///
-    /// Empty for a catalog that declares no anchor.
-    ///
-    /// `#[cfg(test)]`, and named for it, because the anchor evaluator reads the
-    /// field directly — it is built here, in this module. The only caller an
-    /// accessor can ever have is a test in a sibling module, which is what
-    /// [`Self::predicates_for_test`] and [`Self::dense_for_test`] already say
-    /// about themselves.
     #[cfg(test)]
     pub(crate) fn anchor_programs_for_test(&self) -> &BTreeMap<CompactString, AssertionProgramId> {
         &self.shared.anchor_programs
     }
 
-    /// The compiled assertion catalog every [`AssertionProgramId`] indexes.
     #[cfg(test)]
     pub(crate) fn assertion_catalog_for_test(&self) -> &CompiledAssertionCatalog {
         &self.shared.assertion_catalog
@@ -661,7 +642,7 @@ impl CompiledCatalog {
     /// The sentence-span kinds that `where span(…)`, `within_span` and
     /// `span_dependency` constraints name, each with the definitions that
     /// carry such a constraint, in catalog order. A definition matches nothing
-    /// in a sentence without a span of a kind it names.
+    /// in a sentence without a span of a kind that it names.
     pub fn span_constraint_kinds(&self) -> &BTreeMap<String, Vec<CompactString>> {
         &self.shared.span_constraint_kinds
     }
@@ -734,29 +715,20 @@ impl CompiledCatalog {
         self.shared.catalog_policy.anchor_digest()
     }
 
-    /// Each declared anchor's `max_nesting` claim, by anchor name.
+    /// Each declared anchor's `max_nesting` claim, keyed by anchor name.
     ///
-    /// Empty for a catalog declaring no anchor, and otherwise carrying exactly
-    /// the keys of [`CatalogPolicy::anchors`]. Claims are mandatory, so an
-    /// `exclude` without one does not compile. What executes
-    /// them is [`crate::fsm::verify_anchor_claims`], which needs a dictionary.
+    /// Empty when the catalog declares no anchor; otherwise matches the keys
+    /// of [`CatalogPolicy::anchors`]. Verified by
+    /// [`crate::fsm::verify_anchor_claims`].
     ///
     /// [`CatalogPolicy::anchors`]: crate::fsm::CatalogPolicy::anchors
     pub fn nesting_claims(&self) -> &BTreeMap<CompactString, NestingClaim> {
         self.shared.catalog_policy.nesting_claims()
     }
 
-    /// A borrowed view of everything the anchor pre-pass needs.
-    ///
-    /// Not a performance affordance — constructing one is three pointer copies
-    /// and a 32-byte digest copy, so hoisting it out of a sentence loop saves
-    /// nothing measurable and all the per-sentence cost is inside
-    /// [`AnchorEvaluator::positions`]. It exists so that a long-lived consumer
-    /// can *hold* the borrow: a sink that evaluates anchors inside its per-
-    /// sentence method cannot reach a `&CompiledCatalog` from there without taking a
-    /// lifetime parameter, and storing this instead is what lets it.
-    ///
-    /// [`Self::anchor_positions`] is the one-shot spelling for everyone else.
+    /// Returns a borrowed evaluator for derived anchors that can be held
+    /// across sentences without borrowing `CompiledCatalog` inside a
+    /// per-sentence sink.
     pub fn anchor_evaluator(&self) -> AnchorEvaluator<'_> {
         AnchorEvaluator {
             programs: &self.shared.anchor_programs,
@@ -766,13 +738,11 @@ impl CompiledCatalog {
         }
     }
 
-    /// Every declared anchor's position in one sentence.
+    /// Evaluates every declared anchor's position in one sentence.
     ///
-    /// The result is opaque and digest-checked: read it with
-    /// [`AnchorPositions::get`], passing [`Self::anchor_digest`]. An anchor whose
-    /// `exclude` matches no suffix lands on the raw sentence end; an anchor this
-    /// catalog does not declare is an error rather than a position. See
-    /// [`AnchorEvaluator::positions`], which this delegates to.
+    /// Read results with [`AnchorPositions::get`] and [`Self::anchor_digest`].
+    /// An anchor whose `exclude` matches no suffix lands at `tokens.len()`;
+    /// querying an undeclared anchor returns an error.
     pub fn anchor_positions<S: TokenSequence + ?Sized>(&self, tokens: &S) -> AnchorPositions {
         self.anchor_evaluator().positions(tokens)
     }
@@ -807,9 +777,7 @@ impl CompiledCatalog {
                 .map(crate::fsm::PublishedRecord::into_match)
                 .collect())
         } else {
-            // Nothing declared means nothing synthesized, so the canonical
-            // stream is already the published one — no copy, and no anchor
-            // pre-pass either.
+            // With no declared policy, no hidden emitters exist and no anchor pre-pass runs.
             if self.catalog_policy().has_selection() {
                 canonical.retain(|record| self.catalog_policy().selects_name(&record.pattern));
             }
@@ -820,8 +788,8 @@ impl CompiledCatalog {
     /// Explains how each visible raw candidate in one sentence reached the
     /// publication boundary.
     ///
-    /// Unlike [`Self::try_find_published_matches`], this retains candidates the
-    /// catalog policy suppressed and pairs a surviving candidate with its
+    /// Unlike [`Self::try_find_published_matches`], this retains candidates that
+    /// the catalog policy suppressed and pairs each surviving candidate with its
     /// possibly transformed published match. Synthesized `__policy__` evidence
     /// is never included. Corpus execution publishes through the streaming
     /// publication seam instead.
@@ -911,24 +879,9 @@ impl CompiledCatalog {
         self.dense.spawn_decline()
     }
 
-    /// Whether matching this catalog needs a per-sentence [`AssertionSession`].
-    ///
-    /// Asked of the two things that can consult one — the recognition machine
-    /// and the capture/span-equality plans — rather than of the assertion
-    /// catalog's occurrence count. The difference is the point: an anchor's
-    /// `exclude` registers an occurrence whenever a lookaround appears inside
-    /// it, and no *pattern* can reach that occurrence, so counting occurrences
-    /// moved a whole catalog onto the session path on the strength of a
-    /// declaration that changes no result.
-    ///
-    /// Each executor answers for itself, so neither half has to be argued to
-    /// cover the other. That matters: the execution oracle in
-    /// `compiler/oracle.rs` builds a matcher from a lowered NFA with no
-    /// execution plans at all.
-    ///
-    /// [`crate::fsm::compiler`] reads this too, for the `spawn_decline` gate, so
-    /// that the compile-time limit and the per-sentence path answer one question
-    /// rather than two that can drift apart.
+    /// Returns whether matching this catalog requires a per-sentence
+    /// [`AssertionSession`]. Checks the recognition NFA and execution plans
+    /// directly so anchor-only lookarounds do not trigger a per-sentence session.
     pub(crate) fn requires_assertion_session(&self) -> bool {
         self.dense.queries_lookaround() || self.shared.execution_queries_lookaround
     }
@@ -1460,12 +1413,11 @@ impl CompiledCatalog {
             .any(Program::has_enhanced_relations)
     }
 
-    /// A structural digest of every distinct token predicate this catalog
+    /// A structural digest of every distinct token predicate that this catalog
     /// compiled, in interning order.
     ///
-    /// For parity guards: it moves when the compiled predicates change and
-    /// stays put otherwise, including for the changes that alter no match and
-    /// no count. See [`PredicateDigest`].
+    /// Changes when compiled predicates change and stays constant otherwise.
+    /// See [`PredicateDigest`].
     pub fn predicate_digest(&self) -> PredicateDigest {
         self.predicates.digest()
     }
@@ -1570,18 +1522,9 @@ impl CompiledCatalog {
     }
 }
 
-/// Borrowed view of everything the derived-anchor pre-pass needs.
+/// Borrowed view for evaluating derived anchors across sentences.
 ///
-/// Obtained from [`CompiledCatalog::anchor_evaluator`]. It lives in this module
-/// rather than beside [`AnchorPositions`] in `policy.rs` because three of its
-/// four fields borrow `CompiledCatalog`'s private ones, which nothing outside this
-/// file can read. The fourth, `digest`, has a public accessor and is no part of
-/// that reason.
-///
-/// `Copy`, like the crate's other public borrowed view [`RecordView`]: every
-/// field is. Not `Debug` — `PredicateCatalog` has no `Debug` impl.
-///
-/// [`RecordView`]: crate::fsm::RecordView
+/// Constructed by [`CompiledCatalog::anchor_evaluator`].
 #[derive(Clone, Copy)]
 pub struct AnchorEvaluator<'a> {
     programs: &'a BTreeMap<CompactString, AssertionProgramId>,
@@ -1709,14 +1652,8 @@ mod tests {
         assert_eq!(expected[0].captures[0].name, "x");
     }
 
-    /// Only a *pattern* that queries a lookaround needs a per-sentence session.
-    ///
-    /// Anchor-only assertions are unreachable from emitting patterns and must
-    /// not force the matcher onto the per-sentence assertion-session path. The
-    /// cases below independently exercise recognition-machine and execution-plan
-    /// reachability.
     #[test]
-    fn only_a_pattern_that_queries_a_lookaround_needs_an_assertion_session() {
+    fn only_a_pattern_that_queries_a_lookaround_requires_an_assertion_session() {
         let lookaround_in_exclude = PUNCT_ANCHOR.replace(
             "fragment TRAILING_APPARATUS := [upos=PUNCT]+.",
             "fragment TRAILING_APPARATUS := preceded_by([lemma=引用]) [upos=PUNCT]+.",
@@ -1725,10 +1662,6 @@ mod tests {
             "pattern toiu := [text=という].",
             "pattern toiu := [text=という] followed_by([upos=PUNCT]).",
         );
-        // `nfa.rs`'s lowering skips every span-equality definition, so this
-        // `followed_by` reaches the execution plan and the recognition machine
-        // never sees it. It is the only shape the plans half of the predicate
-        // answers alone.
         let lookaround_in_a_span_equality_pattern = PUNCT_ANCHOR.replace(
             "pattern toiu := [text=という].",
             "pattern toiu := (?<unit> [text=という] followed_by([upos=PUNCT])) same_as($unit).",
@@ -1736,40 +1669,25 @@ mod tests {
 
         assert!(
             !compile_for_test("session-gate.lx", PUNCT_ANCHOR).requires_assertion_session(),
-            "an anchor whose exclude uses no lookaround needs no session"
+            "an anchor whose exclude uses no lookaround requires no session"
         );
         assert!(
             !compile_for_test("session-gate.lx", &lookaround_in_exclude)
                 .requires_assertion_session(),
-            "a lookaround reachable only from an anchor's exclude is not a \
-             pattern's lookaround, and must not move matching onto the session \
-             path"
+            "a lookaround reachable only from an anchor exclude must not enable the session path"
         );
         assert!(
             compile_for_test("session-gate.lx", &lookaround_in_pattern)
                 .requires_assertion_session(),
-            "a pattern that queries a lookaround does need a session"
+            "a pattern that queries a lookaround requires a session"
         );
         assert!(
             compile_for_test("session-gate.lx", &lookaround_in_a_span_equality_pattern)
                 .requires_assertion_session(),
-            "a lookaround that only the span-equality plan can see still needs a \
-             session"
+            "a lookaround inside a span-equality plan requires a session"
         );
     }
 
-    /// An anchor's `exclude` and an identical lookaround body are one program.
-    ///
-    /// The assertion compiler keys its interning on `(direction, body)` rather
-    /// than on the span the body was written at, so a catalog that both excludes
-    /// `[upos=PUNCT]+` from an anchor and asserts `followed_by([upos=PUNCT]+)`
-    /// compiles one automaton, not two — and evaluates it once per sentence
-    /// rather than twice, since a session memoizes per program.
-    ///
-    /// Two assertions, because they pin different things. The bare count pins
-    /// that the `exclude` is interned *at all*, which no comparison can show.
-    /// The comparison against the same catalog without the lookaround pins the
-    /// sharing, which no count can show.
     #[test]
     fn an_anchor_exclude_shares_a_program_with_an_identical_lookaround_body() {
         fn assertion_programs(source: &str) -> usize {
@@ -1822,13 +1740,6 @@ mod tests {
         token
     }
 
-    /// The measured effect of one predicate shape, addressed by its signature.
-    ///
-    /// A signature spells each atom's **canonical key**, so the surface reads
-    /// `text:`, not `orth:` — `TokenAttributeIndex::Orth` keeps the UniDic
-    /// column's own name while the portable key it publishes became `text` in
-    /// the 2026-08-24 rename. The atom order is unaffected: `lemma` sorts
-    /// before both spellings.
     #[cfg(feature = "bench-instrumentation")]
     fn shape_effect(
         matcher: &super::CompiledCatalog,
@@ -2024,9 +1935,6 @@ mod tests {
             token("行く", "動詞"),
         ];
 
-        // Golden characterization: pinned complete Match values (contexts
-        // included), independent of the executor, so a defect in the dense
-        // view cannot cancel out of both sides of the comparison.
         let golden = vec![
             expected("particle_run", (1, 4)),
             expected("particle_run", (2, 4)),
@@ -2056,8 +1964,6 @@ mod tests {
         .matcher;
         let tokens = vec![token("x", "X"), token("y", "X"), token("a", "X")];
 
-        // Golden characterization (see above): both identically-spanned
-        // patterns `a` and `b` are reported, in canonical order.
         let golden = vec![
             expected("x", (0, 1)),
             expected("xy", (0, 2)),
@@ -2114,7 +2020,6 @@ mod tests {
 
         assert_eq!(
             matcher.execution_attributes(),
-            // Sorted by key: `norm` precedes `text`, where it followed `form`.
             [TokenAttributeIndex::Norm, TokenAttributeIndex::Orth]
         );
     }
@@ -2208,17 +2113,9 @@ mod tests {
         assert_eq!(evaluated.capture_previous_token_predicate_calls, 0);
     }
 
-    /// Candidate volume, the quantity the counted-work screen was blind to.
-    ///
-    /// The screen counts predicate calls, assertion work and publication, none
-    /// of which sees how many candidates the tree evaluator carries between
-    /// them. These two do see it.
     #[cfg(feature = "bench-instrumentation")]
     #[test]
     fn instrumentation_execution_metrics_count_tree_evaluator_candidate_volume() {
-        // The dense machine carries no candidates, so a catalog it executes
-        // whole leaves the pair at zero rather than reporting matcher work as
-        // candidate work.
         let dense = metrics_for("pattern plain := [text=a].", vec![token("a", "X")]);
         assert_eq!(dense.candidates_produced, 0);
         assert_eq!(dense.candidates_retained, 0);
@@ -2230,10 +2127,6 @@ mod tests {
         assert!(captured.candidates_produced > 0);
         assert_eq!(captured.candidates_retained, captured.candidates_produced);
 
-        // Two branches reaching one position under one capture assignment:
-        // the alternation node produces both and deduplication keeps one.
-        // `retained < produced` is the divergence the pair exists to expose,
-        // and it is what a change to the key moves.
         let collapsing = metrics_for(
             "pattern ambiguous := (?<x> [text=a] | [text=a]) [text=b].",
             vec![token("a", "X"), token("b", "X")],

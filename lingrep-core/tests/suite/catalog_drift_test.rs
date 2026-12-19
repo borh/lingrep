@@ -1,16 +1,12 @@
-//! Repository acceptance for cross-catalog drift.
+//! Cross-catalog definition drift tests over the tracked researcher catalogs.
 //!
-//! Pins selected divergences over the retained researcher catalogs. The full
-//! drift set is not
-//! pinned here: a name beyond ARU/NAI reporting distinct bodies is a *finding*
-//! for the researcher to adjudicate, recorded in the baseline results
-//! doc, not a test failure.
+//! These tests pin the measured drift set across the researcher catalogs;
+//! judging whether an individual divergence is valid remains manual.
 
 use lingrep_core::fsm::{CatalogDriftReport, PatternSource, report_catalog_drift};
 
-/// The research surfaces. The fixture catalogs (`patterns/diagnostics/smoke-test.lx`,
-/// `tests/fixtures/*`, `lingrep/tests/fixtures/*`) are not research surfaces
-/// and are excluded.
+/// Tracked researcher catalogs checked for cross-catalog drift, excluding test
+/// fixtures.
 const RESEARCHER_CATALOGS: [&str; 3] = [
     "patterns/argument-structure/double-wo.lx",
     "patterns/discourse/sentence-final-experimental.lx",
@@ -22,12 +18,10 @@ fn researcher_catalog_sources() -> Vec<(String, String)> {
         .into_iter()
         .filter(|(path, _)| RESEARCHER_CATALOGS.contains(&path.as_str()))
         .collect();
-    // A discovery bug that found nothing would make every assertion below
-    // vacuously green — the `tracked_catalogs_test.rs` guard, applied here.
     assert_eq!(
         sources.len(),
         RESEARCHER_CATALOGS.len(),
-        "researcher catalog set changed — update RESEARCHER_CATALOGS; found {:?}",
+        "researcher catalog set changed; update RESEARCHER_CATALOGS; found {:?}",
         sources.iter().map(|(path, _)| path).collect::<Vec<_>>()
     );
     sources
@@ -48,8 +42,6 @@ fn tracked_catalogs_report_the_spec_enumerated_drift() {
 
     let entry = |name: &str| report.entries.iter().find(|entry| entry.name == name);
 
-    // The retained catalog and sf-experimental differ on
-    // these shared helper definitions.
     assert_eq!(
         entry("ARU")
             .expect("ARU drifts across catalogs")
@@ -67,8 +59,6 @@ fn tracked_catalogs_report_the_spec_enumerated_drift() {
         "{report:#?}"
     );
 
-    // double-wo shares no name with any other researcher catalog, so nothing
-    // it declares can drift.
     assert!(
         report
             .entries
@@ -95,9 +85,6 @@ fn a_catalog_against_itself_reports_nothing() {
 
 #[test]
 fn every_reported_name_carries_at_least_two_distinct_bodies() {
-    // The report's own invariant: a name with one body is not drift and must
-    // never appear. Guards against a grouping regression that would flood the
-    // researcher-facing notice with non-findings.
     let sources = researcher_catalog_sources();
     let report = report(&sources);
     for entry in &report.entries {
@@ -117,9 +104,6 @@ fn every_reported_name_carries_at_least_two_distinct_bodies() {
 
 #[test]
 fn the_measured_drift_set_matches_the_recorded_baseline() {
-    // Nine names, including the two helper definitions above. Pinned so the next catalog
-    // edit that changes the set is visible as a diff. Adjudication of any
-    // entry stays with the researcher — this asserts the measurement, not that the divergences are correct.
     let sources = researcher_catalog_sources();
     let report = report(&sources);
     let measured: Vec<(String, usize)> = report

@@ -14,8 +14,7 @@ use zip::ZipArchive;
 /// The archive member holding the bibliography.
 pub const CATALOG_MEMBER: &str = "catalog.csv";
 
-/// The pinned `catalog.csv` header: the columns a row must carry for its work
-/// to be joined, sized and cited.
+/// Required `catalog.csv` columns for joining and citing archive works.
 pub const CATALOG_COLUMNS: [&str; 17] = [
     "identifier",
     "title",
@@ -42,30 +41,19 @@ const NUMERIC_COLUMNS: [&str; 2] = ["body_character_count", "source_edition_year
 
 const NDC_COLUMN: &str = "ndc";
 
-/// The bound on `catalog.csv` itself.
-///
-/// The catalog is metadata *about* the archive's records, not one of them, so
-/// the per-record bound the run carries cannot apply: a whole-corpus catalog
-/// is several megabytes on its own. The bound still exists so a decompression
-/// bomb cannot arrive disguised as a catalog, and it is generous enough for an
-/// order of magnitude more works than the corpus holds.
+/// Uncompressed size ceiling for `catalog.csv` (exempt from per-line `max_record_bytes`).
 const MAX_CATALOG_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_WORK_BYTES: usize = 64 * 1024 * 1024;
 
-/// The per-archive `CorpusEvent` stream over a caller-owned handle.
+/// Per-archive [`CorpusEvent`] stream over a caller-owned seekable handle.
 ///
-/// Construction reads and validates the catalog and joins it to the entry
-/// list, so an archive that cannot be read fails before the first sentence is
-/// tokenized. It opens nothing and never reopens: the seam drains the file for
-/// its content observation first, records the file stat, rewinds, and hands
-/// the same handle over.
+/// Construction reads, validates, and joins `catalog.csv` against archive entries
+/// before any sentence is emitted.
 pub struct SoranohaEvents<R: Read + Seek> {
     zip: ZipArchive<R>,
-    /// The data entries as `(name, index)`, byte-sorted by name.
     entries: Vec<(String, usize)>,
     position: usize,
     pending: VecDeque<CorpusEvent>,
-    /// The joined catalog, keyed by member name.
     rows: HashMap<String, Metadata>,
     source_name: String,
     max_record_bytes: usize,
@@ -86,10 +74,10 @@ impl<R: Read + Seek> SoranohaEvents<R> {
     ///
     /// # Errors
     ///
-    /// The handle is not a ZIP container, the archive has no `catalog.csv` or
-    /// no work entries, the catalog is malformed, a work has no row, two rows
-    /// name one file or one identifier, rows disagree about the release, or a
-    /// member belongs to a TEI archive.
+    /// Returns an error if the handle is not a ZIP container, the archive has no
+    /// `catalog.csv` or no work entries, the catalog is malformed, a work has no row,
+    /// two rows reference the same file or identifier, rows declare conflicting releases,
+    /// or a member belongs to a TEI archive.
     pub fn new(reader: R, source_name: String, max_record_bytes: usize) -> io::Result<Self> {
         Self::new_with_kind(reader, source_name, max_record_bytes, false)
     }
@@ -310,8 +298,7 @@ impl<R: Read + Seek> Iterator for SoranohaEvents<R> {
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
-        // One document is at least two events (Start/End); the exact count is
-        // not knowable before the entries parse.
+        // Each remaining document emits at least DocumentStart and DocumentEnd.
         (
             self.entries
                 .len()
@@ -526,10 +513,8 @@ fn ndc_codes(value: &str) -> Option<Vec<&str>> {
     Some(codes)
 }
 
-/// Splits CSV text into records of fields, following RFC 4180 closely enough
-/// for a spreadsheet round trip: quoted fields, `""` for a literal quote, and
-/// CRLF, LF or CR record terminators. A UTF-8 byte-order mark is stripped by
-/// the caller.
+/// Splits CSV text into records following RFC 4180 quoting rules and CRLF, LF,
+/// or CR terminators; callers strip any leading UTF-8 BOM.
 fn parse_records(text: &str, source_name: &str) -> io::Result<Vec<Vec<String>>> {
     let mut records = Vec::new();
     let mut record: Vec<String> = Vec::new();
@@ -814,7 +799,7 @@ mod tests {
     }
 
     #[test]
-    fn an_extra_column_is_carried_rather_than_refused() {
+    fn an_extra_column_is_carried_rather_than_rejected() {
         let header = format!("{HEADER},provenance_note");
         let text = format!(
             "\u{feff}{header}\r\n{},\"from a later catalog version\"\r\n",
@@ -829,7 +814,7 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_pinned_column_is_refused_by_name() {
+    fn a_missing_pinned_column_is_rejected_by_name() {
         let header = HEADER.replace("source_content_hash,", "");
         let text = format!("\u{feff}{header}\r\n");
         let error = parse_catalog(text.as_bytes(), "test.zip").err().unwrap();
@@ -842,7 +827,7 @@ mod tests {
     }
 
     #[test]
-    fn the_catalog_refusals_name_the_row_and_the_defect() {
+    fn catalog_rejections_report_the_row_and_defect() {
         let duplicate = csv(&[
             row("000092_000879", "kumo.txt", "c373bb"),
             row("000093_000879", "kumo.txt", "c373bb"),
@@ -963,8 +948,7 @@ mod tests {
     }
 
     #[test]
-    fn the_stream_refuses_what_it_cannot_join_or_read() {
-        // No catalog at all.
+    fn the_stream_rejects_unjoinable_or_unreadable_entries() {
         let error = SoranohaEvents::new(
             archive(&[("kumo.txt", "文です。\n")]),
             "a.zip".into(),
@@ -977,7 +961,6 @@ mod tests {
             "{error}"
         );
 
-        // Catalog only.
         let error = SoranohaEvents::new(
             archive(&[(
                 "catalog.csv",
@@ -990,7 +973,6 @@ mod tests {
         .unwrap();
         assert!(error.to_string().contains("no work to read"), "{error}");
 
-        // A member without a row.
         let error = SoranohaEvents::new(
             archive(&[
                 (
@@ -1012,7 +994,6 @@ mod tests {
             "{error}"
         );
 
-        // The TEI projection.
         let error = SoranohaEvents::new(
             archive(&[
                 (
@@ -1047,7 +1028,7 @@ mod tests {
             match limited.next() {
                 Some(Ok(_)) => {}
                 Some(Err(error)) => break error,
-                None => panic!("the oversized entry must be refused"),
+                None => panic!("the oversized entry must be rejected"),
             }
         };
         assert!(error.to_string().contains("limit is 8"), "{error}");

@@ -71,8 +71,9 @@ fragments in isolation. Unavailable attributes or analysis errors stop the check
 
 To inspect a match token by token, open it in the Sample debugger from
 Analysis tools or choose **Debug sentence** in the reader. Links from
-the current run preserve its scope. Editing the text switches from stored
-tokens to [live analysis](deployment-guide.md#configure-live-analysis-for-the-sample-debugger).
+the current run preserve its scope. If you edit the text, the debugger switches
+from stored tokens to
+[live analysis](deployment-guide.md#configure-live-analysis-for-the-sample-debugger).
 
 ### Format a pattern file
 
@@ -168,13 +169,14 @@ The first pair is equivalent. The second differs on a token with no
 Compare two expressions or two emitting patterns from one catalog.
 The comparison ignores names and runs before catalog-wide result policy.
 
-- `equivalent` means the resolved bodies and pattern policies agree, or
-  both span-containment checks prove equality for patterns whose results
-  depend only on the span and whose pattern policies agree.
+- `equivalent` means that the resolved bodies and pattern policies match, or
+  that both span-containment checks prove equality for patterns whose results
+  depend only on the span and whose pattern policies match.
 - `different` gives a token sequence, the side that matches and the half-open
   token span that only that side selects. Omitted attributes are absent.
-- `unknown` means the checks cannot decide. For example, equal spans alone
-  cannot establish which capture wins when alternatives change order.
+- `unknown` means that the checks cannot determine equivalence. For example,
+  equal spans alone cannot establish which capture wins when alternatives change
+  order.
 
 `--duplicates` groups emitting patterns by resolved body and pattern policy,
 including capture names, key projections and output aliases. It lists file
@@ -308,14 +310,15 @@ completion record. The report keys each removal by the effective statement
 and the dropped definition's authored name. A resolve row names the first
 blocking cohort's definition when it has one definition and both cohorts
 have uniform raw spans. Statement totals remain available if the attribution
-table exceeds its budget. In the Workbench, enable **Attribute policy drops**
+table exceeds its budget. In Analysis tools, enable **Attribute policy drops**
 in Run options to see the same report.
 
 ### Inspect candidate spans and successful matches
 
 Each JSON match carries the authored `definition` alongside the published
 `pattern`. Two definitions can share an `output_name`. Group by `definition`
-to keep them separate. Older streams may lack this field.
+to keep them separate. Streams produced by earlier `ling` versions may omit
+`definition`.
 
 ```bash
 ling --json matches --corpus corpus.lingcorpus --patterns catalog.lx \
@@ -332,8 +335,9 @@ ling --json matches --corpus corpus.lingcorpus --patterns catalog.lx \
 * Add `--witnesses` to see the selected derivation. Both inspection options
   require `--raw-matches` and JSON. They work independently.
 * Add `--derivations` to `--witnesses` for distinct successful histories
-  tied at a selected span. This can produce several records per span.
-  Combine it with `--candidates` to include shorter and nested spans too.
+  tied at a selected span. This option can produce several records per span.
+  Combine `--derivations` with `--candidates` to include shorter and nested
+  spans as well.
 
 Each entry in `witnesses` has a `kind`, a `name`, a `site`, and a half-open
 sentence token `span`. The catalog byte range `source_span` identifies the
@@ -398,9 +402,9 @@ ling summarize --serve --no-compounds --overlaps keep \
 
 The grouping precedence is declared key, rendered unit, authored lexical
 term, then matched surface. A match that cannot supply its declared key is
-counted as unkeyed. Use `--grouping-coverage` to measure this before `--top`
-selects rows. The counters count records presented to grouping after
-publication policy.
+counted as unkeyed. Use `--grouping-coverage` to measure grouping coverage
+before `--top` selects rows. These counters cover records presented to grouping
+after publication policy.
 
 For a corpus scan, `ling summarize --json` reports `definition_coverage` in
 the complete record. It counts each authored emitting definition before output
@@ -559,7 +563,7 @@ Use `--lexical-attribute` and a `--lexical-values` JSON string per line to
 select which tokens use the lexical attribute. Other tokens use
 `--attribute`. With `--lexical-by`, each row is a pair such as
 `["助詞","が"]`, and both values must match on one token. The output
-`lexical_mask` stores one bit per position, starting at bit zero. Equal
+`lexical_mask` stores one bit per position from bit zero. Equal
 strings with different masks identify different sequences.
 
 With multiple selected attributes, a listed lexical value replaces the whole
@@ -599,7 +603,7 @@ At each token, a value listed in `--lexical-values` takes precedence, then a
 class label, then the `--attribute` value. A token gets a label only when it
 carries every key attribute, and then it gets the label even if it lacks the
 `--attribute` value. A label replaces the whole tuple at its position.
-`class_mask` marks labelled positions in the same way as `lexical_mask`, and no
+`class_mask` marks labeled positions in the same way as `lexical_mask`, and no
 position is set in both. A label therefore forms a different sequence from an
 attribute value or lexical value with the same string.
 
@@ -708,7 +712,7 @@ ling --json table corpus.lingtable --where '@document.year >= 1950' \
 ```
 
 Build once over the full prepared corpus. Query the table with document
-metadata conditions. Each read verifies the table, and avoids matching and
+metadata conditions. Each read verifies the table and avoids matching and
 tokenizing again. Rebuild after changing the corpus, catalog, or matcher
 revision. Place the table on a disk with room for aggregation and sort
 files beside the destination.
@@ -732,7 +736,7 @@ corpus and catalog, then rebuilds counts in a temporary table. Use
 **Copy command using a count table** to reuse an existing table. For a
 catalog with `near` tests, the command starts with
 `LINGREP_VECTORS_PATH=VECTORS.vec`. Replace `VECTORS.vec` with the
-word-vector file the server uses.
+word-vector file that the server uses.
 
 ### Exporting sparse document counts
 
@@ -795,7 +799,7 @@ cargo run --release --locked -p lingrep-corpus --example pack-word-vectors -- \
 Use `ling check --schema SCHEMA` before running a catalog on a different
 kind of input. A schema-missing attribute is absent from every token.
 Positive tests and absence-sensitive exclusions on that attribute match
-nothing. Complementing the predicate with `!(…)` matches absent values.
+nothing. A complemented predicate `!(…)` matches absent values.
 Dependency constraints require edge attributes and fail binding when those
 attributes are unavailable. Use `ling coverage` when the schema supplies
 the key and the question is how often tokens carry it.
@@ -827,8 +831,9 @@ op        = "=" | "!=" | "<" | "<=" | ">" | ">=" ;
 
 Conjunction is the default and disjunction requires parentheses: `a & b | c`
 is a parse error reporting the grouping to supply. Outside `not within`, negation
-is per predicate, through `!=`, `not in` and `not contains`. Values are bare
-tokens, with `"…"` available for a value containing a delimiter or a space.
+is per predicate, through `!=`, `not in` and `not contains`. Predicate values
+are bare tokens, with `"…"` available for a value containing a delimiter or a
+space.
 
 ### Section predicates
 
@@ -992,7 +997,7 @@ with sampling, sentence exclusions, result limits, and retention disabled.
 
 The summary verifies the saved files and the prepared artifact's recorded
 identity. It counts the saved groups without rerunning the matcher or
-decoding token batches, using the same group identities and ordering as a
+decoding token batches, and preserves the group identities and ordering of a
 live summary. The question's selection and grouping policy are fixed by the
 saved run. You can choose an output format and a row limit when reading it.
 
@@ -1004,7 +1009,7 @@ questions that set any of them.
 | `sample` | `{"rate_per_million": 100000, "seed": 7}`, optionally `"blocks": true` | `--sample`, `--sample-seed`, `--sample-blocks` |
 | `exclude_sentences` | Sentence ordinals to leave out; requires `corpus.analysis` | `--exclude-sentences` |
 | `group_by` | `{"kind": "document"}`, `"section"`, `"token_width"`, `{"kind": "span", "span": KIND}`, `{"kind": "window", "sentences": N}` (window size in tokens) or `{"kind": "metadata", "key": "@document.year"}` | `summarize --by-*` |
-| `contrast` | `{"versus": CLAUSE}`: compare the documents `where` selects with those `versus` selects; an absent clause selects every document | `ling contrast --where --versus` |
+| `contrast` | `{"versus": CLAUSE}`: compare the documents that `where` selects with those that `versus` selects; an absent clause selects every document | `ling contrast --where --versus` |
 
 With `group_by`, the CLI runs `summarize`. With `contrast`, it builds a
 temporary count table, runs `contrast`, and leaves `table` empty in the
@@ -1029,8 +1034,8 @@ The web interface preserves unfamiliar entries in `presentation` and uses
 ## Sampling a corpus with `--sample`
 
 For comparisons, repeat the seed, sampling unit, and analyzed input. Use
-JSONL to retain the run's sample declaration. Counts describe the selected
-sample. Build a complete artifact before sampling prepared input.
+JSONL to retain the run's sample declaration. Reported counts describe the
+selected sample. Build a complete artifact before sampling prepared input.
 
 Sentence sampling skips analysis of unselected direct input but may still
 read most blocks of a prepared corpus. Use `--sample-blocks` to sample
@@ -1070,17 +1075,17 @@ ling matches --input-format conllu \
 
 CoNLL-U uses the integer-ID word rows directly. Multiword-token range rows
 and empty nodes are excluded from the linear token sequence. Enhanced
-dependencies can still refer to empty nodes. Queries need no analyzer or
-dictionary. `surface` preserves FORM, and `text` is the corresponding
-folded key. Use `[feat.Person[psor] has 1]` for first-person possessors
-or `[misc.lang=ja]` for a word marked `Lang=ja`. Direct input, stdin and
-prepared CoNLL-U corpora resolve these fields from the stored entries.
+dependencies can still refer to empty nodes. CoNLL-U queries require no
+analyzer or dictionary. `surface` preserves FORM, and `text` is the
+corresponding folded key. Use `[feat.Person[psor] has 1]` for first-person
+possessors or `[misc.lang=ja]` for a word marked `Lang=ja`. Direct input, stdin
+and prepared CoNLL-U corpora resolve these fields from the stored entries.
 The [CoNLL-U annotation reference](pattern-language-reference.md#conll-u-annotations)
 covers repeated attributes, morphology and Japanese long units.
 
-Workbench samples up to 12 sentences per prepared corpus for completion
+Analysis tools samples up to 12 sentences per prepared corpus for completion
 suggestions, with a 128 KiB projection limit per sentence and at most 256
-sampled keys. You can enter keys the sample missed. The dependency explorer
+sampled keys. You can enter keys that the sample missed. The dependency explorer
 uses the selected word’s annotations. Token inspection also shows the raw
 FEATS and MISC entries.
 
@@ -1090,8 +1095,8 @@ to see how many words carry each displayed value. A repeated value counts
 once per word. **Add pattern** appends a new definition to the editor.
 The browser adds discovered keys to completion for the current page.
 
-The server caches the inventory for the open artifact. Counts cover the
-whole corpus. The value list keeps the first 64 distinct values of up to
+The server caches the inventory for the open artifact. Inventory counts cover
+the whole corpus. The value list keeps the first 64 distinct values of up to
 256 bytes per field within a shared 4 MiB budget and marks shortened lists.
 A scan exceeding 4,096 field names fails without returning partial counts.
 
@@ -1145,13 +1150,13 @@ A document can carry a `text` field to frame into sentences, or a
 
 `@sentence.speaker = B` selects the first sentence. A document predicate
 on `speaker = A` selects both. Metadata can sit beside a sentence's
-`text` key or in its `metadata` object. Repeating a key is invalid.
+`text` key or in its `metadata` object. A repeated key is invalid.
 
 ```json
 {"sentences":["猫。","犬。"],"structure":{"observed_kinds":["part","section"],"divisions":[{"id":"p1","kind":"part","start":0,"end":2,"metadata":{"title":"Introduction"}},{"id":"s1","kind":"section","parent":"p1","start":0,"end":1,"metadata":{"role":"methods"}}]}}
 ```
 
-Divisions use half-open source sentence ranges. A parent must precede
+Each division uses a half-open range of source sentences. A parent must precede
 and contain its child in the same document. Empty, nested, and
 overlapping divisions keep distinct IDs. A kind is observed if a
 division declares it or `observed_kinds` names it. An observed kind
@@ -1163,7 +1168,7 @@ unknown evidence, and nested `within` is invalid.
 ### Tokenize text with a supplied reading
 
 Use `--match-reading` with direct JSONL input and Vibrato morphology.
-Each record needs `text` and a nonempty `reading`. The `id` is optional.
+Each record requires `text` and a nonempty `reading`. The `id` is optional.
 
 ```bash
 printf '%s\n' '{"id":"title-1","text":"往来","reading":"おうらい"}' |
@@ -1172,8 +1177,8 @@ printf '%s\n' '{"id":"title-1","text":"往来","reading":"おうらい"}' |
 
 Lingrep joins the tokens' `unidic.kana` to check the reading. It treats
 hiragana and katakana as equivalent, folds width variants, and ignores
-whitespace. If the best path doesn't match, Lingrep checks the other paths
-in Vibrato's lattice in order. Every token on a matching path needs kana.
+whitespace. If the best path does not match, Lingrep checks the other paths
+in Vibrato's lattice in order. Every token on a matching path must carry kana.
 
 Each sentence reports `reading_status` as `matched` or `no_match`.
 A miss has an empty token array and a `reading_not_found` warning.
@@ -1197,7 +1202,7 @@ The run records the supplemental CSV digest as `user_lexicon_blake3`.
 Use the [dataset adapter](../scripts/huggingface_dataset.py) to stream
 an input or save it for reuse. Inspect nested fields with the adapter's
 `--inspect` option. Pin a dataset revision for reproducible materialized
-input. The CoNLL-U projection expects the canonical UD parallel columns.
+input. The CoNLL-U projection requires the canonical UD parallel columns.
 
 ```bash
 scripts/huggingface_dataset.py \
@@ -1210,7 +1215,7 @@ scripts/huggingface_dataset.py \
 
 Use the corpus's recorded analyzer settings when interpreting `text`,
 `surface`, dependencies, and span annotations. `surface` is the exact
-source text. `text` is the folded match key. Changing the analyzer,
+source text. `text` is the folded match key. A different analyzer,
 dictionary, or segmentation selects a different prepared artifact.
 [Tokenizer attributes](pattern-language-reference.md#token-tests)
 
@@ -1293,10 +1298,10 @@ loads a model, so choose a count that fits available memory.
 
 `ling analyzer prepare` is the release-based setup for GiNZA and Stanza.
 It uses uv to provision a pinned Python and install hash-locked wheels into
-the output directory. Repeating the command verifies the existing bundle.
-To use an existing CPython 3.14 with `venv` and `pip`, supply its executable.
-This installs the same CPU wheel set and keeps the supplied base Python as a
-runtime dependency.
+the output directory. Run the same command again to verify the existing bundle.
+To use an existing CPython 3.14 with `venv` and `pip`, pass its executable to
+`--python`. That mode installs the same CPU wheel set and keeps the supplied
+base Python as a runtime dependency.
 
 ```bash
 ling analyzer prepare ginza --output ./analyzers/ginza-pip \
@@ -1327,11 +1332,11 @@ sources. The host supplies the driver and a supported GPU. Stanza's ROCm
 extra targets Linux x86-64. The spaCy adapter also supports `mps` on
 supported Apple Silicon hosts with the `cpu` extra for Torch.
 An isolated uv run is suitable for a one-off command such as setup help.
-A prepared bundle needs its environment to persist across invocations.
+A prepared bundle requires its environment to persist across invocations.
 
 A handmade configuration for a sealed spaCy bundle uses the following
-fields. Paths resolve relative to the TOML file. Choose a configuration
-and executable you control.
+fields. Paths in the configuration resolve relative to the TOML file. Choose a
+configuration and executable you control.
 
 ```toml
 version = 1
@@ -1348,9 +1353,9 @@ selection. Use their help for the options. For a custom protocol adapter,
 use `kind = "protocol"`, an `entrypoint`, `language`, and a `schema` array
 of `{ key, kind }` entries. Put literal argument strings in `arguments`
 and declare additional files in `implementation` and `resources`. The
-adapter implements `lingrep.external-morphology/v1`. Current versions accept
-an optional `spans` array in sentence responses, using the same coordinates
-as the `lingrep_spans` CoNLL-U comment. If the adapter emits `text`,
+adapter implements `lingrep.external-morphology/v1`. Sentence responses may
+include an optional `spans` array with the same coordinates as the
+`lingrep_spans` CoNLL-U comment. If the adapter emits `text`,
 `ling` derives `surface` from the source. Leave `surface` out of the
 adapter's schema.
 
@@ -1359,7 +1364,8 @@ adapter's schema.
 Run the optional adapter helper from a Lingrep source checkout with Python
 3.10 or newer. Live CaboCha, KyTea and KNP adapters use the Python standard
 library, so you can use the system interpreter directly. Put the analyzer
-executable on PATH or pass `--binary`. Vibrato, Sudachi and CoNLL-U need no Python.
+executable on PATH or pass `--binary`. Vibrato, Sudachi, and CoNLL-U require
+no Python.
 The commands write an analyzer configuration that records the installed
 executables and resources. Keep the checkout and the specified resources
 available when analyzing raw text.
@@ -1384,7 +1390,7 @@ ling matches --analyzer-config cabocha.toml \
 ling corpus build --analyzer-config cabocha.toml --output parsed.lingcorpus source.txt
 ```
 
-CaboCha expects a UTF-8 MeCab UniDic directory and the corresponding
+CaboCha requires a UTF-8 MeCab UniDic directory and the corresponding
 UniDic parser and chunker models. Install the models and dictionary under
 their distribution terms. It supplies `lemma`, native `xpos`,
 `unidic.*` fields, and native `bunsetsu` span dependencies.
@@ -1412,7 +1418,7 @@ as `juman.posid`, `juman.subposid`, `juman.ctypeid`, and `juman.cformid`.
 `juman.semantics` carries the source field, including `NIL` when supplied.
 `juman.semantic` contains individual entries. `conllu.misc` also retains
 the escaped source entries and raw KNP alternate tags. Rebuild prepared
-corpora made with the older CoNLL-U schema to query the typed Juman and
+corpora built under an earlier CoNLL-U schema to query the typed Juman and
 KNP fields. Use
 [`where alternate(...)`](pattern-language-reference.md#alternate-morpheme-readings)
 to query decoded alternatives. The `# lingrep_spans` sentence
@@ -1441,10 +1447,10 @@ Use `--semantic-relations` to include those spans and preserve PAS,
 bridging, explicit coreference, resolved entity memberships, and discourse
 in the same CoNLL-U file. PAS also preserves the predicate's case-frame ID
 and unfilled case slots when present; KWJA output has neither.
-This mode uses rhoknp. Consecutive sentences with one rhoknp document ID,
-`doc-1` for `S-ID:doc-1-0`, form a document of at most 64 MiB that starts
-with `# newdoc id = doc-1`, so KWJA output keeps its input documents.
-A sentence without an ID stays in the current document. Supplied sentence
+This mode uses rhoknp. All three import modes group consecutive sentences
+by the document ID in the KNP S-ID. For example, `S-ID:doc-1-0` starts
+`# newdoc id = doc-1`. A sentence without an ID stays in the current document.
+Relation import accepts documents up to 64 MiB. Supplied sentence
 IDs must be unique. Lingrep assigns IDs to sentences without IDs.
 The corpus builder resolves the inline annotations within each document
 and stores the links inside the prepared corpus.
@@ -1600,7 +1606,8 @@ rescanning the source or loading a dictionary. Its stored reader and
 analyzer settings apply, so pass different settings when rebuilding.
 
 Plain text, JSONL `text`, Soranoha, and TEI use ja-segmenter on each line.
-Rebuild existing artifacts to use the new sentence boundaries.
+Existing artifacts retain the sentence boundaries recorded when they were built
+until you rebuild them.
 
 Without `--output`, the build derives the canonical name from the input
 and settings and publishes beside the root. Its parent must be writable.
@@ -1641,7 +1648,8 @@ Commands that prepare a corpus use the recorded reader and analyzer
 options, such as `--analyzer sudachi` or `--normalization nfc`. They reuse
 an artifact for the current source and settings or build it if needed.
 
-The spelling of a `--corpus` value decides what it is. A value made only of
+The spelling of a `--corpus` value determines whether `ling` treats it as a
+name or a path. A value made only of
 letters and digits of any script, `_` and `-`, beginning with a letter or
 digit, is a name, whatever exists on disk, so `青空文庫` is a name; write an
 artifact directory of that spelling as `./NAME`. Any value containing `/`
@@ -1651,24 +1659,24 @@ that spelling is an error.
 Each name has one append-only file, `NAME.jsonl`, in
 `$LINGREP_CORPUS_HOME`, or `lingrep/corpora` under `$XDG_DATA_HOME` or
 `~/.local/share`; a relative value of either variable is ignored. Every
-line records the build options in force, the analysis identity they
-produced and the artifact holding it. The name stands for its last line.
+line records the active build options, the analysis identity that they
+produced, and the artifact holding it. The name stands for its last line.
 `--corpus NAME@ANALYSIS`, with a prefix of an analysis identity, reads the
-artifact an earlier line recorded without reading the source, and fails if
+artifact that an earlier line recorded without reading the source, and fails if
 that artifact is gone. `ling doctor --corpus NAME` checks the latest
 recorded artifact without rebuilding.
 
-Reads skip an incomplete final line, and the next append replaces it.
+Name lookups skip an incomplete final line, and the next append replaces it.
 An invalid complete line blocks use of the name. The error identifies
 the line to repair or remove.
 
 On a machine without the source, register a prepared copy with
-`ling corpus name NAME ARTIFACT`. If a previously registered source is
+`ling corpus name NAME ARTIFACT`. If a registered source is
 unavailable, commands use its last recorded artifact. When that artifact
 fails to open, the diagnostic gives the command to rebuild at the source.
 
 `ling serve --corpus essays`, or `--corpus KEY=essays` to choose the key in
-links, serves the artifact the name last resolved to. The service reads the
+links, serves the artifact that the name last resolved to. The service reads the
 record and does not rebuild: after the source changes, run a `ling` command
 on the name, or `ling corpus build --name`, and restart the service.
 `KEY=essays@0586af49` serves one recorded analysis. A relative path without
@@ -1691,8 +1699,8 @@ History lists registrations in append order with Unix timestamps in seconds,
 artifact paths, availability, and a full `NAME@ANALYSIS` selector. When the
 same analysis was registered more than once, its selector uses the last
 registration. Open an available artifact to read its source identity, analyzer
-settings, dictionary digest, token schema, and annotation coverage. Comparisons
-keep the recorded path and identity for a missing artifact and mark its
+settings, dictionary digest, token schema, and annotation coverage. `--compare`
+retains the recorded path and identity for a missing artifact and marks its
 comparison fields unavailable. Span kinds use the same 256-kind page as
 `corpus inspect --annotations`. An equal page with unlisted spans is marked
 partial. JSONL uses `lingrep.corpus-history/v1`.
@@ -1756,7 +1764,7 @@ artifact still in use.
 
 ### Disk use of prepared artifacts
 
-`ling corpus disk DIR` reports apparent size, counting file lengths at
+`ling corpus disk DIR` reports apparent size by summing file lengths at
 each listed path. Use `--source ROOT` to restrict the report to one
 source. Supply the build's settings or `--current` to classify which
 realization a build would reuse. Classification reads the source.
@@ -1770,7 +1778,7 @@ A count table's binding is relative to the scanned directory. An
 Preview with `ling corpus prune --source ROOT` using the build's
 analyzer and reader options. Stop processes using selected artifacts
 or add those artifacts to `--keep` before adding `--execute`. The
-preview cannot see which processes are using them.
+preview does not detect which processes are using those artifacts.
 
 The command retains the current or explicitly kept realization. Supply
 `--keep` if eligible paths exist and no current realization is available.
@@ -1817,7 +1825,7 @@ Use `ling coverage --json --patterns catalog.lx ROOT` to inspect coverage
 and absence-sensitive exclusions together. An unspecified value such as
 UniDic's `*` is supplied by the analyzer. An absent value is unset.
 An exclusion marked `exposed` can encounter a missing value. The
-measurement alone cannot establish that this changed a match.
+measurement alone cannot establish that an absent value changed a match.
 
 ## Machine output
 

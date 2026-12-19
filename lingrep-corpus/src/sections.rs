@@ -153,7 +153,7 @@ impl SectionSpans {
         if merge_fan_in < 2 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "section span merge needs at least two inputs",
+                "section span merge requires at least two inputs",
             )
             .into());
         }

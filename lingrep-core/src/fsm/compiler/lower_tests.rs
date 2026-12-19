@@ -1,7 +1,5 @@
-// Every span assertion below slices the fixture by a byte range the
-// compiler reported. Test code is exempt from the panic deny-floor
-// (docs/lint-policy.md), and a panic here is the test failing, which is
-// what it is for.
+// Span assertions slice fixture strings by reported byte ranges; test code is
+// exempt from `clippy::string_slice` per docs/lint-policy.md.
 #![allow(clippy::string_slice)]
 
 use super::{lower_definition, lower_document, lower_document_with_stats, resolved_attr};
@@ -28,18 +26,11 @@ fn lower(source: &str) -> ParsedProgram {
     .expect("fixture must lower")
 }
 
-/// The source text a span covers.
-///
-/// Every span assertion goes through this, so none of them can silently
-/// degrade into "some two spans differ" — a value span, a whole-line span,
-/// and the right span all satisfy `assert_ne!`; this helper asserts the
-/// authored text itself.
 fn spanned(source: &str, span: SourceSpan) -> &str {
     let range = span.byte_range();
     &source[range.start as usize..range.end as usize]
 }
 
-/// The byte range an error's first diagnostic points at.
 fn error_range(error: &CompileError) -> std::ops::Range<usize> {
     error
         .diagnostics
@@ -49,12 +40,12 @@ fn error_range(error: &CompileError) -> std::ops::Range<usize> {
         .byte_range()
 }
 
-fn refuse(source: &str) -> CompileError {
+fn reject(source: &str) -> CompileError {
     lower_document(
         &PatternSource::named("fixture.lx", source),
         &CompileLimits::default(),
     )
-    .expect_err("source is refused")
+    .expect_err("source must be rejected")
 }
 
 #[test]
@@ -142,7 +133,7 @@ fn invalid_annotation_bundles_report_the_conflicting_fields() {
         ),
     ] {
         let source = format!("{header}{body}");
-        let error = refuse(&source);
+        let error = reject(&source);
         assert!(error.to_string().contains(message), "{body}: {error}");
         if message == "override role:" {
             assert_eq!(
@@ -157,10 +148,10 @@ fn invalid_annotation_bundles_report_the_conflicting_fields() {
 #[test]
 fn a_dangling_annotation_run_reports_its_first_key() {
     let source = "layer: \"S2\"\ncategory: \"c\"\n";
-    let error = refuse(source);
+    let error = reject(source);
     assert!(
         error.to_string().contains("annotates no definition"),
-        "message names the defect: {error}"
+        "message identifies the defect: {error}"
     );
     assert_eq!(
         &source[error_range(&error)],
@@ -172,7 +163,7 @@ fn a_dangling_annotation_run_reports_its_first_key() {
 #[test]
 fn a_duplicate_key_in_one_run_reports_the_later_key() {
     let source = "layer: \"S1\"\nlayer: \"S2\"\np := x.\n";
-    let error = refuse(source);
+    let error = reject(source);
     assert!(
         error.to_string().contains("duplicate metadata key"),
         "{error}"
@@ -187,9 +178,9 @@ fn a_duplicate_key_in_one_run_reports_the_later_key() {
 }
 
 #[test]
-fn a_second_defaults_block_is_refused() {
+fn a_second_defaults_block_is_rejected() {
     let source = "defaults\n  a: \"1\"\nend\ndefaults\n  b: \"2\"\nend\np := x.\n";
-    let error = refuse(source);
+    let error = reject(source);
     assert!(
         error.to_string().contains("at most one `defaults` block"),
         "{error}"
@@ -202,9 +193,9 @@ fn a_second_defaults_block_is_refused() {
 }
 
 #[test]
-fn a_second_schema_block_is_refused() {
+fn a_second_schema_block_is_rejected() {
     let source = "schema\n  layer: string\nend\nschema\n  layer: string\nend\np := x.\n";
-    let error = refuse(source);
+    let error = reject(source);
     assert!(
         error.to_string().contains("at most one `schema` block"),
         "{error}"
@@ -217,10 +208,10 @@ fn a_second_schema_block_is_refused() {
 }
 
 #[test]
-fn a_second_policy_block_is_refused() {
+fn a_second_policy_block_is_rejected() {
     const BLOCK: &str = "policy\n  resolve all rank: [longest, start, end, pattern].\nend\n";
     let source = format!("{BLOCK}{BLOCK}p := x.\n");
-    let error = refuse(&source);
+    let error = reject(&source);
     assert!(
         error.to_string().contains("at most one `policy` block"),
         "{error}"
@@ -229,9 +220,9 @@ fn a_second_policy_block_is_refused() {
 }
 
 #[test]
-fn defaults_after_the_first_annotation_is_refused() {
+fn defaults_after_the_first_annotation_is_rejected() {
     let source = "layer: \"S1\"\ndefaults\n  a: \"1\"\nend\np := x.\n";
-    let error = refuse(source);
+    let error = reject(source);
     assert!(
         error
             .to_string()
@@ -245,9 +236,9 @@ fn defaults_after_the_first_annotation_is_refused() {
 }
 
 #[test]
-fn defaults_after_the_first_definition_is_refused() {
+fn defaults_after_the_first_definition_is_rejected() {
     let source = "p := x.\ndefaults\n  a: \"1\"\nend\n";
-    let error = refuse(source);
+    let error = reject(source);
     assert!(
         error
             .to_string()
@@ -257,9 +248,9 @@ fn defaults_after_the_first_definition_is_refused() {
 }
 
 #[test]
-fn schema_after_the_first_definition_is_refused() {
+fn schema_after_the_first_definition_is_rejected() {
     let source = "p := x.\nschema\n  layer: string\nend\n";
-    let error = refuse(source);
+    let error = reject(source);
     assert!(
         error
             .to_string()
@@ -269,11 +260,11 @@ fn schema_after_the_first_definition_is_refused() {
 }
 
 #[test]
-fn an_analyzer_declaration_after_an_annotation_is_refused() {
+fn an_analyzer_declaration_after_an_annotation_is_rejected() {
     let source = "layer: \"S1\"\n\
                       analyzer: { family: \"vibrato\", resource: \"unidic-cwj\" }\n\
                       p := x.\n";
-    let error = refuse(source);
+    let error = reject(source);
     assert!(
         error
             .to_string()
@@ -283,14 +274,14 @@ fn an_analyzer_declaration_after_an_annotation_is_refused() {
 }
 
 #[test]
-fn an_annotation_run_before_a_non_pattern_declaration_is_refused() {
+fn an_annotation_run_before_a_non_pattern_declaration_is_rejected() {
     for declaration in [
         "set S := {a}.",
         "test t := text=a.",
         "group g := layer in {\"S1\"}.",
     ] {
         let source = format!("layer: \"S1\"\n{declaration}\np := x.\n");
-        let error = refuse(&source);
+        let error = reject(&source);
         assert!(
             error
                 .to_string()
@@ -307,12 +298,12 @@ fn an_annotation_run_before_a_non_pattern_declaration_is_refused() {
 
 #[test]
 fn a_string_value_must_be_quoted() {
-    refuse("status: experimental\np := x.\n");
+    reject("status: experimental\np := x.\n");
 }
 
 #[test]
 fn there_is_no_null_metadata_value() {
-    refuse("source: null\np := x.\n");
+    reject("source: null\np := x.\n");
 }
 
 #[test]
@@ -403,7 +394,7 @@ fn a_defaulted_key_carries_the_defaults_entry_span() {
 
 #[test]
 fn a_second_defaults_block_is_an_error() {
-    let error = refuse("defaults\n  a: \"1\"\nend\ndefaults\n  b: \"2\"\nend\np := x.\n");
+    let error = reject("defaults\n  a: \"1\"\nend\ndefaults\n  b: \"2\"\nend\np := x.\n");
     assert!(
         error.to_string().contains("one `defaults` block"),
         "{error}"
@@ -412,17 +403,17 @@ fn a_second_defaults_block_is_an_error() {
 
 #[test]
 fn a_defaults_block_after_a_definition_is_an_error() {
-    let error = refuse("p := x.\ndefaults\n  a: \"1\"\nend\n");
+    let error = reject("p := x.\ndefaults\n  a: \"1\"\nend\n");
     assert!(
         error.to_string().contains("must precede"),
-        "message says where it belongs: {error}"
+        "message identifies the placement requirement: {error}"
     );
 }
 
 #[test]
 fn a_duplicate_key_within_defaults_reports_the_later_key() {
     let source = "defaults\n  alpha: \"1\"\n  alpha: \"2\"\nend\np := x.\n";
-    let error = refuse(source);
+    let error = reject(source);
     let range = error_range(&error);
     assert_eq!(&source[range.clone()], "alpha");
     assert_eq!(
@@ -441,9 +432,6 @@ fn charges_a_defaults_entry_source_bytes_once() {
     for index in 0..DEFINITION_COUNT {
         source.push_str(&format!("p{index:03} := a.\n"));
     }
-    // Assert the exact charge. A test that only survives a tight limit also
-    // passes when the accounting is missing entirely, because charging zero
-    // survives every limit.
     let lowered = lower_document_with_stats(
         &PatternSource::named("t.lx", &source),
         &CompileLimits::default(),
@@ -458,7 +446,7 @@ fn charges_a_defaults_entry_source_bytes_once() {
 }
 
 #[test]
-fn refuses_a_defaults_entry_one_byte_over_the_metadata_budget() {
+fn rejects_a_defaults_entry_one_byte_over_the_metadata_budget() {
     let payload = "x".repeat(8 * 1024);
     let entry = format!("  payload: \"{payload}\"");
     let source = format!("defaults\n{entry}\nend\n\np := a.\n");
@@ -491,8 +479,7 @@ fn materialized_defaults_are_charged_as_owned_memory_per_pattern() {
     let extra = charged(&with_default) - charged(&without_default);
     assert!(
         extra >= payload.len() * DEFINITION_COUNT,
-        "each materialized copy is real owned memory and must be counted; \
-             charging it once would make the budget lie about the artifact"
+        "each materialized copy must be counted in generated_owned_bytes"
     );
 }
 
@@ -503,8 +490,6 @@ fn the_public_pattern_metadata_carries_values_not_entries() {
         CompileLimits::default(),
     )
     .expect("document compiles");
-    // The public contract is HashMap<CompactString, serde_json::Value>;
-    // spans stay behind the compiler boundary.
     assert_eq!(
         output.matcher.patterns()["p"].metadata["layer"],
         json!("S2")
@@ -544,7 +529,7 @@ fn error_node_recovery_uses_generic_message_not_expected_error() {
 }
 
 #[test]
-fn bare_cr_compilation_behavior_is_unchanged_by_parser_view_extraction() {
+fn bare_cr_in_regex_compiles() {
     let source = PatternSource::named("bare-cr.lx", "x := [text~/a\rb/].");
     assert!(lower_document(&source, &CompileLimits::default()).is_ok());
 }
@@ -578,13 +563,6 @@ fn span_of(source: &str, authored: &str) -> SourceSpan {
     SourceSpan::new(SourceId::new(0), start..start + authored.len()).expect("fixture span is valid")
 }
 
-/// The parsed test a bracketed conjunction of `attributes` lowers to.
-///
-/// One attribute is [`ParsedTest::Attr`] and several are
-/// [`ParsedTest::And`], because that is what the grammar produces: a lone
-/// attribute is an `attribute` node, and `&` is what introduces an
-/// `attribute_conjunction`. Written out here so a fixture below does not
-/// have to remember which.
 fn conjunction(attributes: Vec<super::super::model::ParsedAttr>) -> ParsedTest {
     match <[_; 1]>::try_from(attributes) {
         Ok([only]) => ParsedTest::Attr(only),
@@ -904,13 +882,6 @@ fn comment_only_source_may_describe_definition_syntax() {
 #[test]
 fn rejects_recovered_cst_unknown_nodes_attributes_and_non_rust_regex() {
     let cases = [
-        // The unterminated bracket is a MISSING `]` rather than an ERROR
-        // subtree, and the span is the zero-width position the token
-        // belongs at. That is a property of the grammar's `value` token,
-        // which excludes `.` — so `a` closes the value, `.` closes the
-        // definition, and the only thing absent is the bracket. It read as
-        // one ERROR spanning the whole definition while `.` was a legal
-        // value character.
         (
             "MISSING bracket",
             "p := [text=a.",
@@ -1028,8 +999,6 @@ fn enforces_all_limits_owned_by_cst_lowering() {
         .tightened(|limits| limits.max_metadata_bytes = 0)
         .expect("metadata limit is tightened");
     let line_start = source.find("category").expect("fixture has metadata");
-    // `line_start` is a byte offset from `find` of an ASCII substring, so
-    // it is a char boundary.
     #[expect(
         clippy::string_slice,
         reason = "`line_start` is an ASCII-substring `find` offset, a char boundary"
@@ -1155,8 +1124,6 @@ fn lowers_real_document_to_exact_definition_catalog_and_metadata() {
             .find(|definition| definition.name == name)
             .expect("asserted definition exists")
     };
-    // The retained catalog puts its executable claims on an emitting
-    // pattern, rather than on a helper fragment.
     assert_eq!(
         definition("必要がある").metadata["examples"].value,
         json!(["必要があった", "必要がある"])
@@ -1247,8 +1214,6 @@ fn collect_attributes(expr: &ParsedExpr, attributes: &mut BTreeSet<AttributeKey>
     }
 }
 
-/// Compile `source`, expect failure, return the first diagnostic's
-/// (message, byte_range, line, column).
 fn first_recovery_diagnostic(source: &str) -> (String, std::ops::Range<usize>, usize, usize) {
     let error = lower_document(
         &PatternSource::named("fixture.lx", source),
@@ -1267,9 +1232,6 @@ fn first_recovery_diagnostic(source: &str) -> (String, std::ops::Range<usize>, u
 
 #[test]
 fn unterminated_definition_points_at_the_dot_not_the_next_definition() {
-    // Byte 13 is the end of `[text=x]`. The `:=` tree-sitter actually errors
-    // on is on line 2; before this fix the diagnostic pointed there and said
-    // "invalid lingrep patterns syntax".
     assert_eq!(
         first_recovery_diagnostic("a := [text=x]\nb := [text=y].\n"),
         ("missing `.`".to_string(), 13..13, 1, 14)
@@ -1291,8 +1253,6 @@ fn unterminated_definition_before_a_compact_capture_or_literal() {
 
 #[test]
 fn unterminated_definition_keeps_a_trailing_reference_as_the_final_term() {
-    // `ref` is a legitimate pattern reference ending definition `a`. Only
-    // `b` is the absorbed header, so the terminator belongs after `ref`.
     assert_eq!(
         first_recovery_diagnostic("a := ref\nb := [text=y].\n"),
         ("missing `.`".to_string(), 8..8, 1, 9)
@@ -1301,9 +1261,6 @@ fn unterminated_definition_keeps_a_trailing_reference_as_the_final_term() {
 
 #[test]
 fn unterminated_definition_consumes_a_fragment_or_pattern_keyword_header() {
-    // Both kind keywords, since the recognizer matches on the literal text.
-    // `pattern a := ` is 13 bytes and `fragment a := ` is 14, so `[text=x]`
-    // ends at 21 and 22 respectively.
     for (keyword, offset) in [("pattern", 21_usize), ("fragment", 22_usize)] {
         let source = format!("{keyword} a := [text=x]\n{keyword} b := [text=y].\n");
         assert_eq!(
@@ -1316,8 +1273,6 @@ fn unterminated_definition_consumes_a_fragment_or_pattern_keyword_header() {
 
 #[test]
 fn unterminated_definition_places_the_dot_before_a_trailing_comment() {
-    // `#...` runs to end of line, so a `.` suggested after the comment would
-    // be swallowed by it.
     assert_eq!(
         first_recovery_diagnostic("a := [text=x] # note\nb := [text=y].\n"),
         ("missing `.`".to_string(), 13..13, 1, 14)
@@ -1326,8 +1281,6 @@ fn unterminated_definition_places_the_dot_before_a_trailing_comment() {
 
 #[test]
 fn a_nested_group_never_reports_a_missing_terminator() {
-    // Same local shape, but inside a parenthesized_pattern. A definition
-    // cannot begin there, so `missing `.`` would be a confident lie.
     let (message, ..) = first_recovery_diagnostic("a := ([text=x] b := [text=y]).\n");
     assert_eq!(message, "invalid lingrep patterns syntax");
 }
@@ -1340,23 +1293,16 @@ fn an_alternation_branch_never_reports_a_missing_terminator() {
 
 #[test]
 fn unterminated_definition_falls_back_when_no_term_precedes_the_reference() {
-    // `a := b := [text=x].` is all on one line and has no term before the
-    // absorbed `b`. There is nowhere honest to put the caret.
     let (message, ..) = first_recovery_diagnostic("a := b := [text=x].\n");
     assert_eq!(message, "invalid lingrep patterns syntax");
 }
 
 #[test]
 fn a_genuine_reference_before_an_unrelated_error_is_not_called_a_missing_dot() {
-    // The ERROR here comes from the empty attribute value, not from a `:=`.
     let (message, ..) = first_recovery_diagnostic("a := ref [text=].\n");
     assert_eq!(message, "invalid lingrep patterns syntax");
 }
 
-/// Every attribute one token test names, wherever `&`, `|` and `!` put it.
-///
-/// A `Reference` contributes nothing: the test it names is a declaration of
-/// its own, and this walker is over one definition's expression.
 fn collect_test_attributes(test: &ParsedTest, attributes: &mut BTreeSet<AttributeKey>) {
     match test {
         ParsedTest::Attr(attribute) => {
@@ -1372,11 +1318,6 @@ fn collect_test_attributes(test: &ParsedTest, attributes: &mut BTreeSet<Attribut
     }
 }
 
-/// The single literal value of a one-token, one-attribute definition.
-///
-/// Panics rather than returning an Option: every fixture below is written
-/// to have exactly this shape, so any other shape is a broken test, not a
-/// case to handle.
 fn single_literal(source: &str) -> String {
     let program = lower(source);
     let [definition] = &program.definitions[..] else {
@@ -1404,13 +1345,8 @@ fn lower_error_code(source: &str) -> DiagnosticCode {
 
 #[test]
 fn a_unicode_escape_denotes_the_character_it_names() {
-    // U+3000 is invisible in a diff, in a review and in a terminal. A
-    // literal that depends on one is a literal nobody can proofread, and one
-    // was in fact silently dropped during an edit of this very catalog. The
-    // escape gives the same value a spelling that survives being looked at.
     assert_eq!(single_literal("p := [text=\\u3000]."), "\u{3000}");
     assert_eq!(single_literal("p := [text=\\u3042]."), "あ");
-    // Mixed with ordinary text, and more than once.
     assert_eq!(
         single_literal("p := [text=a\\u3000b\\u3000c]."),
         "a\u{3000}b\u{3000}c"
@@ -1425,18 +1361,12 @@ fn a_backslash_escape_denotes_exactly_one_backslash() {
 
 #[test]
 fn a_literal_without_a_backslash_is_unchanged() {
-    // The fast path. Every existing catalog goes through it, so if this
-    // moves, every fingerprint in the repository moves with it.
     assert_eq!(single_literal("p := [text=を]."), "を");
     assert_eq!(single_literal("p := [text=\u{3000}]."), "\u{3000}");
 }
 
 #[test]
 fn exactly_four_hex_digits_are_consumed_and_the_rest_stays_literal() {
-    // `　0` is U+3000 followed by the character `0`, not U+30000. Four
-    // digits is the whole rule; there is no longest-match and no brace
-    // form. Pinned because the alternative reading is plausible enough
-    // that someone will eventually assume it.
     assert_eq!(single_literal("p := [text=\\u30000]."), "\u{3000}0");
 }
 
@@ -1459,8 +1389,6 @@ fn a_malformed_unicode_escape_is_an_error() {
 
 #[test]
 fn an_escape_naming_a_surrogate_is_an_error() {
-    // D800-DFFF are not Unicode scalar values; `char::from_u32` rejects
-    // them and so must this, rather than silently substituting U+FFFD.
     assert_eq!(
         lower_error_code("p := [text=\\uD800]."),
         DiagnosticCode::Syntax
@@ -1473,9 +1401,6 @@ fn an_escape_naming_a_surrogate_is_an_error() {
 
 #[test]
 fn an_unrecognised_escape_is_an_error_not_a_literal_backslash() {
-    // Rejecting the unknown case keeps every other `\x` spelling free for a
-    // later addition. Treating it as a literal backslash would make those
-    // spellings permanently ambiguous.
     for source in [
         "p := [text=\\q].",
         "p := [text=\\n].",
@@ -1492,8 +1417,6 @@ fn a_trailing_backslash_is_an_error() {
 
 #[test]
 fn an_escape_inside_a_regex_value_is_left_to_the_regex_engine() {
-    // `\d` is regex syntax and must reach the regex compiler untouched. If
-    // the decoder ran here it would reject `\d` as an unknown escape.
     lower("p := [text~/\\d+/].");
     lower("p := [text~/\\u3000/].");
 }
@@ -1514,7 +1437,7 @@ use @second
 override b: 0
 p := x.
 "#;
-    let error = refuse(source);
+    let error = reject(source);
     assert_eq!(&source[error_range(&error)], "second");
     assert!(
         error.to_string().contains("conflicting values for `b`"),

@@ -1,18 +1,8 @@
-//! The ordered policy program, authored and bound.
+//! Authored ([`Program`]) and compile-time bound ([`BoundProgram`]) policy programs.
 //!
-//! Provides two representations:
-//!
-//! * [`Program`] is what the author wrote — names and spans, suitable for
-//!   diagnostics that must point at a statement.
-//! * [`BoundProgram`] is what runs — [`DefId`] and [`GroupId`], resolved once
-//!   at compile time. Carrying validated strings into the engine would mean
-//!   re-resolving a name per record per sentence, and would leave "validated"
-//!   as a property nothing in the type system holds.
-//!
-//! Record identity in the engine is [`RawId`], an index into the canonical raw
-//! slice for one sentence. It is stable across the snapshot clones the decide
-//! phase takes; a pointer is not, and the published name is not either, because
-//! `output_name` rewrites it in a later pass.
+//! [`BoundProgram`] replaces definition and group names with [`DefId`] and
+//! [`GroupId`]. Record identity during execution is [`RawId`], an index into
+//! the sentence's canonical raw match slice.
 
 use std::collections::BTreeMap;
 
@@ -22,35 +12,16 @@ use indexmap::IndexMap;
 use super::compiler::model::{SourceId, SourceSpan};
 use super::policy::Terminal;
 
-/// Each partitioned definition's class, by authored definition name.
-///
-/// Resolved fully at policy-compile time from the accumulated catalog's
-/// metadata — the string value of the statement's `partition:` key on each
-/// definition its subject selects — so the engine stays metadata-free at run
-/// time. A selected definition lacking the key has no entry, and a record of
-/// it is not selected by the statement at all.
-///
-/// Keyed by name rather than [`DefId`] because the engine looks a candidate up
-/// through its raw record's authored `pattern` name, which policy runs early
-/// enough to still carry (`output_name` rewrites it only in a later pass).
+/// Partition class per authored definition name, resolved at compile time from
+/// catalog metadata. Definitions lacking the `partition:` key have no entry and
+/// are excluded from the statement.
 pub type PartitionMap = BTreeMap<CompactString, CompactString>;
 
-/// Where an operation was declared.
-///
-/// Opaque on purpose. It wraps the compiler's `SourceSpan`, which carries a
-/// source identity as well as a byte range, so a test asserting a bare offset
-/// could not tell two documents of similar length apart. Consumers
-/// compare and print spans; they do not read offsets out of them, and a
-/// diagnostic naming a file is what a test should assert on.
+/// Source location where a policy operation was declared (source ID and byte range).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PolicySpan(pub(crate) SourceSpan);
 
-/// A definition's index in the catalog's **complete** definition list.
-///
-/// Complete is load-bearing: an index assigned over a filtered list — say only
-/// the definitions carrying a group — designates a different definition than
-/// the same number does anywhere else, and group selection would silently act
-/// on the wrong one.
+/// Index of a definition in the catalog's complete definition list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct DefId(pub(crate) usize);
 
@@ -92,15 +63,10 @@ pub struct Program {
     /// Operations in authored order. Order is semantic.
     pub ops: Vec<Op>,
     /// One label per entry in [`Self::ops`], at the same index.
-    ///
-    /// Built by the lowerer, which is the only stage holding both the statement
-    /// node and the source text it came from. [`Self::bind`] carries each
-    /// surviving operation's label across with it, so the correspondence is
-    /// established once here rather than reconstructed downstream.
     pub labels: Vec<StatementLabel>,
 }
 
-/// What an operation acts on. Exactly one token in the surface syntax.
+/// Target set of an operation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Subject {
     All,
@@ -109,14 +75,14 @@ pub enum Subject {
     Group(CompactString),
 }
 
-/// What an association looks for. No inline expressions in v1.
+/// Operand referenced by an association.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Operand {
     Def(CompactString),
     Group(CompactString),
 }
 
-/// What an association does to a subject record the relation holds for.
+/// Action taken by an association when its relation holds for a subject record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Effect {
     Exclude,
@@ -125,10 +91,8 @@ pub enum Effect {
     Detach,
 }
 
-/// How a subject record and an operand match must stand to each other.
-///
-/// Evaluated on **raw** spans in every case: `evidence` changes the
-/// membership of the operand set, never geometry.
+/// Positional relation between a subject record and an operand match, always
+/// evaluated on raw spans.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Relation {
     AtStart,
@@ -139,14 +103,13 @@ pub enum Relation {
     InSentence,
 }
 
-/// Which match set an association draws operands from.
-///
-/// There is no default: an association MUST declare one.
+/// Match set from which an association draws operands (required on every
+/// association).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Evidence {
-    /// The immutable canonical match set, including synthesized evidence.
+    /// Immutable canonical match set, including synthesized evidence.
     Raw,
-    /// The survivor snapshot taken at this operation's entry.
+    /// Survivor snapshot taken at this operation's entry.
     Current,
 }
 
@@ -178,10 +141,8 @@ pub enum Op {
     Resolve {
         subject: Subject,
         rank: Vec<Criterion>,
-        /// The `partition:` metadata key, still a name: the classes it names
-        /// are a function of the catalog's metadata, which only the compiler
-        /// holds, so [`Program::bind`]'s caller resolves it into the bound
-        /// operation's [`PartitionMap`].
+        /// Authored `partition:` metadata key, resolved into a [`PartitionMap`]
+        /// during compilation.
         partition: Option<CompactString>,
         span: PolicySpan,
     },
@@ -220,17 +181,7 @@ impl Op {
     }
 }
 
-/// How one statement is named to a human.
-///
-/// The author's own source text, whitespace-collapsed, plus the 1-based line it
-/// opens on. Both observability surfaces need to name a statement — the
-/// per-statement counters and the per-record trace — and a name each rendered
-/// for itself would be two spellings of the language competing with the
-/// grammar.
-///
-/// Sized by the catalog, not the corpus: one per authored statement, built once
-/// at bind time. `patterns/discourse/sentence-final-experimental.lx`, the only tracked catalog that
-/// declares a block, contributes two.
+/// Whitespace-collapsed source text and 1-based opening line of one policy statement.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StatementLabel {
     text: CompactString,
@@ -240,10 +191,8 @@ pub struct StatementLabel {
 }
 
 impl StatementLabel {
-    /// Builds a label from a statement's source text and opening line.
-    ///
-    /// Runs of whitespace collapse to one space, so a statement broken across
-    /// lines reads as one and the author's indentation reaches no reader.
+    /// Builds a label from source text and opening line, collapsing whitespace
+    /// runs to one space.
     pub(crate) fn new(source_text: &str, line: u32) -> Self {
         Self {
             text: source_text
@@ -290,14 +239,6 @@ impl StatementLabel {
 pub struct BoundProgram {
     pub ops: Vec<BoundOp>,
     /// One label per entry in [`Self::ops`], at the same index.
-    ///
-    /// Parallel rather than a field on [`BoundOp`] because a label is a
-    /// *presentation* fact and `BoundOp` is compared for equality by tests
-    /// asserting about semantics. Folding the text in would make two programs
-    /// that mean the same thing unequal because one was indented differently.
-    ///
-    /// Private, so the only way to build a program with a label is
-    /// [`Self::new`], which is where the two lengths are checked.
     labels: Vec<StatementLabel>,
 }
 
@@ -317,15 +258,11 @@ impl BoundProgram {
             .sum()
     }
 
-    /// A program and its statement labels, which must correspond by index.
+    /// Pairs bound operations with their statement labels.
     ///
     /// # Panics
     ///
-    /// If the two lengths disagree. Every reader `zip`s them, and `zip`
-    /// truncates silently — a reporting surface naming fewer statements than
-    /// the catalog declares reads as a complete account of the run, which is
-    /// the one failure this whole tier exists to prevent. Panicking at
-    /// construction is cheaper than adding a length check to every reader.
+    /// Panics if `ops.len() != labels.len()`.
     #[must_use]
     pub(crate) fn new(ops: Vec<BoundOp>, labels: Vec<StatementLabel>) -> Self {
         assert_eq!(
@@ -421,15 +358,9 @@ pub enum BoundOp {
     Resolve {
         subject: BoundSubject,
         rank: Vec<Criterion>,
-        /// `Some` iff the authored statement declared `partition:`. The rank
-        /// contest runs independently per class; a candidate whose definition
-        /// has no entry is not selected by this statement.
-        ///
-        /// [`Program::bind`] emits `None` — the map needs the catalog's
-        /// metadata, which binding does not hold — and the compiler's
-        /// `bind_policy_program` resolves it immediately after, before the
-        /// program is installed. Nothing downstream observes the interim
-        /// state.
+        /// Partition classes for `partition:`; the rank contest runs
+        /// independently per class and skips definitions without an entry.
+        /// Populated by the compiler after [`Program::bind`].
         partition: Option<PartitionMap>,
         span: PolicySpan,
     },
@@ -483,11 +414,8 @@ pub enum BindErrorKind {
     UnknownGroup,
 }
 
-/// Group membership, keyed by [`GroupId`].
-///
-/// Built from the catalog's complete definition list so a [`DefId`] means the
-/// same thing here as everywhere else. This type takes membership as given;
-/// extraction decides how each definition acquires it.
+/// Group membership keyed by [`GroupId`], indexed over the catalog's complete
+/// definition list.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GroupIndex {
     names: Vec<CompactString>,
@@ -501,23 +429,9 @@ impl GroupIndex {
         Self::default()
     }
 
-    /// Builds an index from the catalog's **complete** definition list.
-    ///
-    /// Each entry is a definition's groups, empty when it declares none. The
-    /// slice index is the [`DefId`], which is what makes an ungrouped
-    /// definition ahead of a grouped one harmless — filtering first would
-    /// shift every later index down.
-    ///
-    /// A definition may name several groups: the set a `resolve` contests and
-    /// the set a `detach` shapes have no reason to coincide.
-    ///
-    /// Groups are numbered in sorted-name order, so an id is **deterministic**
-    /// and independent of which definition was read first — the same reason
-    /// `synthesize_hidden_emitters` sorts. That is all the numbering gives:
-    /// renaming `a` to `zz` moves it past `z` and changes its id, so
-    /// invariance under consistent alpha-renaming is a property of the
-    /// *engine* never deriving meaning from id order, and is tested end to end
-    /// rather than claimed here.
+    /// Builds a group index from the catalog's complete definition list, where
+    /// each slice index is a [`DefId`]. Group IDs are assigned in sorted-name
+    /// order.
     #[must_use]
     pub fn from_definition_groups(groups: &[Vec<CompactString>]) -> Self {
         let mut names: Vec<CompactString> = groups.iter().flatten().cloned().collect();
@@ -560,37 +474,20 @@ impl GroupIndex {
             .map(GroupId)
     }
 
-    /// Every definition in this group, by name.
-    ///
-    /// The public lookup. It takes a name rather than a [`GroupId`] because an
-    /// id is only meaningful to the index that issued it, and one accepted
-    /// from a different index would panic here.
+    /// Returns every definition in `name`, ascending, or `None` if undeclared.
     #[must_use]
     pub fn members_of(&self, name: &str) -> Option<&[DefId]> {
         self.id(name).map(|group| self.members(group))
     }
 
-    /// Every definition in this group, ascending.
-    ///
-    /// # Panics
-    ///
-    /// If `group` was issued by a different [`GroupIndex`]. Crate-private for
-    /// that reason: within the crate the issuing index is the one in hand.
+    /// Returns every definition in `group`, ascending. Panics if `group` is out
+    /// of bounds.
     #[must_use]
     pub(crate) fn members(&self, group: GroupId) -> &[DefId] {
         &self.members[group.0]
     }
 
-    /// This group's authored name.
-    ///
-    /// For diagnostics, which is the one thing that needs to go back the other
-    /// way: a [`GroupId`] is what a bound program carries, and a warning about
-    /// a group the author cannot name is a warning they cannot act on.
-    ///
-    /// # Panics
-    ///
-    /// If `group` was issued by a different [`GroupIndex`], as [`Self::members`]
-    /// does and for the same reason.
+    /// Returns `group`'s authored name. Panics if `group` is out of bounds.
     #[must_use]
     pub(crate) fn name(&self, group: GroupId) -> &str {
         &self.names[group.0]
@@ -640,22 +537,11 @@ impl GroupIndex {
     }
 }
 
-/// The catalog's definitions, as the engine looks them up.
+/// Catalog definition table mapping authored names to [`DefId`] values and
+/// tracking subject-eligible and ordinary-pattern subsets.
 ///
-/// Built from the **complete** definition list for the same reason
-/// [`GroupIndex`] is: a [`DefId`] has to mean one definition everywhere, and an
-/// index assigned over a filtered list designates a different one.
-///
-/// This answers the two questions the engine cannot answer from a record. A
-/// record carries its authored name, and every subject, operand and
-/// `priority_order` lookup is by [`DefId`], so the name has to be resolved
-/// somewhere; and `all` needs the subject domain, which is a property of the
-/// catalog rather than of the sentence.
-///
-/// It does **not** resolve `__policy__` aliases. A synthesized evidence emitter
-/// is a definition in its own right and gets its own id here; mapping its
-/// records back to the fragment they observe is the seam's job, because the
-/// alias table lives on `CatalogPolicy` and this type takes no view of it.
+/// Built from the complete definition list; synthesized `__policy__` emitters
+/// receive their own IDs and are mapped back by `CatalogPolicy`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DefinitionDomain {
     /// Authored name to identifier. Insertion order is [`DefId`] order.
@@ -701,12 +587,7 @@ impl DefinitionDomain {
         self.ids.get(name).copied()
     }
 
-    /// This definition's authored name.
-    ///
-    /// # Panics
-    ///
-    /// If `definition` was issued by a different [`DefinitionDomain`], for the
-    /// same reason [`GroupIndex::members`] panics.
+    /// Returns `definition`'s authored name. Panics if `definition` is out of bounds.
     #[must_use]
     pub(crate) fn name(&self, definition: DefId) -> &str {
         self.ids
@@ -715,20 +596,14 @@ impl DefinitionDomain {
             .expect("a DefId issued by this domain indexes it")
     }
 
-    /// The subject domain: publishable emitting definitions, ascending.
-    ///
-    /// What `all` expands to. `GroupIndex`'s subject expansion documents why
-    /// the subject and operand domains are not the same set.
+    /// Subject-eligible emitting definitions, ascending (the expansion of `all`).
     #[must_use]
     pub fn eligible(&self) -> &[DefId] {
         &self.eligible
     }
 
-    /// The subject domain appropriate for this spelling.
-    ///
-    /// `patterns` is the one closed subject whose domain is narrower than
-    /// `all`; keeping that choice here prevents catalog-final analyses from
-    /// accidentally treating the two as synonyms once lexicons exist.
+    /// Returns the subject domain for `subject` (`patterns` excludes lexicons;
+    /// other subjects use `eligible`).
     #[must_use]
     pub(crate) fn eligible_for(&self, subject: BoundSubject) -> &[DefId] {
         if matches!(subject, BoundSubject::Patterns) {
@@ -752,13 +627,12 @@ impl DefinitionDomain {
 impl Program {
     /// Resolves every name against the catalog's definitions and groups.
     ///
-    /// `definitions` is the **complete** definition list; a name's index is its
-    /// [`DefId`]. Errors are collected rather than short-circuited so one
-    /// compile reports every unresolved name.
+    /// `definitions` is the complete definition list; a name's index is its
+    /// [`DefId`]. Collects all unresolved names in one pass.
     ///
     /// # Errors
     ///
-    /// Every subject or operand naming no definition or no declared group.
+    /// Returns every subject or operand naming an unknown definition or group.
     pub fn bind(
         &self,
         definitions: &[CompactString],
@@ -766,18 +640,13 @@ impl Program {
     ) -> Result<BoundProgram, Vec<BindError>> {
         let mut errors = Vec::new();
         let mut ops = Vec::with_capacity(self.ops.len());
-        // Pushed in lockstep with `ops` below, never afterwards from an index:
-        // a statement that abandons binding pushes neither, so the two stay
-        // aligned through every `continue` in the loop.
         let mut labels = Vec::with_capacity(self.ops.len());
 
         for (op, label) in self.ops.iter().zip(&self.labels) {
             let span = op.span();
 
-            // Every name in the statement is resolved before any of them is
-            // allowed to abandon it. Returning early on an unresolved subject
-            // would hide an unresolved operand in the same statement, and the
-            // author would fix one name only to be told about the next.
+            // Resolve both subject and operand before skipping so one compile
+            // reports both unresolved names in the same statement.
             let subject = bind_subject(op.subject(), span, definitions, groups, &mut errors);
             let operand = match op {
                 Op::Associate { operand, .. } => Some(bind_operand(
@@ -796,8 +665,6 @@ impl Program {
                 Op::Resolve { rank, .. } => BoundOp::Resolve {
                     subject,
                     rank: rank.clone(),
-                    // Resolved by the caller from catalog metadata; see the
-                    // field's own documentation.
                     partition: None,
                     span,
                 },
@@ -917,13 +784,6 @@ mod tests {
             .collect()
     }
 
-    /// One definition per entry; `None` declares no group.
-    ///
-    /// Kept in the `Option` shape the tests were written against even though
-    /// the index now takes a list, because none of them is *about* multiple
-    /// membership — `multiple_membership` below covers that, and rewriting
-    /// nine call sites to say `&[&["g"][..]]` would obscure what each is
-    /// actually pinning.
     fn groups(values: &[Option<&str>]) -> Vec<Vec<CompactString>> {
         values
             .iter()
@@ -940,13 +800,6 @@ mod tests {
         ]
     }
 
-    /// A program with one placeholder label per operation.
-    ///
-    /// The tests below are about *binding* — resolving names to ids — and a
-    /// label is text the lowerer cut from a source these tests do not have.
-    /// Supplying stubs keeps the one-label-per-op invariant satisfied without
-    /// pretending these tests check it; `labels_and_operations_stay_index_aligned`
-    /// in the integration suite checks it against a real catalog.
     fn authored(ops: Vec<Op>) -> Program {
         let labels = (0..ops.len())
             .map(|index| StatementLabel::new(&format!("statement {index}"), 1))
@@ -954,11 +807,6 @@ mod tests {
         Program { ops, labels }
     }
 
-    /// An index built over the complete definition list, so an ungrouped
-    /// definition ahead of a grouped one does not shift the grouped one down.
-    ///
-    /// Building from the *filtered* pairs — only definitions carrying a group —
-    /// gives `grouped` index 0, and every selection then acts on `ungrouped`.
     #[test]
     fn a_def_id_survives_an_ungrouped_definition_ahead_of_it() {
         let index = GroupIndex::from_definition_groups(&groups(&[None, Some("g")]));
@@ -1078,12 +926,6 @@ mod tests {
         assert!(!index.selects(BoundSubject::Def(DefId(1)), DefId(0)));
     }
 
-    /// One statement naming two missing things reports both.
-    ///
-    /// The aggregation test above uses two separate `Resolve` operations, so
-    /// it never exercises this path: an early return on the subject hides the
-    /// operand in the *same* statement, and the author fixes one name only to
-    /// be told about the next.
     #[test]
     fn one_statement_reports_its_unresolved_subject_and_operand_together() {
         let program = authored(vec![Op::Associate {
@@ -1102,11 +944,8 @@ mod tests {
         assert!(reported.contains(&"no_operand"), "{reported:?}");
     }
 
-    /// `all`, `%group` and `@definition` can select one definition, so the
-    /// cumulative detach analysis must accumulate per `DefId`.
     #[test]
     fn three_subject_spellings_can_select_the_same_definition() {
-        // DefId(0) is an emitting pattern in group `g`; DefId(1) is ungrouped.
         let index = GroupIndex::from_definition_groups(&groups(&[Some("g"), None]));
         let g = index.id("g").expect("declared");
         let eligible = [DefId(0), DefId(1)];
@@ -1128,18 +967,11 @@ mod tests {
         );
     }
 
-    /// The subject and operand domains are different sets.
-    ///
-    /// `DefId(1)` is a fragment: it never emits, so no record of it can ever
-    /// be a subject — but a `%group` naming it *as an operand* reaches it
-    /// through its synthesized evidence emitter. A static analysis that used
-    /// one domain for both would impose detach obligations on a definition
-    /// that can never be detached.
     #[test]
     fn all_excludes_a_fragment_that_a_group_operand_still_reaches() {
         let index = GroupIndex::from_definition_groups(&groups(&[Some("g"), Some("g")]));
         let g = index.id("g").expect("declared");
-        let eligible = [DefId(0)]; // only the emitting pattern
+        let eligible = [DefId(0)];
 
         assert_eq!(
             index.expand_subject(BoundSubject::All, &eligible),
@@ -1158,10 +990,6 @@ mod tests {
         );
     }
 
-    /// A span carries source identity, not just an offset range.
-    ///
-    /// Two spans with equal byte ranges in different sources must differ, or a
-    /// test asserting a bare offset cannot tell two documents apart.
     #[test]
     fn a_span_distinguishes_two_sources_at_the_same_offset() {
         let first = PolicySpan(SourceSpan::new(SourceId::new(0), 0..4).expect("valid"));

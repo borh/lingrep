@@ -76,7 +76,6 @@ fn prefixes_overlaps_and_multitoken_members_all_survive() {
 
 #[test]
 fn a_member_inside_a_longer_member_from_an_earlier_start_survives() {
-    // An ordinary definition with these two alternatives publishes 0..3 alone.
     let tokens = [
         token(Some("猫"), None),
         token(Some("の"), None),

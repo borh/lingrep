@@ -107,10 +107,6 @@ fn ordinals_are_contiguous_across_batch_boundaries() {
 
 #[test]
 fn text_stages_stop_at_the_sentence_count_cap() {
-    // Expressed against the constant rather than its value: this asserts that
-    // the count cap binds and where it splits, which is what the source
-    // promises. Decimal ordinals are a few bytes each, so the byte cap stays
-    // far away and the count is the only thing that can end the batch.
     let cap = DEFAULT_MAX_STAGE_SENTENCES;
     let mut source = TextIteratorSource::new((0..=cap).map(|index| index.to_string()));
     let limits = ExecutionLimits::default();

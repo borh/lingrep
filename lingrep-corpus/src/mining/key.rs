@@ -103,8 +103,8 @@ impl<'de> Deserialize<'de> for PackedKey {
     }
 }
 
-// UTF-8 bytes top out at 0xF4. Shifting them leaves two delimiters that sort
-// before value bytes, so a shorter string or list sorts before its extensions.
+// Valid UTF-8 bytes are at most 0xF4 (RFC 3629), so adding 2 avoids overflow
+// and reserves 0 and 1 as delimiters that sort below payload bytes.
 pub(super) fn write_text(bytes: &mut Vec<u8>, value: &str) {
     bytes.extend(value.bytes().map(|byte| byte + 2));
     bytes.push(TEXT_END);

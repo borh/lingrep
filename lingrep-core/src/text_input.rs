@@ -46,7 +46,7 @@ impl From<TextDecodeError> for io::Error {
     }
 }
 
-/// Decodes `bytes` as UTF-8, keeping a leading byte-order mark.
+/// Decodes `bytes` as UTF-8 and preserves any leading byte-order mark.
 pub fn decode_utf8(bytes: &[u8]) -> Result<&str, TextDecodeError> {
     std::str::from_utf8(bytes).map_err(|error| {
         let valid = error.valid_up_to();
@@ -70,8 +70,8 @@ pub fn decode_utf8(bytes: &[u8]) -> Result<&str, TextDecodeError> {
     })
 }
 
-/// Reads the file at `path` as UTF-8, keeping a leading byte-order mark, as
-/// [`decode_utf8`] decodes it.
+/// Reads the file at `path` as UTF-8 via [`decode_utf8`], preserving any
+/// leading byte-order mark.
 pub fn read_utf8_file(path: &std::path::Path) -> io::Result<String> {
     let bytes = std::fs::read(path)?;
     Ok(decode_utf8(&bytes)?.to_owned())
@@ -338,7 +338,7 @@ mod tests {
     }
 
     #[test]
-    fn invalid_utf8_names_its_line_and_file_byte_offset() {
+    fn invalid_utf8_reports_its_line_and_file_byte_offset() {
         let invalid = |line, byte_offset, looks_like_shift_jis| {
             Err(TextDecodeError::InvalidUtf8 {
                 line,

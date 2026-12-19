@@ -51,7 +51,7 @@ impl Default for ExternalProtocolLimits {
     }
 }
 
-/// The protocol stage or rule an [`ExternalProtocolError`] reports.
+/// The protocol stage or rule that an [`ExternalProtocolError`] reports.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum ExternalErrorCategory {
     Alignment,

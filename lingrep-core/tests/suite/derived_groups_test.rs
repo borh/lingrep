@@ -5,11 +5,6 @@ use lingrep_core::fsm::{DiagnosticCode, FsmBuilder, PatternSource};
 
 use crate::policy_helpers::{compile_errors, compile_warnings, matcher_for, published_records};
 
-// --- membership semantics -----------------------------------------------------
-
-/// The defining behavior: a derived group is a policy subject. The `in` form
-/// selects the definitions whose `layer` is named; the S0 pattern is outside
-/// the subject and survives the exclude untouched.
 #[test]
 fn a_derived_group_subjects_its_members_to_a_policy_statement() {
     const SOURCE: &str = "group g := layer in {\"S1\", \"S2\"}.\n\
@@ -23,8 +18,6 @@ fn a_derived_group_subjects_its_members_to_a_policy_statement() {
                           policy\n\
                             exclude %g with: @x, relation: after, evidence: raw.\n\
                           end\n";
-    // `a` at [0,1) with an `x` after it, `b` at [2,3) with an `x` after it,
-    // `c` at [4,5) with nothing after it.
     let records = published_records(SOURCE, &["あ", "ん", "い", "ん", "う"]);
     let mut published: Vec<&str> = records
         .iter()
@@ -38,9 +31,6 @@ fn a_derived_group_subjects_its_members_to_a_policy_statement() {
     );
 }
 
-/// Membership is the union of literal lists and derived predicates: one
-/// definition may join a curated group by list and a derived group by
-/// predicate, and each group sees it.
 #[test]
 fn literal_and_derived_membership_union_on_one_definition() {
     let matcher = matcher_for(
@@ -60,9 +50,6 @@ fn literal_and_derived_membership_union_on_one_definition() {
     );
 }
 
-/// The two-valued presence rule: a definition lacking the key entirely is a
-/// member of NO predicate form, including the negated `!=` — and a non-string
-/// value satisfies neither polarity either. Only a string that differs joins.
 #[test]
 fn a_definition_lacking_the_key_is_not_a_member_of_a_negated_predicate() {
     let matcher = matcher_for(
@@ -92,8 +79,6 @@ fn a_definition_lacking_the_key_is_not_a_member_of_a_negated_predicate() {
     );
 }
 
-/// The `not in` form, whose operator is one node spanning two words: present
-/// with a string outside the set joins; absent or named does not.
 #[test]
 fn not_in_selects_present_values_outside_the_set() {
     let matcher = matcher_for(
@@ -113,9 +98,6 @@ fn not_in_selects_present_values_outside_the_set() {
     assert_eq!(members[0].index(), 0);
 }
 
-/// A predicate derives membership over emitting definitions only: a fragment
-/// carrying the key is not selected. A literal list is how a fragment joins a
-/// group — a `%group` operand still has to be able to name one.
 #[test]
 fn a_fragment_is_not_derived_into_a_group() {
     let matcher = matcher_for(
@@ -157,13 +139,10 @@ fn an_empty_derived_group_binds_and_warns_rather_than_failing_resolution() {
         warnings
             .iter()
             .any(|warning| warning.code() == DiagnosticCode::IneffectivePolicy),
-        "an empty subject is honored and warned, not refused: {warnings:?}"
+        "an empty subject emits a warning rather than an error: {warnings:?}"
     );
 }
 
-/// A group is scoped to the accumulated catalog, like a set or a test: a
-/// predicate declared in one document selects patterns from another, because
-/// membership is derived over the accumulation, not the declaring document.
 #[test]
 fn a_group_declared_in_one_document_selects_patterns_from_another() {
     let mut builder = FsmBuilder::new();
@@ -193,9 +172,6 @@ fn a_group_declared_in_one_document_selects_patterns_from_another() {
     );
 }
 
-/// Group names are their own `%` namespace, shared with nothing `@` resolves:
-/// a group named like an existing fragment is legal, where a set or a test
-/// with that name would be a one-referent collision.
 #[test]
 fn a_group_may_share_a_fragments_name() {
     let matcher = matcher_for(
@@ -214,18 +190,11 @@ fn a_group_may_share_a_fragments_name() {
     );
 }
 
-// --- refusals -----------------------------------------------------------------
-
-/// The one-name-one-predicate rule holds across documents, and the collision
-/// diagnostic resolves each declaration to its own file — which is what the
-/// span remap into the accumulated registry decides. Two documents each legal
-/// on their own can still collide.
 #[test]
 fn a_cross_document_duplicate_group_names_both_documents() {
     let mut builder = FsmBuilder::new();
-    // The first document is longer than the second declaration's byte offset,
-    // so an unremapped second span would still resolve inside `first.lx` and
-    // confidently name the wrong file rather than erroring.
+    // Keep `first.lx` longer than the second declaration's byte offset so an
+    // unremapped span would resolve inside `first.lx`.
     builder
         .add_document(PatternSource::named(
             "first.lx",
@@ -263,7 +232,7 @@ fn a_cross_document_duplicate_group_names_both_documents() {
 }
 
 #[test]
-fn a_duplicate_group_declaration_is_refused_at_the_second() {
+fn a_duplicate_group_declaration_is_rejected_at_the_second() {
     const SOURCE: &str = "group g := k = \"v\".\n\
                           group g := k = \"w\".\n\
                           p := [text=あ].\n";
@@ -284,7 +253,7 @@ fn a_duplicate_group_declaration_is_refused_at_the_second() {
 }
 
 #[test]
-fn a_literal_entry_naming_a_derived_group_is_refused_at_the_entry() {
+fn a_literal_entry_naming_a_derived_group_is_rejected_at_the_entry() {
     const SOURCE: &str = "group g := layer = \"S1\".\n\
                           layer: \"S1\"\n\
                           groups: [\"g\"]\n\
@@ -302,7 +271,7 @@ fn a_literal_entry_naming_a_derived_group_is_refused_at_the_entry() {
 }
 
 #[test]
-fn a_fragments_literal_entry_naming_a_derived_group_is_refused_at_the_entry() {
+fn a_fragments_literal_entry_naming_a_derived_group_is_rejected_at_the_entry() {
     const SOURCE: &str = "group g := layer = \"S1\".\n\
                           groups: [\"g\"]\n\
                           fragment F := [text=ぬ].\n\
@@ -315,7 +284,7 @@ fn a_fragments_literal_entry_naming_a_derived_group_is_refused_at_the_entry() {
     assert_eq!(
         &SOURCE[literal.location().byte_range()],
         "groups",
-        "a fragment's restating entry is refused at the same key a pattern's is"
+        "a fragment's restating entry is rejected at the same key as a pattern's"
     );
 }
 

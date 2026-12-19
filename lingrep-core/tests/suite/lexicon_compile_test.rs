@@ -117,7 +117,7 @@ fn patterns_subject_keeps_ordinary_policy_usable_beside_lexicons() {
 }
 
 #[test]
-fn span_and_unit_rewrites_are_refused_on_lexicons() {
+fn span_and_unit_rewrites_are_rejected_on_lexicons() {
     for source in [
         "transform: [{op: \"join\"}]\nlexicon words by [text] := {\"x\"}.",
         "render: \"compact\"\nlexicon words by [text] := {\"x\"}.",

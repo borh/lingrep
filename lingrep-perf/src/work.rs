@@ -1,26 +1,7 @@
-//! The counted-work screen.
+//! Counted-work screen measuring deterministic matcher, assertion, and publication counters
+//! over committed campaign sentences.
 //!
-//! One question, answered in seconds instead of by a timing campaign: **did
-//! this change alter how much execution work the pipeline does, or only the cost per unit
-//! of it?**
-//!
-//! The answer routes the iteration. Counters unchanged means a cost-per-unit
-//! change — representation, layout, branch behavior — which only a timing
-//! campaign can evaluate. Counters changed means the measured work itself
-//! moved, and the delta is direct evidence of the mechanism.
-//!
-//! **A green screen is not a null result.** The assertion-frontier bitset change
-//! moved none of these counters but improved measured performance. The screen
-//! says "cost-per-unit change, go measure it", which is the routing it exists
-//! to provide.
-//!
-//! What a delta establishes is **changed measured work on this fixture**. Not
-//! a complexity class, and not by itself the mechanism: these are eighteen
-//! specific quantities and a change may move them for a reason other than the
-//! intended one.
-//!
-//! Durations are omitted: durations are not portable across machines, and this
-//! screen requires counts that reproduce across environments.
+//! Counters exclude wall-clock durations so baseline comparisons reproduce across machines.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -41,16 +22,13 @@ use lingrep_core::token_match::{
 };
 use serde::{Deserialize, Serialize};
 
-/// Counted execution work for one catalog over the committed sentence set.
-///
-/// Field order is the order the human-readable table prints them in, which is
-/// demand before work-after-memoization, then assertion work and publication
-/// work from coarsest to finest.
+/// Counted execution, assertion, and publication work for one catalog over the committed sentence
+/// set; field order matches table output.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CatalogWork {
     /// Total predicate demand.
     pub predicate_calls: u64,
-    /// Demand surviving memoization — what an optimization actually removes.
+    /// Predicate evaluations not satisfied by memoization.
     pub predicate_evaluations: u64,
     /// Assertion row demand.
     pub row_queries: u64,
@@ -62,16 +40,10 @@ pub struct CatalogWork {
     pub edge_inspections: u64,
     /// Largest assertion frontier observed in any measured sentence.
     pub assertion_max_frontier_states: u64,
-    /// Candidates the tree evaluator constructed, before deduplication.
-    ///
-    /// The dense machine does not produce candidates, so this is zero for a
-    /// catalog with no captures, `same_as`, `&` or `where`.
+    /// Candidates constructed by the tree evaluator before deduplication (zero for dense-only
+    /// catalogs).
     pub candidates_produced: u64,
-    /// Those surviving deduplication.
-    ///
-    /// Paired with the one above the way `predicate_evaluations` is paired
-    /// with `predicate_calls`: the ratio is what the deduplication key
-    /// controls, so a change to the key moves this and not the other.
+    /// Tree-evaluator candidates remaining after deduplication.
     pub candidates_retained: u64,
     /// Owned canonical match records handed to publication.
     pub canonical_records: u64,
@@ -94,7 +66,7 @@ pub struct CatalogWork {
 }
 
 impl CatalogWork {
-    /// The eighteen counters, paired with the field names the report prints.
+    /// Returns all 18 counters paired with their display names.
     #[must_use]
     pub fn counters(&self) -> [(&'static str, u64); 18] {
         [
@@ -125,11 +97,7 @@ impl CatalogWork {
         ]
     }
 
-    /// Whether every counter is zero.
-    ///
-    /// A catalog that does no measurable work is a screen that cannot detect
-    /// anything, so the report marks it rather than printing a row of zeroes that
-    /// look like a clean result.
+    /// Returns `true` when all 18 counters are zero.
     #[must_use]
     pub fn is_silent(&self) -> bool {
         self.counters().iter().all(|(_, value)| *value == 0)
@@ -139,14 +107,13 @@ impl CatalogWork {
 /// Report format revision; change it when the counter list or digest changes.
 pub const REPORT_SCHEMA: &str = "lingrep-perf.work/v1";
 
-/// What a catalog was measured over, and what the measurement found.
+/// Input identity, sentence count, and counted work for one catalog.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CatalogMeasurement {
     /// BLAKE3 of catalog source and labelled tokens; baseline comparison fails if it differs.
     pub input_digest: String,
-    /// How many sentences the catalog was measured over.
+    /// Number of sentences measured for this catalog.
     pub sentences: usize,
-    /// The counters.
     pub work: CatalogWork,
 }
 
@@ -166,18 +133,14 @@ impl Default for WorkReport {
     }
 }
 
-/// Which catalogs a screen covers.
+/// Catalog subset selected for a counted-work screen.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ScopeSelection {
-    /// The stratified performance suite: every catalog under `patterns/`,
-    /// taken from [`catalog_campaign_descriptors`]. This is the default,
-    /// because it is the set the tier rules adjudicate over — the fixture
-    /// catalogs scattered through `tests/` are not campaign evidence, and
-    /// several of them do no measurable work at all.
+    /// Tracked catalogs listed by [`catalog_campaign_descriptors`].
     CampaignSuite,
-    /// Every `.lx` file discovered anywhere in the tree.
+    /// Every `.lx` file discovered in the repository.
     AllDiscovered,
-    /// One catalog, by repository-relative path.
+    /// Single catalog selected by repository-relative path.
     One(String),
 }
 
@@ -191,25 +154,17 @@ impl ScopeSelection {
     }
 }
 
-/// Why a screen could not run.
+/// Failure returned by [`measure`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MeasureError {
-    /// `--catalog` named a path that discovery did not find.
+    /// `ScopeSelection::One` named a path not found by catalog discovery.
     UnknownCatalog {
         requested: String,
         nearest: Vec<String>,
     },
-    /// A selected catalog no longer compiles.
-    ///
-    /// An error rather than a panic, and never a skipped row: a catalog
-    /// missing from a comparison would read as "unchanged".
+    /// A selected catalog failed compilation, binding, or sentence projection.
     CatalogDoesNotCompile { path: String, error: String },
-    /// The campaign suite did not measure exactly the descriptor set.
-    ///
-    /// The descriptors are pinned against the tree by
-    /// `every_pattern_catalog_has_a_pinned_guardrail_role`, so reaching this
-    /// means discovery and the descriptor list disagree at runtime — which
-    /// would silently narrow every campaign scoped through this screen.
+    /// Catalog discovery missed one or more paths listed in [`catalog_campaign_descriptors`].
     SuiteIncomplete { missing: Vec<String> },
 }
 
@@ -235,12 +190,7 @@ impl std::fmt::Display for MeasureError {
     }
 }
 
-/// Digest of exactly what a catalog was measured over.
-///
-/// Covers the catalog source and the full labelled token sequence, attribute
-/// by attribute in index order. A sentence count is not identity — an edited
-/// example that keeps the count would otherwise show up as a matcher work
-/// change — and the label is included so a reordering is caught too.
+/// BLAKE3 digest of catalog source and labelled projected tokens.
 fn input_digest(source: &str, sentences: &[(String, BoundTokenSentence)]) -> String {
     let mut hasher = blake3::Hasher::new();
     hasher.update(source.as_bytes());
@@ -253,8 +203,7 @@ fn input_digest(source: &str, sentences: &[(String, BoundTokenSentence)]) -> Str
                 .token(token_index)
                 .expect("bounded campaign token index");
             for ordinal in 0..tokens.width() {
-                // The present/absent tag is distinct from an empty value, so a
-                // cleared attribute cannot collide with a blank one.
+                // Distinct tags separate absent attributes from empty scalar values.
                 match token.value(AttributeOrdinal::new(ordinal as u8)) {
                     Some(AttributeValueRef::Scalar(value)) => {
                         hasher.update(b"\x01");
@@ -277,7 +226,7 @@ fn input_digest(source: &str, sentences: &[(String, BoundTokenSentence)]) -> Str
     hasher.finalize().to_hex().to_string()
 }
 
-/// Counts what crosses the real publication seam without retaining records.
+/// Sink that counts published records without retaining them.
 #[derive(Default)]
 struct CountingSink {
     published_records: u64,
@@ -413,10 +362,6 @@ pub fn measure(scope: &ScopeSelection) -> Result<WorkReport, MeasureError> {
             || requested.clone(),
             |stem| stem.to_string_lossy().into_owned(),
         );
-        // Exact file name first — the common mistake is the right catalog
-        // under the wrong directory. A typo matches nothing, so fall back to
-        // the campaign suite, which is short and is what the operator almost
-        // always wanted.
         let mut nearest: Vec<String> = discovered
             .iter()
             .map(|(name, _)| name)
@@ -503,9 +448,7 @@ pub fn measure(scope: &ScopeSelection) -> Result<WorkReport, MeasureError> {
         };
         let mut work = CatalogWork::default();
         for (ordinal, (label, tokens)) in sentences.iter().enumerate() {
-            // Two entry points, so two matching passes over each sentence. The
-            // screen is measured in seconds and the counts are exact either
-            // way, so the duplicated matching costs nothing that matters here.
+            // Execution and assertion metrics are exposed by separate matcher entry points.
             let (matches, execution) = bound
                 .find_matches_with_execution_metrics(tokens)
                 .expect("projected campaign sentence matches the bound schema");
@@ -567,7 +510,7 @@ pub fn measure(scope: &ScopeSelection) -> Result<WorkReport, MeasureError> {
     Ok(report)
 }
 
-/// How one counter moved between two runs.
+/// Before-and-after values for one counter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CounterDelta {
     pub counter: &'static str,
@@ -576,8 +519,7 @@ pub struct CounterDelta {
 }
 
 impl CounterDelta {
-    /// Signed change, which is `i128` because two `u64` counters can differ by
-    /// more than `i64::MAX` in principle and a screen must not wrap.
+    /// Signed delta (`after - before`), widened to `i128` to avoid overflow across the `u64` range.
     #[must_use]
     pub fn change(&self) -> i128 {
         i128::from(self.after) - i128::from(self.before)
@@ -589,25 +531,24 @@ impl CounterDelta {
     }
 }
 
-/// What changed between a saved run and the current one.
+/// Per-catalog comparison result between a baseline and current [`WorkReport`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CatalogComparison {
-    /// Present in both runs over identical input. Empty `deltas` means every
-    /// counter held.
+    /// Present in both reports with matching `input_digest`; empty `deltas` means all counters
+    /// are equal.
     Compared { deltas: Vec<CounterDelta> },
-    /// Present in both runs, but over different input. **Not comparable**: a
-    /// counter delta here says the input changed, not that matcher work did.
+    /// Present in both reports with differing `input_digest`; counters are not comparable.
     InputChanged {
         before_sentences: usize,
         after_sentences: usize,
     },
-    /// Present only in the current run.
+    /// Present only in the current report.
     Added,
-    /// Present only in the saved run.
+    /// Present only in the baseline report.
     Removed,
 }
 
-/// Why two reports cannot be compared at all.
+/// Error returned when two [`WorkReport`] values have different `schema` strings.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SchemaMismatch {
     pub expected: String,
@@ -624,19 +565,12 @@ impl std::fmt::Display for SchemaMismatch {
     }
 }
 
-/// Compare a saved report against the current one, catalog by catalog.
-///
-/// Added and removed catalogs are reported rather than skipped: a screen that
-/// silently ignored them would let a catalog leave the suite between two runs
-/// and still print a clean comparison.
+/// Compares `before` against `after` catalog by catalog, reporting added, removed, and
+/// input-changed catalogs alongside counter deltas.
 ///
 /// # Errors
 ///
-/// Returns [`SchemaMismatch`] when the baseline was written by a build with a
-/// different report format. Rejecting on the schema name is safer than relying
-/// on whatever Serde does with a changed field set, because a counter-list
-/// change is exactly when a stale baseline would otherwise compare as
-/// "unchanged".
+/// Returns [`SchemaMismatch`] if `before.schema != after.schema`.
 pub fn compare(
     before: &WorkReport,
     after: &WorkReport,
@@ -656,9 +590,6 @@ pub fn compare(
             continue;
         };
 
-        // Identity, not sentence count. An edited example or fixture that
-        // keeps the count would otherwise produce a counter delta reported as
-        // a matcher work change.
         if before_measurement.input_digest != after_measurement.input_digest {
             comparisons.insert(
                 name.clone(),
@@ -836,20 +767,6 @@ mod tests {
         assert_eq!(work.policy_captures_dropped, 1);
     }
 
-    /// The counted-work regression guard.
-    ///
-    /// This pins semantic work, not instruction counts or elapsed time. It
-    /// detects changes only when one of the recorded counters represents the
-    /// work that changed.
-    ///
-    /// So a retained campaign records its own `retention_guard` rather than
-    /// crediting this one by default. `none-available` is a legitimate answer
-    /// on this repository, and is better than crediting a guard that does not
-    /// guard.
-    ///
-    /// Sentence counts are pinned with the counters so that a fixture change
-    /// cannot appear as a work regression. `candidates` is the tree
-    /// evaluator's `produced/retained` volume.
     #[test]
     fn counted_matcher_work_per_catalog_is_pinned() {
         let report = measure(&ScopeSelection::CampaignSuite).expect("the campaign suite measures");
@@ -897,9 +814,6 @@ mod tests {
         let suite = ["patterns/a.lx", "patterns/b.lx"];
 
         assert!(ScopeSelection::CampaignSuite.admits("patterns/a.lx", &suite));
-        // A fixture catalog is discovered by `tracked_catalog_sources` but is
-        // not campaign evidence, and screening it dilutes the signal the
-        // screen exists to give.
         assert!(!ScopeSelection::CampaignSuite.admits("tests/fixtures/one.lx", &suite));
         assert!(ScopeSelection::AllDiscovered.admits("tests/fixtures/one.lx", &suite));
         assert!(ScopeSelection::One("patterns/b.lx".to_owned()).admits("patterns/b.lx", &suite));
@@ -947,10 +861,7 @@ mod tests {
     }
 
     #[test]
-    fn changed_input_at_an_unchanged_sentence_count_refuses_to_compare() {
-        // The case a sentence-count check misses entirely: an example edited
-        // in place. The counters would differ because the input differs, and
-        // reporting that as a matcher work change is the wrong answer.
+    fn compare_reports_input_changed_when_digest_differs_at_same_sentence_count() {
         let before = CatalogWork {
             predicate_calls: 10,
             ..CatalogWork::default()
@@ -975,7 +886,7 @@ mod tests {
     }
 
     #[test]
-    fn a_catalog_leaving_or_joining_the_suite_is_not_silently_skipped() {
+    fn compare_reports_added_and_removed_catalogs() {
         let comparisons = compare(
             &report("gone.lx", "digest", 1, CatalogWork::default()),
             &report("new.lx", "digest", 1, CatalogWork::default()),
@@ -987,7 +898,7 @@ mod tests {
     }
 
     #[test]
-    fn a_baseline_from_another_report_format_is_refused_by_name() {
+    fn compare_rejects_mismatched_report_schema() {
         let mut stale = report("a.lx", "digest", 3, some_work());
         stale.schema = "lingrep-perf.work/v0".to_owned();
 
@@ -1010,7 +921,7 @@ mod tests {
     }
 
     #[test]
-    fn the_counter_list_is_the_eighteen_the_design_names() {
+    fn counter_list_matches_the_eighteen_expected_names() {
         let names: Vec<&str> = CatalogWork::default()
             .counters()
             .iter()
@@ -1042,7 +953,7 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_catalog_is_refused_rather_than_measured_as_nothing() {
+    fn measure_rejects_unknown_catalog() {
         let error = measure(&ScopeSelection::One("patterns/no-such.lx".to_owned()))
             .expect_err("a mistyped path must not succeed with an empty report");
 
@@ -1053,7 +964,7 @@ mod tests {
     }
 
     #[test]
-    fn a_near_miss_names_the_catalogs_it_could_have_meant() {
+    fn unknown_catalog_suggests_matching_filename() {
         let error = measure(&ScopeSelection::One("wrong/dir/double-wo.lx".to_owned()))
             .expect_err("a wrong directory is still an unknown catalog");
 
@@ -1062,7 +973,7 @@ mod tests {
         };
         assert!(
             nearest.contains(&"patterns/argument-structure/double-wo.lx".to_owned()),
-            "the suggestion list should name the catalog with that file name: {nearest:?}"
+            "nearest suggestions must include the catalog with matching filename: {nearest:?}"
         );
     }
 

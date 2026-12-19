@@ -7,8 +7,7 @@ pub const GRAMMAR_SEMANTICS_REVISION: &str = "01acf4aa732b6832e6bd93813bd8358319
 /// Versions catalog lowering and compilation semantics.
 ///
 /// Advance this identity when a compiler change must invalidate catalog
-/// fingerprints while source and grammar remain fixed. The fresh lingrep
-/// namespace starts at version 1.
+/// fingerprints while source and grammar remain fixed.
 pub const COMPILER_SCHEMA_IDENTITY: &str = "lingrep-core-compiler/v1";
 
 /// Versions publication-policy vocabulary and execution semantics.
@@ -18,7 +17,7 @@ pub const COMPILER_SCHEMA_IDENTITY: &str = "lingrep-core-compiler/v1";
 pub const POLICY_SEMANTICS_IDENTITY: &str = "lingrep-core-policy/v1";
 
 /// Versions what a compiled catalog counts over fixed tokens: matching,
-/// record publication, and the grouping `ling summarize` applies to the
+/// record publication, and the grouping that `ling summarize` applies to
 /// published records.
 ///
 /// Catalog fingerprints exclude this value. A stored result keyed by a catalog

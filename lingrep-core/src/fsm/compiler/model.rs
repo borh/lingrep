@@ -38,11 +38,8 @@ pub(crate) enum ParsedAttrValue {
         name: CompactString,
         span: SourceSpan,
     },
-    /// `in @NAME` or `not in @NAME`, awaiting the catalog's set table.
-    ///
-    /// `negated` belongs to the *reference*, not the declaration: one set may
-    /// be referenced under both polarities, and both resolve to the same
-    /// members.
+    /// `in @NAME` or `not in @NAME`; `negated` belongs to the reference, so one
+    /// set serves both polarities.
     Set {
         name: CompactString,
         negated: bool,
@@ -78,8 +75,8 @@ pub(crate) struct LiteralArgument {
     pub(crate) span: SourceSpan,
 }
 
-/// One `vectors:` entry: a word-vector table the catalog's `near` thresholds
-/// were chosen against.
+/// One `vectors:` entry: a word-vector table that the catalog's `near`
+/// thresholds were chosen against.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CatalogVectors {
     /// A display label; the file is identified by its BLAKE3 digest.
@@ -166,16 +163,11 @@ impl SimilarityThreshold {
     }
 }
 
-/// A token test as parsed, before set and test references resolve.
+/// A parsed token test before set and test references resolve against the
+/// accumulated catalog in [`bind`].
 ///
-/// Mirrors [`ParsedAttrValue`]'s reason for existing: a reference is scoped to
-/// the accumulated catalog, so a test in one document may name a test declared
-/// in another and cannot become a literal tree until [`bind`] holds every
-/// document.
-///
-/// `And(vec![])` is the any-token predicate `[]`: distribution of an empty
-/// conjunction is one empty branch, which is the zero-attribute predicate the
-/// runtime has always compiled to `CompiledPredicate::Empty`.
+/// `And(vec![])` represents the any-token predicate `[]`, which compiles to
+/// `CompiledPredicate::Empty`.
 ///
 /// [`bind`]: super::bind::bind
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -217,35 +209,29 @@ pub(crate) struct ParsedSet {
     pub(crate) span: SourceSpan,
 }
 
-/// A `group NAME := key <op> value(s).` declaration.
+/// A `group NAME := key <op> value(s).` declaration deriving `%NAME` membership
+/// from a metadata predicate.
 ///
-/// Derives `%NAME` membership from a metadata predicate instead of a
-/// per-definition `groups:` list. Like [`ParsedSet`] it is a value, not a
-/// definition — it carries no metadata, emits nothing, and is absent from
-/// `patterns()` — but unlike a set it lives in the `%` namespace, which is its
-/// own: a group named like a fragment is legal, because nothing `@` resolves
-/// can ever be a `%name`.
+/// Like [`ParsedSet`], a group carries no metadata, emits nothing, and is absent
+/// from `patterns()`, while living in the `%` namespace distinct from `@`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ParsedGroupDecl {
     pub(crate) name: CompactString,
-    /// The metadata key the predicate reads.
+    /// Metadata key read by the predicate.
     pub(crate) key: CompactString,
     pub(crate) operator: GroupOperator,
-    /// The predicate's value operands: one for a scalar operator, one or more
-    /// for a set operator. These are always quoted `metadata_string`s because
-    /// the predicate reads metadata.
+    /// Quoted metadata-string operands: one for scalar operators, one or more
+    /// for set operators.
     pub(crate) values: Vec<String>,
     pub(crate) span: SourceSpan,
 }
 
-/// The four forms a group predicate takes, mirroring the attribute modes a
-/// researcher already writes inside `[…]`: `=`/`!=` take one literal, `in`/
-/// `not in` take a braced set.
+/// Group-predicate operators: `=`/`!=` take one literal, and `in`/`not in` take
+/// a braced set.
 ///
-/// All four are existential and two-valued over presence: a definition lacking
-/// the key, or carrying a non-string value, satisfies **no** form — including
-/// the negated ones. That is the same presence rule `resolve … partition:`
-/// applies to its classes, not the `[…]` complement rule.
+/// All four require key presence and a string value: a definition lacking the
+/// key or carrying a non-string value matches none of the four forms, including
+/// negated forms (matching `resolve … partition:` rather than `[…]` complement).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum GroupOperator {
     Equals,
@@ -447,39 +433,28 @@ pub(crate) struct ParsedProgram {
     pub(crate) has_literal_bindings: bool,
     pub(crate) definitions: Vec<ParsedDefinition>,
     pub(crate) sources: SourceRegistry,
-    /// The document's `policy` block, if it declared one.
-    ///
-    /// Authored, not bound: binding assigns a [`DefId`] over the catalog's
-    /// complete definition list, and evidence synthesis has not appended to
-    /// that list yet when a document is lowered.
+    /// Authored `policy` block, bound to [`DefId`] values only after evidence
+    /// synthesis finishes appending definitions.
     ///
     /// [`DefId`]: crate::fsm::policy_program::DefId
     pub(crate) policy: Option<crate::fsm::policy_program::Program>,
     /// Structured analyzer declarations, retained as catalog-wide alternatives.
     pub(crate) analyzers: Vec<ParsedAnalyzerConstraint>,
-    /// The `vectors:` entries, as catalog-wide alternatives.
+    /// `vectors:` entries, retained as catalog-wide alternatives.
     pub(crate) vectors: Vec<CatalogVectors>,
-    /// Every distinct `near` test in the document, in first-appearance order.
+    /// Distinct `near` tests in the document, in first-appearance order.
     pub(crate) near: IndexMap<NearQuery, NearResolution>,
-    /// The fields of the document's `labels:` entry; they apply to the
-    /// literals of the definitions in the same document.
+    /// Fields of the document's `labels:` entry, applied to literals in the
+    /// same document.
     pub(crate) labels: Vec<ParsedLabelDeclaration>,
-    /// The document's `set` declarations, in source order.
-    ///
-    /// Authored, not resolved: a reference may name a set from another
-    /// accumulated document, so the catalog's table is assembled at bind.
+    /// Unresolved `set` declarations in source order, merged across documents
+    /// during binding.
     pub(crate) sets: Vec<ParsedSet>,
-    /// The document's `test` declarations, in source order.
-    ///
-    /// Beside `sets` and for the identical reason: a test is a value scoped to
-    /// the accumulated catalog, so a `[@X]` in one document may name a test
-    /// declared in another.
+    /// Unresolved `test` declarations in source order, merged across documents
+    /// during binding.
     pub(crate) tests: Vec<ParsedTestDecl>,
-    /// The document's `group` declarations, in source order.
-    ///
-    /// Beside `sets` and `tests` and for the same scoping reason: membership
-    /// is derived over the accumulated catalog's definitions, so a predicate
-    /// declared in one document selects patterns from another.
+    /// `group` declarations in source order, evaluated over the accumulated
+    /// catalog's definitions.
     pub(crate) groups: Vec<ParsedGroupDecl>,
 }
 
@@ -915,12 +890,8 @@ pub(crate) struct ParsedRelation {
     pub(crate) target: ParsedRelationTarget<CompactString>,
 }
 
-/// One `where` constraint with its label set resolved, before its capture
-/// names are.
-///
-/// Set references are gone by this point: `labels` is either `Any` or holds
-/// only matchers, which is why a `set` member that is not a well-formed
-/// relation label is a bind diagnostic and not a runtime surprise.
+/// One `where` constraint with resolved relation labels, before capture-name
+/// resolution.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct BoundRelation {
     pub(crate) head: CompactString,
@@ -1090,13 +1061,7 @@ impl DefinitionVisibility {
     }
 }
 
-/// The token attribute a `same_as` span comparison projects through.
-///
-/// A thin wrapper over [`AttributeKey`] rather than a closed enum: the
-/// identifier after `by=` resolves through the same name lookup a token
-/// predicate's attribute does, so `[x=…]` and `by=x` can never diverge. The
-/// projection changes only which attribute is compared — never the width or
-/// slot mechanics the polynomial bound rests on.
+/// Token attribute used by a `same_as` span comparison (`by=<attr>`).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct CaptureProjection(pub(crate) AttributeKey);
 
@@ -1341,25 +1306,15 @@ impl CaptureId {
 pub(crate) struct BoundProgram {
     pub(crate) definitions: Vec<BoundDefinition>,
     pub(crate) sources: SourceRegistry,
-    /// The catalog's `set` declarations, carried past resolution so an unused
-    /// one can be named and pointed at.
+    /// Catalog `set` declarations retained for unused-set diagnostics.
     pub(crate) sets: Vec<ParsedSet>,
-    /// Which sets each definition referenced, recorded while binding resolved
-    /// them.
-    ///
-    /// Resolution is lossy by design — a bound token holds `AttrValue` and no
-    /// name — and reachability runs after it. Recovering this from predicate
-    /// values afterwards is not possible, so it is carried rather than
-    /// rediscovered.
+    /// Sets referenced by each definition, recorded during binding before set
+    /// names are erased into `AttrValue`.
     pub(crate) set_uses: BTreeMap<DefinitionId, BTreeSet<CompactString>>,
-    /// The catalog's `test` declarations, carried past resolution for the
-    /// reason `sets` is: an unused one has to be named and pointed at.
+    /// Catalog `test` declarations retained for unused-test diagnostics.
     pub(crate) tests: Vec<ParsedTestDecl>,
-    /// Which tests each definition referenced, transitively through the test
-    /// table, recorded while binding resolved them.
-    ///
-    /// Lossy for the same reason `set_uses` is: a bound token holds
-    /// `AttrValue` and no name, so this cannot be recovered afterwards.
+    /// Tests transitively referenced by each definition, recorded during
+    /// binding before test names are erased into `AttrValue`.
     pub(crate) test_uses: BTreeMap<DefinitionId, BTreeSet<CompactString>>,
     /// Per definition, the authored span of each `BoundExpr::Token` of its
     /// body in pre-order. A token test with several disjunctive branches
@@ -1379,9 +1334,7 @@ pub(crate) struct BoundDefinition {
     pub(crate) body: BoundDefinitionBody,
     pub(crate) metadata: Metadata,
     pub(crate) key: Option<ParsedKey>,
-    /// The declaration's own span, kept so a diagnostic about the definition
-    /// itself — rather than about something inside its body — has somewhere to
-    /// point.
+    /// Span of the declaration itself, used for definition-level diagnostics.
     pub(crate) span: SourceSpan,
 }
 
@@ -1393,7 +1346,7 @@ pub(crate) enum BoundDefinitionBody {
         relations: Box<[BoundRelation]>,
         enhanced_relations: Box<[BoundEnhancedRelation]>,
         node_constraints: Box<[ParsedNodeConstraint]>,
-        annotation_constraints: Box<[ParsedAnnotationConstraint]>,
+        annotation_constraints: Box<[NamedAnnotationConstraint]>,
     },
     Lexicon {
         by: Box<[AttributeKey]>,
@@ -1432,7 +1385,7 @@ impl BoundDefinition {
         }
     }
 
-    pub(crate) fn annotation_constraints(&self) -> &[ParsedAnnotationConstraint] {
+    pub(crate) fn annotation_constraints(&self) -> &[NamedAnnotationConstraint] {
         match &self.body {
             BoundDefinitionBody::Pattern {
                 annotation_constraints,
@@ -1564,22 +1517,12 @@ pub(crate) enum ExecutionExpr {
 }
 
 impl ExecutionExpr {
-    /// Whether running this body ever consults a general lookaround.
+    /// Whether executing this body evaluates a general lookaround.
     ///
-    /// Asked of **every** materialized execution definition, including the
-    /// `ExecutionRoute::Dense` ones that build no plan at all. Restricting
-    /// it to the capture and span-equality definitions would be correct only
-    /// because `DenseMachine::queries_lookaround` covers `Plain` — and that
-    /// cross-half reasoning is what asking each executor about its own input
-    /// exists to remove.
-    ///
-    /// A lookaround that lowered to `PositionAssertion::PreviousToken` is
-    /// not counted: the specialization answers it from the token slice with
-    /// no session at all. Nor is one reachable only from a fragment — an
-    /// anchor's `exclude`, say — since materialization never expands it.
-    ///
-    /// Under-reporting is not a slow path: a plan built as assertion-free
-    /// reaches `NoAssertions::holds`, which is `unreachable!`.
+    /// Excludes lookarounds lowered to `PositionAssertion::PreviousToken`
+    /// (evaluated directly from the token slice) and lookarounds reachable only
+    /// from unmaterialized fragments. Under-reporting causes assertion-free
+    /// plans to hit `unreachable!` in `NoAssertions::holds`.
     pub(crate) fn queries_lookaround(&self) -> bool {
         self.descendants().any(|expr| {
             matches!(
@@ -1628,7 +1571,7 @@ pub(crate) struct DocumentRelationFilter {
 pub(crate) const ENTITY_MENTION_SPAN_KIND: &str = "knp.base_phrase";
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum AnnotationConstraint<Operand, Capture> {
+pub(crate) enum AnnotationConstraint<Operand, Capture, Test> {
     SpanPath {
         kind: String,
         /// Governor first when parsed, dependent first when bound.
@@ -1641,15 +1584,18 @@ pub(crate) enum AnnotationConstraint<Operand, Capture> {
     Relation {
         anchor: Operand,
         filter: DocumentRelationFilter,
+        /// Tested against the head word of a span endpoint; `None` for `[]`.
+        peer_test: Option<Test>,
     },
     SharedEntity {
         anchor: Operand,
         membership: MembershipKind,
         endpoint_name: Option<CompactString>,
+        peer_test: Option<Test>,
     },
 }
 
-impl<Operand, Capture> AnnotationConstraint<Operand, Capture> {
+impl<Operand, Capture, Test> AnnotationConstraint<Operand, Capture, Test> {
     pub(crate) fn span_kind(&self) -> Option<&str> {
         match self {
             Self::SpanPath { kind, .. } => Some(kind),
@@ -1677,6 +1623,15 @@ impl<Operand, Capture> AnnotationConstraint<Operand, Capture> {
         }
     }
 
+    pub(crate) fn peer_test(&self) -> Option<&Test> {
+        match self {
+            Self::Relation { peer_test, .. } | Self::SharedEntity { peer_test, .. } => {
+                peer_test.as_ref()
+            }
+            _ => None,
+        }
+    }
+
     pub(crate) fn document_bindings(&self) -> impl Iterator<Item = &CompactString> {
         let names = match self {
             Self::Relation { filter, .. } => {
@@ -1689,10 +1644,54 @@ impl<Operand, Capture> AnnotationConstraint<Operand, Capture> {
     }
 }
 
+impl<Operand: Clone, Capture: Clone, Test> AnnotationConstraint<Operand, Capture, Test> {
+    pub(crate) fn map_peer_test<Mapped>(
+        &self,
+        mut map: impl FnMut(&Test) -> Mapped,
+    ) -> AnnotationConstraint<Operand, Capture, Mapped> {
+        match self {
+            Self::SpanPath { kind, nodes } => AnnotationConstraint::SpanPath {
+                kind: kind.clone(),
+                nodes: nodes.clone(),
+            },
+            Self::Alternate {
+                capture,
+                properties,
+            } => AnnotationConstraint::Alternate {
+                capture: capture.clone(),
+                properties: properties.clone(),
+            },
+            Self::Relation {
+                anchor,
+                filter,
+                peer_test,
+            } => AnnotationConstraint::Relation {
+                anchor: anchor.clone(),
+                filter: filter.clone(),
+                peer_test: peer_test.as_ref().map(&mut map),
+            },
+            Self::SharedEntity {
+                anchor,
+                membership,
+                endpoint_name,
+                peer_test,
+            } => AnnotationConstraint::SharedEntity {
+                anchor: anchor.clone(),
+                membership: *membership,
+                endpoint_name: endpoint_name.clone(),
+                peer_test: peer_test.as_ref().map(&mut map),
+            },
+        }
+    }
+}
+
 pub(crate) type ParsedAnnotationConstraint =
-    AnnotationConstraint<ParsedSpanOperand, (CompactString, SourceSpan)>;
+    AnnotationConstraint<ParsedSpanOperand, (CompactString, SourceSpan), ParsedTest>;
+/// Captures still named; peer tests bound to predicates.
+pub(crate) type NamedAnnotationConstraint =
+    AnnotationConstraint<ParsedSpanOperand, (CompactString, SourceSpan), Box<[TokenPredicate]>>;
 pub(crate) type BoundAnnotationConstraint =
-    AnnotationConstraint<SpanOperand, (CaptureId, SourceSpan)>;
+    AnnotationConstraint<SpanOperand, (CaptureId, SourceSpan), Box<[TokenPredicate]>>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ParsedSpanOperand {
@@ -1782,6 +1781,7 @@ pub(crate) enum RelationPropertyTest {
     Tag(String),
     Optional(bool),
     Explicit(bool),
+    Referent(String),
 }
 
 impl RelationPropertyTest {
@@ -1792,12 +1792,20 @@ impl RelationPropertyTest {
             Self::Tag(value) => annotation.tag.as_ref() == Some(value),
             Self::Optional(value) => annotation.optional == Some(*value),
             Self::Explicit(value) => annotation.explicit == Some(*value),
+            Self::Referent(value) => matches!(
+                &annotation.target,
+                crate::corpus::document_relations::RelationTarget::Referent { referent }
+                    if referent == value
+            ),
         }
     }
 
     pub(crate) fn string_bytes(&self) -> usize {
         match self {
-            Self::ArgumentType(value) | Self::Mode(value) | Self::Tag(value) => value.len(),
+            Self::ArgumentType(value)
+            | Self::Mode(value)
+            | Self::Tag(value)
+            | Self::Referent(value) => value.len(),
             Self::Optional(_) | Self::Explicit(_) => 0,
         }
     }
@@ -1977,12 +1985,6 @@ mod tests {
         assert!(SourceSpan::new(source, 0..out_of_range).is_err());
     }
 
-    /// The unresolved form never escapes the parsed layer.
-    ///
-    /// `AttrValueType` is public and serde-serialized; a variant meaning "not
-    /// resolved yet" would leak a transient compiler state into the published
-    /// type. `ParsedAttrValue` carries it instead, and binding is the seam that
-    /// removes it.
     #[test]
     fn a_parsed_attribute_can_defer_a_set_reference() {
         let deferred = ParsedAttrValue::Set {

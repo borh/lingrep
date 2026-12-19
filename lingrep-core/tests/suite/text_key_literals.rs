@@ -8,9 +8,6 @@ use lingrep_core::fsm::{
 };
 use lingrep_core::token_match::{BoundTokenSentence, TokenSchema};
 
-/// `(surface, text)` of each token of a Vibrato sentence since 0.9, whose
-/// `text` is the folded key of `surface`. The first four are spellings the
-/// key folds; the last four are the plain spellings they fold to.
 const FOLDED: [(&str, &str); 9] = [
     ("ｶﾞﾗｽ", "ガラス"),
     ("ＮＨＫ", "NHK"),
@@ -23,7 +20,6 @@ const FOLDED: [(&str, &str); 9] = [
     ("\u{FA5C}氣", "臭氣"),
 ];
 
-/// The written spelling and the plain spelling it folds to.
 const SPELLINGS: [(&str, &str); 4] = [
     ("ｶﾞﾗｽ", "ガラス"),
     ("ＮＨＫ", "NHK"),
@@ -31,10 +27,6 @@ const SPELLINGS: [(&str, &str); 4] = [
     ("長～い", "長〜い"),
 ];
 
-/// Every position a `text` literal is written in, as a catalog over one
-/// spelling. Each pattern captures what it matches, so the comparison covers
-/// captures as well as spans. A bare word is not among them: the grammar
-/// admits none of the characters the fold changes in one.
 const FORMS: [&str; 6] = [
     "p := (?<w> [text=VALUE]).",
     "p := (?<w> [text!=VALUE]).",
@@ -52,8 +44,6 @@ fn compile(source: &str) -> lingrep_core::fsm::CompileOutput {
     .unwrap_or_else(|error| panic!("{source}: {error:?}"))
 }
 
-/// A Vibrato schema when `folded`, otherwise one prepared before 0.9 that
-/// carries `text` as the analyzer wrote it and no `surface`.
 fn schema(folded: bool) -> TokenSchema {
     if folded {
         TokenSchema::from_keys(["text", "surface", "lemma"]).unwrap()
@@ -69,8 +59,6 @@ fn bind(source: &str, schema: &TokenSchema) -> BoundCatalog {
         .unwrap()
 }
 
-/// One sentence of `tokens` as `(surface, text)` pairs; `lemma` repeats
-/// `text`, and a schema without `surface` drops it.
 fn sentence(bound: &BoundCatalog, tokens: &[(&str, &str)]) -> BoundTokenSentence {
     let keys = bound.projection().keys();
     let values = tokens
@@ -129,8 +117,6 @@ fn a_folded_lexicon_member_matches_with_its_authored_term() {
 
 #[test]
 fn a_text_literal_is_its_folded_key_on_any_corpus() {
-    // A 0.8 artifact's `text` is the analyzer's orth, unfolded, so a folded
-    // literal does not find the spelling it was written in there.
     let tokens: Vec<(&str, &str)> = FOLDED
         .iter()
         .map(|(surface, _)| (*surface, *surface))
@@ -222,7 +208,6 @@ fn a_surface_literal_matches_only_its_exact_spelling() {
         ("ガラス", vec![4]),
         ("葛\u{E0100}", vec![2]),
         ("長～い", vec![3]),
-        // Not NFC: a surface literal is not normalized either.
         ("\\uFA5C氣", vec![8]),
         ("臭氣", vec![]),
     ] {
@@ -263,10 +248,8 @@ fn a_text_regex_is_compiled_as_written_against_the_folded_key() {
             .collect::<Vec<_>>()
     };
     for (source, on_folded, on_unfolded) in [
-        // The class holds ｶ and ﾞ, neither of which the key ガラス contains.
         ("p := [text~/\\A[ｶﾞ]/].", vec![], vec![0]),
         ("p := [text~/\\Aガ/].", vec![0, 4], vec![4]),
-        // U+FF5E never occurs in the key: it is U+301C there.
         ("p := [text~/～/].", vec![], vec![3]),
         ("p := [text~/〜/].", vec![3, 7], vec![7]),
         ("p := [text~/ＮＨＫ/].", vec![], vec![1]),
@@ -283,7 +266,7 @@ fn a_text_regex_is_compiled_as_written_against_the_folded_key() {
 }
 
 #[test]
-fn the_compiler_names_each_folded_text_literal_and_unfolded_text_regex() {
+fn the_compiler_reports_each_folded_text_literal_and_unfolded_text_regex() {
     let codes = |source: &str| {
         compile(source)
             .diagnostics
@@ -351,7 +334,6 @@ fn a_lemma_literal_is_compared_as_written_on_every_corpus() {
     }
 }
 
-/// `set S` with one member that is not NFC: カ followed by U+3099.
 const NFD_SET: &str = "set S := {カ\u{3099}ラス, 窓}.\n";
 
 fn normalized_literals(output: &lingrep_core::fsm::CompileOutput) -> Vec<&str> {
@@ -396,7 +378,6 @@ fn a_set_another_attribute_reads_reports_normalized_literal_at_its_member() {
         "p := (?<v> [surface in @S]) where $v -[obj]-> [lemma in @S].",
         "p := (?<v> [surface in @S]) where $v -[obj]-> (?<o> [lemma in @S]).",
         "p := (?<v> [surface in @S]) where $v -[enhanced obj]-> (?<o> [lemma in @S]).",
-        // No reference shows that only `surface` reads the set.
         "p := [surface=窓].",
     ] {
         let source = format!("{NFD_SET}{references}");
@@ -419,7 +400,7 @@ fn a_set_another_attribute_reads_reports_normalized_literal_at_its_member() {
 }
 
 #[test]
-fn a_set_reference_in_another_document_decides_normalized_literal() {
+fn a_set_reference_in_another_document_controls_normalized_literal() {
     for (reference, expected) in [("surface", 0), ("lemma", 1)] {
         let mut builder = lingrep_core::fsm::FsmBuilder::new();
         builder

@@ -27,7 +27,8 @@ impl CalibrationReference {
     /// Seal a local calibration file without requiring it to have passed.
     ///
     /// # Errors
-    /// Returns a diagnostic for an unreadable file, invalid JSON or invalid manifest seal.
+    /// Returns a diagnostic for an unreadable file, invalid JSON, an invalid manifest seal, or a
+    /// campaign that is not an A/A calibration.
     pub fn from_file(path: &Path) -> Result<Self, String> {
         let path = path
             .canonicalize()

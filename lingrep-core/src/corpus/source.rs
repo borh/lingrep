@@ -1,21 +1,10 @@
-//! The immutable filesystem corpus source shared by command-line and web front
-//! ends.
+//! Immutable filesystem corpus source shared by command-line and web front ends.
 //!
-//! [`CorpusSource`] discovers a corpus on disk (a single file or a recursively
-//! traversed Markdown/CoNLL-U directory) and streams it once or many times as plain sentences
-//! ([`CorpusStream`]) or structured admitted events
-//! ([`CorpusStructuredStream`]). Each stream opens one file at a time and wraps
-//! per-file failures with the offending path, so a malformed document in a
-//! directory is attributable.
-//!
-//! The source carries configuration only — never observed state — so it is
-//! `Clone` and a caller may stream it repeatedly. Per-stream diagnostics
-//! (observed Markdown labels) live in the stream, not the source, and for a
-//! Markdown source one shared [`MarkdownDiagnostics`] sink accumulates labels
-//! across every selected file rather than resetting per file.
-//!
-//! This module does not access the on-disk token cache or the provenance
-//! database; the web runtime owns the cache lifecycle.
+//! [`CorpusSource`] discovers a single file or recursively traversed directory and
+//! streams it repeatedly as plain sentences ([`CorpusStream`]) or structured admitted
+//! events ([`CorpusStructuredStream`]), opening one file at a time and annotating
+//! per-file errors with the path. Per-stream diagnostics live in the stream rather
+//! than the source, and this module does not access on-disk caches or provenance databases.
 
 use std::fs::{self, File};
 use std::io::{self, BufReader};
@@ -36,12 +25,9 @@ const JSONL_CONFIG_TAG: u64 = 0x2c8b_1f5d_9e7a_04c6;
 /// Fixed reader tag for CoNLL-U with explicit metadata ownership and unavailable
 /// paragraph structure. Comment consumption remains unconditional.
 const CONLLU_CONFIG_TAG: u64 = 0x94d2_6c1e_58af_43b9u64;
-/// Fixed reader-configuration tag for the BCCWJ stream. Configuration only
-/// — the reader carries no tunable policy, so the tag is a constant. It is
-/// one of the only BCCWJ-derived bytes in the V1 artifact identity (§3.1).
+/// Fixed reader-configuration tag for the BCCWJ stream.
 const BCCWJ_CONFIG_TAG: u64 = 0x7d1c_9e4a_b3f2_8c6fu64;
-/// Fixed reader-configuration tag for a Soranoha bulk archive. Configuration
-/// only — the catalog policy is the format's, with no tunable knob.
+/// Fixed reader-configuration tag for a Soranoha bulk archive.
 const SORANOHA_CONFIG_TAG: u64 = 0xd3e7_4e8e_1992_ecb4;
 
 /// Uses `override_format` when supplied; otherwise infers from the path extension without filesystem access.
@@ -89,9 +75,6 @@ pub enum CorpusFormat {
 
 impl CorpusFormat {
     /// Whether this format can emit labels that answer a section scope.
-    ///
-    /// Keep this decision with the format catalog so every query surface gains
-    /// the same answer when another built-in file format is added.
     #[must_use]
     pub const fn supports_section_labels(self) -> bool {
         match self {
@@ -105,13 +88,11 @@ impl CorpusFormat {
         }
     }
 
-    /// The metadata keys this format carries at sentence grain.
+    /// Returns the metadata keys that this format declares at sentence grain.
     ///
-    /// Static per format, not observed per file: a `--where` predicate over a
-    /// declared key is answered per sentence even when a particular file never
-    /// carries the comment, so the direct and prepared paths report the same
-    /// grain for the same clause. A prepared artifact records this same set at
-    /// build time; JSONL additionally declares keys per document.
+    /// Static per format rather than observed per file, so `--where` evaluates a
+    /// declared key at sentence grain even when a file omits it. Prepared artifacts
+    /// record this same set at build time; JSONL additionally declares keys per document.
     #[must_use]
     pub const fn sentence_metadata_keys(self) -> &'static [&'static str] {
         match self {
@@ -138,12 +119,9 @@ pub enum CorpusReadConfig {
     JsonlReading,
     Markdown(MarkdownReaderConfig),
     Conllu,
-    /// Configuration only — the distribution root is a `CorpusSource`
-    /// concern, never part of the read config.
+    /// BCCWJ distribution root; handled outside [`CorpusSource`].
     Bccwj,
-    /// A Soranoha bulk archive. Not an [`InputFormat`]: its reader seeks
-    /// inside one file to reach its members, where every [`InputFormat`]
-    /// reader consumes one `BufRead` stream.
+    /// Soranoha bulk archive requiring a seekable handle rather than a `BufRead` stream.
     Soranoha,
     SoranohaTei,
     Tei,
@@ -166,7 +144,7 @@ impl CorpusReadConfig {
         }
     }
 
-    /// The format this resolved config will read.
+    /// Returns the [`CorpusFormat`] selected by this configuration.
     #[must_use]
     pub fn format(&self) -> CorpusFormat {
         match self {
@@ -212,10 +190,6 @@ impl CorpusReadConfig {
             Self::Markdown(config) => InputFormat::Markdown(config.clone()),
             Self::Conllu => InputFormat::Conllu,
             Self::Tei => InputFormat::Tei,
-            // [`Self::discover`] rejects the Bccwj and Soranoha configs at
-            // construction, so no `CorpusSource` can ever hold one; neither is
-            // an `InputFormat` (BCCWJ is a directory of zips, spec §3.1, and a
-            // Soranoha archive's reader needs a seekable handle).
             Self::Bccwj | Self::Soranoha | Self::SoranohaTei => {
                 #[expect(
                     clippy::unreachable,
@@ -261,17 +235,15 @@ enum SourceLocation {
 }
 
 impl CorpusSource {
-    /// Discover a corpus at `path`: a directory of recursively discovered
-    /// Markdown/CoNLL-U files, or a single file read with the declared config.
+    /// Discovers a corpus at `path`: a directory of recursively discovered files
+    /// for a directory-capable format (Markdown, plain-text, CoNLL-U, or TEI), or
+    /// a single file read under `config` without extension inference.
     ///
-    /// Directory discovery accepts Markdown and CoNLL-U configs and rejects
-    /// every other resolved format before opening any file. Directory entries
-    /// are filtered to the selected format's extensions (case-insensitive) in
-    /// bounded per-directory depth-first order,
-    /// following directory symlinks and excluding sidecars; an empty selection
-    /// is an error, not a silent empty stream. A
-    /// single file is admitted as-is, with no extension inference: the declared
-    /// config is the format.
+    /// Directory entries are filtered to the selected format's extensions
+    /// (case-insensitive) in bounded per-directory depth-first order, following
+    /// directory symlinks and excluding sidecars. Returns an error for empty
+    /// directory selections and for archive/distribution configs (`Bccwj`,
+    /// `Soranoha`, `SoranohaTei`).
     pub fn discover(path: impl AsRef<Path>, config: CorpusReadConfig) -> io::Result<Self> {
         if matches!(
             config,
@@ -315,7 +287,6 @@ impl CorpusSource {
         Ok(Self { location, config })
     }
 
-    /// The resolved reader configuration.
     #[must_use]
     pub fn config(&self) -> &CorpusReadConfig {
         &self.config
@@ -500,12 +471,7 @@ impl Iterator for CorpusRawIter {
                 }
             };
             self.current_path = Some(path.clone());
-            // The shared diagnostics sink is cloned per file so the stream
-            // retains a readable handle while each file's reader writes into the
-            // same underlying `Arc<Mutex<…>>`. For a Markdown source every file
-            // shares one sink; for other formats `None` keeps the reader's
-            // diagnostics path uniform without allocating a sink the caller
-            // cannot read.
+            // Clone the Arc-backed diagnostics sink so all files in a Markdown stream share it.
             let diagnostics = self.diagnostics.clone();
             self.current = Some(stream_input_events(
                 self.input_format.clone(),

@@ -4,11 +4,11 @@ use std::io;
 
 use crate::scope::{ScopeOverflow, ScopeUniverse, Verdict};
 
-/// A scoped direct run's admission counts, at both grains.
+/// Admission counts at both grains for a scoped direct run.
 ///
-/// Every field is a count of events the reader observed. On the direct path
-/// the denominator is not known until the stream ends, so these are read at
-/// completion and never published as a running fraction.
+/// Each field counts events observed by the reader. On the direct path, the
+/// denominator is finalized when the stream ends, so callers read these counts
+/// at completion rather than as a running fraction.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ScopeCounts {
     pub documents: ScopeUniverse,

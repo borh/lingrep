@@ -34,7 +34,7 @@ in
 }
 ```
 
-Use Nix strings for corpus paths. Path literals copy input into the Nix
+Use Nix strings for corpus paths. Nix path literals copy input into the Nix
 store. The unit runs as `lingrep-web`, mounts configured inputs read-only,
 and links corpora and catalogs under `/var/lib/lingrep-web/`. The default
 listener is `127.0.0.1:3000`.
@@ -48,7 +48,6 @@ A second signal bypasses those waits.
 
 Set the mount path without a trailing slash. The browser starts at the
 slash-terminated URL. Keep the prefix when proxying a public subpath.
-
 
 ```nix
 services.lingrep-web.settings.basePath = "/lingrep";
@@ -91,7 +90,7 @@ An oversized preview row keeps its position and links to JSONL.
 depends on the largest matched sentence. A match record has the fields of a
 `ling --json matches` record. Its `left_context` and `right_context` are the
 tokens next to `span`, in order and without an `index`; a context token whose
-`text` equals its `surface` gives only `surface`.
+`text` equals its `surface` includes only `surface`.
 
 ## Configure live analysis for the Sample debugger
 
@@ -110,14 +109,15 @@ Open a match from the Analysis tools page in the Sample debugger. Edit the
 pattern to test its stored tokens, then edit the sentence and check for
 **Matches the corpus configuration**. **Automatic** checks analyzer version,
 model, resources, profile, segmentation, and normalization. Use
-`ling doctor --analyzer-config FILE --corpus ARTIFACT` when they differ.
+`ling doctor --analyzer-config FILE --corpus ARTIFACT` when the configurations
+differ.
 
 For Sudachi or multiple analyzer bundles, see the sample flags in
 `ling serve --help-all`. Without a corpus, **Automatic** selects the first
 configured external analyzer, then Sudachi, then Vibrato. Named selections
 use morphology and one input sentence per nonempty line.
 
-For NixOS set `services.lingrep-web.environment.LINGREP_WEB_SAMPLE_ANALYZER_CONFIG`
+For NixOS, set `services.lingrep-web.environment.LINGREP_WEB_SAMPLE_ANALYZER_CONFIG`
 to the bundle's absolute configuration path. The Sudachi and NFC options
 have corresponding environment variables listed in server help. The unit
 hides home directories. Put the bundle and interpreter in a location that
@@ -175,8 +175,8 @@ for the key, its exact stored string values, or both.
 ```
 
 Use one file per key and distinct key labels within each locale. Invalid
-files stop startup. Labels affect display. Conditions and shareable URLs
-retain the original keys and values.
+files stop startup. Display labels affect the UI only; conditions and
+shareable URLs retain the original keys and values.
 [Packaged labels](../lingrep-web/labels/soranoha-catalog.json)
 
 The capture-key picker of the Analysis tools page uses a companion `ling`
@@ -185,7 +185,7 @@ from the same release. For summaries above the web limits, run
 
 ## Rendered documents
 
-Render with the source and Markdown settings that built the corpus. Use
+Render with the source and Markdown settings used to build the corpus. Use
 the same release as the server. Declare one sidecar per prepared corpus
 through `--reading-sidecar` or the NixOS option.
 
@@ -264,8 +264,8 @@ services.lingrep-web.corpora = {
 ```
 
 In NixOS, `default` becomes `--input`. With only named corpora, attribute-set
-order determines the initial corpus. The initial corpus prepares at
-startup and the others prepare when selected. Set `format` only on a
+order determines the initial corpus. The server prepares the initial corpus at
+startup and prepares the others when selected. Set `format` only on a
 single `default` source. With several sources the server infers each format.
 
 ## Prepared artifacts
@@ -278,11 +278,12 @@ Use `ling corpus inspect --verify` to check component contents.
 
 If the server detects corruption after opening an artifact that it
 prepared beside a declared source, it deletes and rebuilds it once.
-A corrupt replacement fails the corpus until restart. Correct permission
-errors, unsupported versions, and incomplete copies before restarting.
+If the replacement is also corrupt, the server marks the corpus failed until
+restart. Correct permission errors, unsupported versions, and incomplete copies
+before restarting.
 
 Prepare a public Soranoha archive with `ling`, then declare the artifact in
-`corpora`. The BCCWJ importer remains available for a separately supplied
+`corpora`. The BCCWJ importer is also available for a separately supplied
 distribution.
 
 ```sh
@@ -348,8 +349,8 @@ Vibrato samples.
 Section filters are part of the reader identity. The NixOS module
 excludes `references` by default. Standalone serving uses the reader's
 broader default exclusion list. Match the admission settings and use
-`--md-recover-conversion-artifacts` when building an artifact that should
-match one the server prepares from the same Markdown source.
+`--md-recover-conversion-artifacts` when building an artifact to match one that
+the server prepares from the same Markdown source.
 [Markdown admission rules](markdown-corpus-dialect.md)
 
 ## Tuning

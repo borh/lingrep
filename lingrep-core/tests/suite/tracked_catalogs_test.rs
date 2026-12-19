@@ -1,16 +1,4 @@
-//! Every tracked lingrep patterns catalog must compile.
-//!
-//! `patterns/discourse/sentence-final-expressions.lx` sat broken in the tree for an unknown span of time: it
-//! carried a `(?!…)` lookahead the Rust regex crate cannot build, marked
-//! `# FIXME`, and nothing failed because no test compiled it. The catalogs that
-//! *are* covered are covered one file at a time by name, so a new or newly
-//! vendored catalog joins the repository with no coverage at all — which is
-//! exactly how `sfe.lx` arrived (`5600207c`).
-//!
-//! The inventory this uses discovers catalogs instead of naming them, so the
-//! coverage cannot drift behind the tree. It lives in `support::catalogs`
-//! because `catalog_examples.rs` needs the same set, and two discoveries of
-//! one set is two things to keep in step.
+//! Compilation, formatting, expansion, and campaign-metadata checks across every tracked catalog.
 
 use lingrep_core::fsm::{
     CompileLimits, ExpandedDefinitionKind, PatternSource, compile_catalog,
@@ -28,7 +16,6 @@ fn every_tracked_catalog_compiles() {
     let root = repository_root();
     let catalogs = tracked_catalogs();
 
-    // A discovery bug that found nothing would make this test vacuously green.
     assert!(
         catalogs.len() >= 4,
         "expected the shipped catalogs to be discovered, found {catalogs:?}"
@@ -121,18 +108,6 @@ fn formatting_a_tracked_catalog_preserves_its_line_structure() {
     }
 }
 
-/// Every definition in the tree expands to lingrep patterns that compiles on its own.
-///
-/// This is the load-bearing claim of reference expansion, and it is only worth
-/// making against real catalogs: the shapes that break a textual splice —
-/// a quantified fragment, a `test` behind `!`, a `set` behind `in`, a fragment
-/// spanning four hand-indented lines, an intersection operand — are all in the
-/// tree and none of them are in a hand-written fixture. `double-wo.lx` alone
-/// nests references four levels deep under a bounded intersection.
-///
-/// Compiling is the assertion because the output is offered as lingrep patterns: the
-/// browser shows it next to a copy button, so text that does not compile is a
-/// defect and not a rendering choice.
 #[test]
 fn every_tracked_definition_expands_to_compilable_pattern() {
     let mut expanded_definitions = 0;
@@ -159,9 +134,6 @@ fn every_tracked_definition_expands_to_compilable_pattern() {
             .unwrap_or_else(|error| panic!("{name}: expanding {definition}: {error}"));
 
             let Some(expansion) = expansion else {
-                // A lexicon is in `patterns()` and is not a definition this
-                // indexes by that name only when the catalog spells it
-                // differently; anything else absent is a real gap.
                 continue;
             };
             expanded_definitions += 1;
@@ -192,8 +164,6 @@ fn every_tracked_definition_expands_to_compilable_pattern() {
         }
     }
 
-    // A discovery or lookup bug that expanded nothing would make every
-    // assertion above vacuous.
     assert!(
         expanded_definitions > 100,
         "expected the tracked catalogs' patterns to be expanded, saw {expanded_definitions}"
@@ -231,21 +201,6 @@ fn tracked_pattern_execution_attributes_are_pinned() {
     });
 }
 
-/// The stratified performance suite must cover every catalog under `patterns/`.
-///
-/// The roles and regimes themselves live in
-/// [`lingrep_core::testing::catalogs::catalog_campaign_descriptors`], because the
-/// `lingrep-perf` campaign adjudicator reads them too and a second copy would be a
-/// second thing to forget to update. This test is the completeness guard on
-/// that source: it takes the *discovered* set from the tree and fails until a
-/// new catalog is given a role and a regime, so a catalog cannot join the
-/// repository already exempt from every campaign.
-///
-/// The tier rules select catalogs by the regime a change can affect, so a
-/// catalog missing from the suite is silently exempt. That list lived in prose
-/// and drifted: `collexeme.lx` compiles lookaround — one of only four
-/// catalogs that do — and was outside the suite when a lookaround optimization
-/// was measured against it, as were `alternation.lx` and `sfe.lx`.
 #[test]
 fn every_pattern_catalog_has_a_pinned_guardrail_role() {
     let descriptors = catalog_campaign_descriptors();
@@ -262,11 +217,9 @@ fn every_pattern_catalog_has_a_pinned_guardrail_role() {
         .collect();
     assert_eq!(
         discovered, pinned,
-        "a catalog under patterns/ must be given a guardrail role, or it is exempt \
-         from every performance campaign without anyone deciding that"
+        "every catalog under patterns/ must be registered in catalog_campaign_descriptors"
     );
 
-    // A role nobody carries would make the suite an empty selection.
     assert!(
         descriptors
             .iter()
@@ -277,25 +230,15 @@ fn every_pattern_catalog_has_a_pinned_guardrail_role() {
         descriptors
             .iter()
             .all(|descriptor| !descriptor.regimes.is_empty()),
-        "a catalog with no regime is selected by no campaign, which is the silent \
-         exemption this suite exists to prevent"
+        "every registered catalog must declare at least one regime"
     );
     assert!(
         descriptors
             .iter()
             .all(|descriptor| !descriptor.description.trim().is_empty()),
-        "the description is what a human reads when scoping a campaign"
+        "every registered catalog must have a non-empty description"
     );
 
-    // Tags are what a campaign selects on, so the ones with a reliable source
-    // oracle are checked rather than trusted. `Lookaround` matters most: it is
-    // the regime that scoped the 2026-08-18 campaign, and `collexeme` was
-    // outside the suite entirely while a lookaround optimization was measured
-    // against it.
-    //
-    // The oracle is the construct name followed by `(`. A lookaround name is
-    // also legal as a bracketed value — `[text=followed_by]` — which the
-    // trailing parenthesis excludes.
     let root = repository_root();
     for descriptor in &descriptors {
         let source = std::fs::read_to_string(root.join(descriptor.path))
@@ -307,23 +250,21 @@ fn every_pattern_catalog_has_a_pinned_guardrail_role() {
         assert_eq!(
             descriptor.regimes.contains(&RuntimeRegime::Lookaround),
             uses_lookaround,
-            "{}: the Lookaround tag and the catalog's own lookaround constructs disagree",
+            "{}: the Lookaround tag does not match the catalog's lookaround constructs",
             descriptor.path
         );
 
         assert_eq!(
             descriptor.regimes.contains(&RuntimeRegime::SameAs),
             source.contains("same_as("),
-            "{}: the SameAs tag and the catalog's own `same_as` use disagree",
+            "{}: the SameAs tag does not match the catalog's `same_as` use",
             descriptor.path
         );
 
-        // The edge arrow's closing token: unambiguous in the grammar, and not
-        // spellable in a bare value, so its presence is the `where` oracle.
         assert_eq!(
             descriptor.regimes.contains(&RuntimeRegime::Relations),
             source.contains("]->"),
-            "{}: the Relations tag and the catalog's own `where` arrows disagree",
+            "{}: the Relations tag does not match the catalog's `where` arrows",
             descriptor.path
         );
 
@@ -332,30 +273,26 @@ fn every_pattern_catalog_has_a_pinned_guardrail_role() {
                 .regimes
                 .contains(&RuntimeRegime::EnhancedRelations),
             source.contains("-[enhanced "),
-            "{}: the EnhancedRelations tag and the catalog's enhanced edge constraints disagree",
+            "{}: the EnhancedRelations tag does not match the catalog's enhanced edge constraints",
             descriptor.path
         );
 
         assert_eq!(
             descriptor.regimes.contains(&RuntimeRegime::PolicyProgram),
             source.lines().any(|line| line.trim_end() == "policy"),
-            "{}: the PolicyProgram tag and the catalog's own policy block disagree",
+            "{}: the PolicyProgram tag does not match the catalog's policy block",
             descriptor.path
         );
 
-        // A `transform:` annotation starts its own line, and the key cannot be
-        // a bare value, so the line prefix is the oracle.
         assert_eq!(
             descriptor.regimes.contains(&RuntimeRegime::RecordTransform),
             source
                 .lines()
                 .any(|line| line.trim_start().starts_with("transform:")),
-            "{}: the RecordTransform tag and the catalog's own transform list disagree",
+            "{}: the RecordTransform tag does not match the catalog's transform list",
             descriptor.path
         );
 
-        // `{` alone would match a set literal or a policy `terminal: {…}`; a
-        // quantifier is the only place a digit follows the brace immediately.
         let bytes = source.as_bytes();
         let uses_bounded_repeat = bytes.iter().enumerate().any(|(index, byte)| {
             *byte == b'{' && bytes.get(index + 1).is_some_and(u8::is_ascii_digit)
@@ -363,18 +300,12 @@ fn every_pattern_catalog_has_a_pinned_guardrail_role() {
         assert_eq!(
             descriptor.regimes.contains(&RuntimeRegime::BoundedRepeat),
             uses_bounded_repeat,
-            "{}: the BoundedRepeat tag and the catalog's own `{{n,m}}` use disagree",
+            "{}: the BoundedRepeat tag does not match the catalog's `{{n,m}}` use",
             descriptor.path
         );
     }
 }
 
-/// A campaign scoped to one regime must select exactly the catalogs that
-/// exercise it, by set membership rather than by matching prose.
-///
-/// The tier rules give an affected catalog three paired blocks and everything
-/// else a single screen pair, so a selection that is one catalog wrong is a
-/// campaign that is one catalog under- or over-measured.
 #[test]
 fn a_regime_scoped_campaign_selects_exactly_the_catalogs_that_exercise_it() {
     let descriptors = catalog_campaign_descriptors();
@@ -400,8 +331,6 @@ fn a_regime_scoped_campaign_selects_exactly_the_catalogs_that_exercise_it() {
         insta::assert_snapshot!(selections);
     });
 
-    // A campaign naming several regimes takes the union, and a catalog in two
-    // of them is selected once.
     let union: BTreeSet<&str> = selected(&[RuntimeRegime::Lookaround])
         .into_iter()
         .chain(selected(&[RuntimeRegime::Capture]))
@@ -411,9 +340,6 @@ fn a_regime_scoped_campaign_selects_exactly_the_catalogs_that_exercise_it() {
         union.into_iter().collect::<Vec<_>>()
     );
 
-    // A regime nothing exercises selects nothing rather than everything, which
-    // is the direction that fails a campaign loudly instead of silently
-    // measuring the whole suite.
     assert!(selected(&[]).is_empty());
 }
 

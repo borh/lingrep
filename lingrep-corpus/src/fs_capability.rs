@@ -68,7 +68,7 @@ pub(crate) const UNSUPPORTED_RENAME_ERRNOS: &[i32] =
 pub(crate) const UNSUPPORTED_RENAME_ERRNOS: &[i32] =
     &[libc::ENOSYS, libc::EINVAL, libc::EOPNOTSUPP];
 
-// macOS reports a vnode operation a filesystem lacks as ENOTSUP (autofs returns it for symlink).
+// macOS reports a vnode operation that a filesystem lacks as ENOTSUP (autofs returns it for symlink).
 #[cfg(target_os = "macos")]
 const UNSUPPORTED_SYMLINK_ERRNOS: &[i32] = &[
     libc::EPERM,
@@ -180,8 +180,8 @@ pub fn persist_noclobber(file: tempfile::NamedTempFile, to: &Path) -> io::Result
 }
 
 /// Creates the temporary file that [`persist_noclobber`] will publish as `to`, in `to`'s
-/// directory so the two share a filesystem. On Unix the umask decides its mode, as it would
-/// for a file created at `to`.
+/// directory so the two share a filesystem. On Unix, the process umask determines its mode,
+/// matching a file created directly at `to`.
 pub fn stage_noclobber(to: &Path) -> io::Result<tempfile::NamedTempFile> {
     let parent = to
         .parent()
@@ -256,10 +256,10 @@ struct NoClobberUnsupported {
     source: io::Error,
 }
 
-/// Creates and removes a symbolic link in `directory`.
+/// Creates and removes a symbolic link in `directory` to test symlink support.
 ///
-/// When [`Capability::SymbolicLinks`] reports the error as unsupported, the directory's
-/// filesystem cannot hold the links a caller is about to create there.
+/// An error matching [`Capability::SymbolicLinks`] indicates that the
+/// filesystem does not support symbolic links.
 pub fn probe_symbolic_links(directory: &Path) -> io::Result<()> {
     probe_symbolic_links_with(&System, directory)
 }
@@ -288,7 +288,7 @@ pub(crate) async fn enable_wal_without_shared_memory(
 }
 
 /// Checkpoints a database set up by [`enable_wal_without_shared_memory`] and returns it to
-/// rollback-journal mode, closing `connection`; `options` reopen the same database.
+/// rollback-journal mode, closing `connection`; `options` reopens the same database.
 ///
 /// The journal-mode change rewrites the header through a rollback journal, and SQLite fails
 /// that write with `SQLITE_READONLY_DBMOVED` when the file's inode number differs from the
@@ -753,7 +753,7 @@ mod tests {
     }
 
     #[test]
-    fn when_exclusive_creation_also_fails_persisting_names_the_reason_and_a_remedy() {
+    fn when_exclusive_creation_also_fails_persisting_reports_the_reason_and_a_remedy() {
         for errno in [libc::EACCES, libc::EIO, libc::EROFS] {
             let directory = tempfile::tempdir().unwrap();
             let destination = directory.path().join("report.json");

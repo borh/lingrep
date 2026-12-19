@@ -36,7 +36,7 @@ development shell from the repository root.
 ## Tokenize and analyze sentences in Python
 
 Each input to `Tokenizer.pipe` is one sentence of at most 1 MiB of UTF-8.
-Results arrive in input order.
+The iterator yields results in input order.
 
 ```python
 from lingrep import Tokenizer
@@ -157,10 +157,10 @@ print(totals)
 
 Each key is a tuple of strings in catalog order. Pass
 `keys={"word": ("text",)}` to accept only rows with that pattern and
-projection. The final event checks coverage, record counts and whether
-every match contributed to a group. Discard intermediate results if
-iteration fails. The [gravity example](gravity-analysis.md) joins several
-patterns in SQLite and supplies a reducer for overlapping match spans.
+projection. At the final `complete` event, `read_counts` checks coverage,
+record counts, and whether every match contributed to a group. Discard
+intermediate results if iteration fails. The [gravity example](gravity-analysis.md)
+joins several patterns in SQLite and supplies a reducer for overlapping match spans.
 
 For a saved match stream or a summary whose definitions and provenance you
 need, iterate over `lingrep.read_export(source)`. It yields pairs of event type
@@ -239,7 +239,7 @@ counts and, by default, sampled corpora.
 For [raw matches](cli-usage-guide.md#inspect-candidate-spans-and-successful-matches),
 pass `raw_matches=True` to `ling.search`. The options `candidates=True`,
 `witnesses=True` and `derivations=True` each enable raw matches.
-Derivations also enable witnesses. Add `evidence=True` for context or
+The `derivations=True` option also enables witnesses. Add `evidence=True` for context or
 `opportunities=("masenka", "question")` for counts in
 `results.completion["opportunities"]`.
 
@@ -346,12 +346,13 @@ tokens = sentences.with_columns(tokens=tokenize(
 ))
 ```
 
-Omit `attributes` for a list of surfaces. Supplying it gives one struct per
-token. With a PyArrow version that supports string views, token and match
-structs are converted to Polars in batches through Arrow. The `char_start` and
-`char_end` fields are half-open Python string offsets into that row's sentence. `matches` accepts a pattern string, a `Query` or a
+Omit `attributes` for a list of surfaces. Pass `attributes` to return one
+struct per token. With a PyArrow version that supports string views, token and
+match structs are converted to Polars in batches through Arrow. The `char_start`
+and `char_end` fields are half-open Python string offsets into that row's
+sentence. The `matches` expression accepts a pattern string, a `Query`, or a
 `CompiledQuery`, compiles once for the expression, and analyzes only the
-attributes that the query reads. Spans are `{start, end}` structs of `UInt32`.
+attributes that the query reads. Each span is a `{start, end}` struct of `UInt32`.
 
 Each match includes the pattern, token and character spans, captures and lexical
 identity. The `interpretations_json` and `graph_bindings_json` fields contain

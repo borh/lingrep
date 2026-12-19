@@ -87,9 +87,6 @@ fn sudachi_profile_schemas_are_canonical_and_closed() {
     );
 }
 
-/// Sudachi analysis identity moves only by a deliberate edit: a new
-/// `SUDACHI_REVISION`, adapter or mapping revision, or edition label. When
-/// that edit is intended, replace this literal.
 #[test]
 fn sudachi_semantic_identity_is_pinned() {
     let identity = config(
@@ -308,8 +305,6 @@ fn surface_forms(analyzed: &AnalyzedInput, surface_ordinal: AttributeOrdinal) ->
         .collect()
 }
 
-/// The resource files compiled into `sudachi` and the pinned resource
-/// directory give one analysis identity and the same tokens.
 #[test]
 #[ignore = "requires LINGREP_SUDACHI_RESOURCES and LINGREP_SUDACHI_DICT_CORE"]
 fn built_in_resources_match_the_pinned_resource_directory() {
@@ -567,11 +562,6 @@ fn long_sudachi_input_keeps_one_sentence_and_complete_source_alignment() {
     }
 }
 
-/// Sudachi reads the folded view of each sentence: an ideographic variation
-/// selector, half-width katakana, a decomposed kana and U+FF5E no longer split
-/// a word, and U+FA5C stays in 臭氣, which SudachiDict lists with it. Each
-/// token's `surface` is the exact source it covers and `text` is that
-/// surface's folded key.
 #[test]
 #[ignore = "requires LINGREP_SUDACHI_RESOURCES and LINGREP_SUDACHI_DICT_CORE"]
 fn sudachi_tokens_carry_the_exact_surface_and_its_folded_key() {

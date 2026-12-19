@@ -41,7 +41,7 @@ correctness is the main risk. Characterize and test:
 - rejection of obsolete artifacts with a documented rebuild path.
 
 Trust weakening, concurrency, unsafe code, and caching or freshness changes do
-not qualify for this fast path even when a local benchmark shows a large gain.
+not qualify for Tier 1 even when a local benchmark shows a large gain.
 
 ### Count pipeline work in one CLI process
 
@@ -62,21 +62,22 @@ cat "$report_dir/work.json"
 Use `--corpus` with a prepared artifact to measure V1 decoding. The projected
 column count sums physical source columns across blocks. String and UTF-8 byte
 counts cover dictionary values materialized during decoding, including set
-members. Candidate copies count whole clones. Slot and history counts also
-include copies for deduplication. Graph lookups count child and enhanced
-adjacency queries. JSON reuse counts tokens emitted from cached encodings.
+members. The candidate-copy counter counts whole clones. The slot and history
+counters also include copies for deduplication. The graph-lookup counter counts
+child and enhanced adjacency queries. The JSON-reuse counter counts tokens
+emitted from cached encodings.
 
 Policy counters distinguish matches moved into the result from matches and
 components cloned for publication. Each summary value lookup counts as
 either an insertion (`summary_values_interned`) or a hit
-(`summary_values_reused`). Expanding a key converts a compact group to text.
+(`summary_values_reused`). Key expansion converts a compact group to text.
 `window_partial_keys` counts unranked keys carried across a symbol table
 rollover. `window_rows_materialized` counts named result rows, including rows
 sent to callbacks. Spill counters cover records encoded
 and decoded in both fixed-width window files and sorted count runs, including
 compaction.
 
-Totals include work across workers, retries and speculative execution. Use a
+The reported totals include work across workers, retries, and speculative execution. Use a
 default build for timing. It omits the counters and ignores
 `LINGREP_PIPELINE_WORK`.
 
@@ -84,7 +85,7 @@ For sorted count runs, `spill_runs` includes both initial and merged runs.
 `spill_merges` counts merged runs, `spill_run_bytes` sums their compressed
 bytes and those of the initial runs, and `spill_peak_pending_keys` records
 the largest pending key count in any one buffer. `postings_directory_heap_bytes`
-counts heap storage for the directory index each time a corpus opens.
+counts heap storage for the directory index each time a corpus is opened.
 It excludes mapped pages.
 
 ### Compare prepared queries on Linux
@@ -175,12 +176,12 @@ The production defaults are:
 | `max_tokenized_bytes` | 32 MiB | estimated `TokenInfo` inline storage plus owned string capacity in one sentence or physical match batch |
 
 A pretokenized JSONL reader applies `max_tokenized_bytes` first to the encoded
-record and again to decoded estimated residency. An oversized raw record fails
-before tokenization. Sources that already own the complete raw sentence report
-its exact byte length. A bounded reader that stops early reports only the
+record and again to the estimated decoded residency. An oversized raw record is
+rejected before tokenization. Sources that already own the complete raw sentence
+report its exact byte length. A bounded reader that stops early reports only the
 proved lower bound, normally `max_sentence_bytes + 1`; it does not drain the
 record merely to produce an exact diagnostic. A tokenized sentence that alone
-exceeds the residency cap fails rather than being split, because splitting
+exceeds the residency cap is rejected rather than split, because splitting
 would change morphological and lingrep patterns semantics.
 
 Physical resource batches are controlled by `--batch-sentences` and
@@ -242,8 +243,8 @@ verification is reported as `blake3_matches`.
 
 Cancellation is cooperative at safe execution/publication boundaries.
 `RunOutcome::Cancelled` reports only fully published logical batches; callers
-must discard any partial later sink state. Matcher and sentence-final emit no
-aggregate output or newly completed artifact after cancellation. SIGINT exits
+must discard any partial later sink state. The matcher and sentence-final paths
+emit no aggregate output or newly completed artifact after cancellation. SIGINT exits
 130, SIGTERM exits 143, and non-signal programmatic cancellation exits 1.
 Artifact creation publishes its private temporary directory only after a completed
 run.
@@ -289,7 +290,7 @@ block log-ratios; qualification requires an upper wall-time ratio of at most
 The output directory must not exist. It retains plans, metrics and logs;
 private inputs and built artifacts are removed after each run. If service
 termination cannot be verified, the run directory is retained and reported.
-After retaining any evidence you need, delete the output directory to reclaim
+After retaining the evidence that you need, delete the output directory to reclaim
 its space. Choose the sample size before running; an inconclusive result does
 not authorize extending the same campaign until it passes.
 
@@ -317,7 +318,7 @@ For the UD agreement check, build a separate prepared corpus from six
 individually named copies of the same English EWT input. Use that artifact
 for `patterns/processing/english-agreement.lx` in both the calibration and
 the comparison. Seal 16 balanced calibration blocks with `--ladder 16`
-and `--calibration-wall-tolerance-pct 2`. Repeating the input lengthens
+and `--calibration-wall-tolerance-pct 2`. This repetition lengthens
 the timing sample without increasing linguistic coverage.
 
 On Linux, peak RSS includes resident pages of the executable. If identical
@@ -334,9 +335,10 @@ directories before reboot and preserve the sealed paths for verification.
 executes that many untimed runs of each arm with the measured command,
 environment and affinity. Warm-up receipts remain under `warmups/` and do
 not enter estimates or block counts. A failed warm-up stops the run.
-Resuming unfinished work repeats both arms' warm-ups and labels their receipts
-`resumed-warmup`; resuming completed work does nothing. Campaigns without a
-sealed warm-up count must be declared again before running.
+When unfinished work is resumed, `run` repeats both arms' warm-ups and labels
+their receipts `resumed-warmup`; when completed work is resumed, no additional
+runs occur. Campaigns without a sealed warm-up count must be declared again
+before running.
 
 When declaring a comparison, pass `--calibration /path/to/calibration/campaign.json`
 to `new` or `lingrep-perf declare`. The comparison seals that calibration's
@@ -383,14 +385,15 @@ harness above for enforced-memory qualification. A Linux VM on a Mac measures
 the Linux guest, not the Darwin binary.
 
 Keep the evidence directory on disk. Temporary query output is removed after
-each run, including interrupted runs. Retain the receipts you need, then delete
-the campaign directory to reclaim its frozen binaries, measurements and logs.
+each run, including interrupted runs. Retain the receipts that you need, then
+delete the campaign directory to reclaim its frozen binaries, measurements, and
+logs.
 
 ## Compare Japanese tokenizers
 
 Compare token boundaries before comparing speed. In the Akutagawa sample,
-MeCab and fugashi agreed with Vibrato on nearly every line. Sudachi mode C
-differed on more lines.
+MeCab and fugashi matched Vibrato's token boundaries on nearly every line, while
+Sudachi mode C differed on more lines.
 
 ## Profile CPU time
 
@@ -405,7 +408,7 @@ just profile --tokens 1509815 -- summarize --patterns patterns/discourse/sentenc
 The command pins timing, hardware counters, and CPU sampling to one core
 (`--cpu`) and runs them separately. The default build uses the release profile
 with line tables and frame pointers. Use `--call-graph dwarf` for a supplied
-binary without frame pointers. Samples cover user-space CPU time.
+binary without frame pointers. The recorded samples cover user-space CPU time.
 
 The throughput calculation uses `--tokens` when supplied or the JSON
 completion record’s `tokens_scanned`. Compare the result with the
@@ -441,7 +444,8 @@ from `vm_stat`. The `footprint` swapped column combines compressed and swapped
 memory; these tools do not separate those quantities per process. On Linux,
 the snapshot retains process `status` and `smaps_rollup` plus host `meminfo`.
 Probe errors remain in `snapshot.json`; unavailable values are not zeroes.
-Snapshots are sequential observations, not peaks or enforced-capacity tests.
+These snapshots record sequential observations; they do not measure peak memory
+or enforce a capacity limit.
 
 Check access against the target process first; permissions can prevent
 attachment. `xctrace` requires full Xcode; Command Line Tools alone do not

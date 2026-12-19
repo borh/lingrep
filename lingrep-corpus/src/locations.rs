@@ -23,11 +23,9 @@ const RECORD_LEN: u64 = 24;
 const BLOCK_ENTRY_LEN: u64 = 56;
 const DOCUMENT_ENTRY_LEN: u64 = 56;
 const RECORDS_PER_BLOCK: u64 = 1024;
-/// The buffered size of one complete checksum block.
 const BLOCK_LEN: usize = (RECORDS_PER_BLOCK * RECORD_LEN) as usize;
 const DOCUMENT_SCRATCH_HEADER_LEN: usize = 48;
 
-/// Streaming writer for the authoritative dense sentence-location relation.
 pub(crate) struct LocationWriter {
     file: File,
     sentence_count: u64,
@@ -41,14 +39,6 @@ pub(crate) struct LocationWriter {
     target_counts: BudgetedScratch,
     blocks: BudgetedScratch,
     block_count: u64,
-    /// The records of the block being filled, held until it is complete.
-    ///
-    /// Writing each 24-byte record directly costs one `write(2)` per sentence,
-    /// measured at 2.65 µs each: 1.39 s of a `corpus build` over 523,883
-    /// sentences. A block is the checksum unit already, so buffering one
-    /// costs 24 KiB and makes both the write and the hash happen once per 1024
-    /// records instead of once per record. The bytes and the checksum are unchanged: BLAKE3
-    /// over a concatenation is the same value as BLAKE3 fed the pieces.
     current_block: Vec<u8>,
 }
 
@@ -59,7 +49,6 @@ struct DocumentEntry {
     source_name: Arc<str>,
 }
 
-/// One document stored in the dense location directory.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct LocationDocument {
     pub(crate) document_id: DocumentId,
@@ -77,7 +66,6 @@ struct BlockEntry {
     checksum: [u8; 32],
 }
 
-/// Memory-mapped, bounded random-access view of `locations.v1`.
 pub(crate) struct MappedLocations {
     map: Mmap,
     sentence_count: u64,
@@ -86,15 +74,12 @@ pub(crate) struct MappedLocations {
     documents_offset: u64,
     strings_offset: u64,
     directory_checksum: [u8; 32],
-    /// A set bit means the immutable block has canonical record offsets and
-    /// a valid payload checksum. Explicit verification always rechecks both.
-    /// Relaxed ordering suffices because no data is published with the bit.
-    /// Concurrent readers can only repeat the same check.
+    /// Bitset of blocks whose payload checksum passed; Relaxed ordering suffices
+    /// because the mapping is immutable and concurrent readers only repeat the check.
     verified_blocks: Box<[AtomicU64]>,
 }
 
 impl LocationWriter {
-    /// Creates a new location component, writing records as they arrive.
     pub(crate) fn create(path: &Path, temp_budget: Arc<TempBudget>) -> Result<Self, CorpusError> {
         let documents =
             BudgetedScratch::create(&scratch_path(path, ".documents.scratch"), &temp_budget)?;
@@ -206,7 +191,6 @@ impl LocationWriter {
         Ok(target_multiplicity)
     }
 
-    /// Appends the next contiguous corpus sentence location.
     pub(crate) fn append(&mut self, location: &SentenceLocation) -> Result<(), CorpusError> {
         if location.corpus_sentence_ordinal != self.sentence_count {
             return Err(invalid(
@@ -323,7 +307,6 @@ impl LocationWriter {
         Ok(())
     }
 
-    /// Finalizes the location table and its header.
     pub(crate) fn finish(mut self, analysis: AnalysisIdentity) -> Result<(), CorpusError> {
         self.finish_block()?;
         let blocks_offset = self.file.stream_position()?;
@@ -417,7 +400,6 @@ impl LocationWriter {
         Ok(())
     }
 
-    /// Writes the buffered block and records its directory entry.
     fn finish_block(&mut self) -> Result<(), CorpusError> {
         if self.current_block.is_empty() {
             return Ok(());
@@ -442,7 +424,6 @@ impl LocationWriter {
 }
 
 impl MappedLocations {
-    /// Opens a location relation after constant-size header and extent validation.
     #[deny(clippy::as_conversions, clippy::indexing_slicing)]
     pub(crate) fn open(
         path: &Path,
@@ -529,20 +510,14 @@ impl MappedLocations {
         })
     }
 
-    /// Returns the number of addressable sentences.
     pub(crate) fn sentence_count(&self) -> u64 {
         self.sentence_count
     }
 
-    /// Returns the number of documents in the dense document table.
     pub(crate) fn document_count(&self) -> u64 {
         self.document_count
     }
 
-    /// Reports whether this mapping has already checked `block_ordinal`.
-    ///
-    /// A block ordinal past the bitmap reads as unverified, so an out-of-range
-    /// value costs a hash rather than skipping one.
     fn block_already_verified(&self, block_ordinal: u64) -> bool {
         let index = usize::try_from(block_ordinal / 64).ok();
         let bit = 1_u64 << (block_ordinal % 64);
@@ -551,7 +526,6 @@ impl MappedLocations {
             .is_some_and(|word| word.load(Ordering::Relaxed) & bit != 0)
     }
 
-    /// Records that `block_ordinal` passed its payload checksum.
     fn mark_block_verified(&self, block_ordinal: u64) {
         let bit = 1_u64 << (block_ordinal % 64);
         if let Some(word) = usize::try_from(block_ordinal / 64)
@@ -562,7 +536,6 @@ impl MappedLocations {
         }
     }
 
-    /// Returns one authoritative sentence location by corpus ordinal.
     pub(crate) fn sentence(&self, ordinal: u64) -> Result<SentenceLocation, CorpusError> {
         self.sentence_after(ordinal, None)
     }
@@ -575,8 +548,6 @@ impl MappedLocations {
         Ok(locations)
     }
 
-    /// Reads one sentence's location, sharing the source name of `previous`
-    /// when both sentences belong to the same document.
     fn sentence_after(
         &self,
         ordinal: u64,
@@ -641,7 +612,6 @@ impl MappedLocations {
         Ok(payload)
     }
 
-    /// Looks up a logical document name by its stable document ID.
     pub(crate) fn document_name(&self, document_id: DocumentId) -> Result<&str, CorpusError> {
         let entry = self.document_entry_for_id(document_id)?;
         if entry.name_offset < self.strings_offset {
@@ -655,7 +625,6 @@ impl MappedLocations {
         self.document(self.document_entry_for_id(id)?.document_ordinal)
     }
 
-    /// Returns one stored document by zero-based document ordinal.
     pub(crate) fn document(&self, ordinal: u64) -> Result<LocationDocument, CorpusError> {
         let entry = self.document_entry(ordinal)?;
         if entry.document_ordinal != ordinal {
@@ -680,10 +649,6 @@ impl MappedLocations {
         })
     }
 
-    /// Fully verifies directory, source-name, and lazy block checksums.
-    ///
-    /// Unlike [`Self::open`], this scans the mapped relation and is therefore intended for
-    /// explicit artifact verification rather than the matching hot path.
     pub(crate) fn verify_integrity(&self) -> Result<(), CorpusError> {
         let file_len = checked_u64(self.map.len())?;
         let directory = self.range(

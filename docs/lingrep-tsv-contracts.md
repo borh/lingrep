@@ -1,10 +1,10 @@
 # `ling` TSV contracts
 
-All TSV projections are UTF-8, headerless, and terminated by LF. Fields use
-RFC-4180-style quoting when they contain TAB, LF, CR, or `"`; embedded quotes
-are doubled. Rows never contain terminal styling. If stdout is closed, `ling` exits with a
-nonzero status and writes no diagnostic; the rows read are not complete
-evidence.
+All TSV projections are UTF-8, headerless, and terminated by LF. Each field
+uses RFC-4180-style quoting when it contains TAB, LF, CR, or `"`; embedded
+quotes are doubled. No row contains terminal styling. If stdout is closed,
+`ling` exits with a nonzero status and writes no diagnostic; the rows read are
+not complete evidence.
 
 <!-- BEGIN GENERATED TSV CONTRACTS -->
 | Contract | Command | Columns in order | Ordering | Coverage |
@@ -18,9 +18,9 @@ evidence.
 <!-- END GENERATED TSV CONTRACTS -->
 
 In `ling tokenize --tsv`, the sixth column, `orth`, contains the source
-spelling from `surface` when available. It falls back to `text` and is empty
-when neither attribute is available. Use `attributes.text` in JSONL for the
-match key.
+spelling from `surface` when available. When `surface` is absent, `orth` falls
+back to `text`, and is empty when neither attribute is available. Use
+`attributes.text` in JSONL for the match key.
 
 For a projected key, the TSV `group` field is a compact JSON object whose
 properties retain authored projection order. `lingrep.query/v2` JSONL

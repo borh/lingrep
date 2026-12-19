@@ -16,7 +16,7 @@ one sentence.
 
 **document**: a source unit with its own metadata and counts.
 A JSONL file can hold one document per line, and a Soranoha archive holds
-one document per work. The Question page groups these matches by work.
+one document per work. The Question page groups matches by work.
 
 **section**: a label assigned to a sentence. Markdown readers use heading
 classes as section labels. A sentence can carry several labels.
@@ -52,8 +52,9 @@ when the name also refers to a newer analysis.
 Fragments and sets are reusable definitions that publish no matches.
 
 **catalog**: the definitions that are compiled together, usually one `.lx`
-file. References resolve inside one catalog. `--pattern TEXT` accepts an
-expression or an inline catalog with at least one public pattern.
+file. Pattern and fragment references resolve within a single catalog.
+`--pattern TEXT` accepts an expression or an inline catalog with at least one
+public pattern.
 
 **example**: a sentence listed under a definition's `examples:` annotation
 as an expected match. Check it with `ling check --verify-examples`.
@@ -70,7 +71,8 @@ The CLI option `--pattern-filter` selects definitions.
 **question**: a catalog with optional corpus, scope, and match selection.
 Use `ling question run` to answer a [saved question](cli-usage-guide.md#saved-questions).
 The Question library in Analysis tools stores the catalog source and corpus
-digest in the browser. Supply the scope and overlap policy when reusing it.
+digest in the browser. Supply the scope and overlap policy when reusing a
+library entry.
 
 **run**: one execution of a question over a corpus. A run writes one
 result. The Search button of the Question page and the Search corpus
@@ -84,17 +86,17 @@ with its captures and bindings.
 Use `--raw-matches` to see matches before the catalog's policy is applied.
 The Analysis tools page retains a bounded number of matches per pattern,
 and its corpus counts are exact. The `--align-hits` flag of
-`ling matches` calls a match a hit.
+`ling matches` uses the term "hit" for a match.
 
-**occurrence**: a match as a unit of counting. The place that reports a
-count states the unit.
+**occurrence**: a match as a unit of counting. Each command or view that
+reports a count states the unit.
 Example: `ling diff --level span` treats two records with the same span as
 one occurrence, and `--level roles` compares the tokens of their captures;
 `ling mine` counts overlapping occurrences.
 
 **entry**: one row of counts for a pattern and a grouping key, such as a
-lemma or a matched surface. `ling summarize` calls
-an entry a group.
+lemma or a matched surface. `ling summarize` uses the term "group" for an
+entry.
 
 **count table**: a `.lingtable` that stores, for one catalog over one
 artifact, the count of every entry in every document.

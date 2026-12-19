@@ -7,8 +7,7 @@ use std::{io, ops::Range, sync::Arc};
 
 use crate::{Admission, DocumentTotals, TooManyValues};
 
-// The first occurrence of a value gives its stable order even if its document
-// is excluded from the query. Gaps are harmless. Missing values always sort last.
+// Missing values sort after all present values.
 const MISSING: u64 = u64::MAX;
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 struct Occurrence {
@@ -110,8 +109,8 @@ impl MetadataIndex {
         Arc::clone(&self.budget)
     }
 
-    /// Reorders memberships by sentence, resolving every repeated list member
-    /// to its first occurrence. Uses the fan-in selected for the scan.
+    /// Reorders memberships by sentence using `merge_fan_in`, assigning every
+    /// repeated value to its first-occurrence slot.
     pub fn into_sentence_tally(self, merge_fan_in: usize) -> io::Result<MetadataTally> {
         self.into_tally(merge_fan_in, |row| {
             (row.start < row.end).then(|| (row.start, row.end - 1))
@@ -156,7 +155,7 @@ impl MetadataIndex {
                 previous = Some(label);
             }
             if let Some((first, last)) = range {
-                // Multiple occurrences in a list coalesce into one membership.
+                // SortedRunCounts coalesces duplicate (first, last, slot) keys from repeated list entries.
                 memberships.add(Membership { first, last, slot }, 1)?;
             }
         }
@@ -187,8 +186,7 @@ enum Metric {
     Pattern(u64, PatternMetric),
 }
 
-/// Combines weights by pattern within one sentence or document. Each nonzero
-/// pattern contributes one matching unit regardless of the number of groups.
+/// Sums nonzero weights per pattern using `scratch` for sorting.
 pub fn weighted_pattern_counts(
     scratch: &mut Vec<(u64, usize)>,
     matches: impl Iterator<Item = (u64, usize)>,

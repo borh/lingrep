@@ -32,45 +32,26 @@ pub fn create_tokenizer(dict_data: &[u8]) -> Result<Tokenizer, PipelineError> {
 
 /// Construct a tokenizer directly from a dictionary path.
 ///
-/// Dispatch is on the `.zst` suffix alone. No other extension is inspected and
-/// no directory is searched for a dictionary inside it: anything not ending
-/// `.zst` is memory-mapped as an uncompressed dictionary file, whatever it is
-/// named, and is rejected on its contents rather than on its name.
+/// Paths ending in `.zst` are loaded via `Dictionary::from_zstd` with
+/// `CacheStrategy::GlobalCache`; all other paths are memory-mapped as
+/// uncompressed dictionaries via `Dictionary::from_path` with
+/// `LoadMode::TrustCache`. Directories are not searched.
 ///
-/// Trust-boundary contract: every failure is surfaced as
-/// `Err(PipelineError::Dictionary(..))` rather than a panic, and callers on the trust
-/// boundary must propagate this with `?` — but unlike [`load_dictionary_data`],
-/// both branches here also trade validation for speed against a cache keyed on
-/// *file metadata*, never on content. The key is `dev`, `ino`, `size`, `mtime`,
-/// and `mtime_nsec` (`vibrato_rkyv::dictionary::compute_metadata_hash`). The
-/// two branches trade differently.
+/// Every failure returns `Err(PipelineError::Dictionary(..))` rather than
+/// panicking. Unlike [`load_dictionary_data`], both branches key caches on
+/// file metadata (`dev`, `ino`, `size`, `mtime`, `mtime_nsec` via
+/// `vibrato_rkyv::dictionary::compute_metadata_hash`) rather than content:
 ///
-/// The `.zst` branch (`Dictionary::from_zstd` with `CacheStrategy::GlobalCache`)
-/// keys a *decompressed copy* in the user cache directory
-/// (`~/.cache/vibrato-rkyv/<metadata-hash>.dic` on Linux) on the metadata of the
-/// compressed file. The first load decompresses, fsyncs, fully validates, and
-/// persists roughly 1.31 GB there; later loads reuse it. A `.zst` replaced in
-/// place with identical metadata therefore serves the *stale* decompressed copy.
+/// - The `.zst` branch persists a decompressed copy under
+///   `~/.cache/vibrato-rkyv/<metadata-hash>.dic`. Replacing a `.zst` file in
+///   place with identical metadata returns the stale decompressed copy.
+/// - The non-`.zst` branch writes a `<metadata-hash>.sha256` marker after
+///   full rkyv validation and skips validation (`access_unchecked`) on later
+///   loads when that marker is present (an upstream TOCTOU exposure).
 ///
-/// The non-`.zst` branch (`Dictionary::from_path` with `LoadMode::TrustCache`)
-/// maps exactly the path it was given, so nothing stale is served. Its exposure
-/// is validation instead: a zero-length proof file named from that metadata
-/// (`<metadata-hash>.sha256`, looked up first in a `.cache` sibling of the
-/// dictionary and then in the user cache directory) makes the load take
-/// `access_unchecked` rather than the checked `access` — skipping rkyv
-/// validation of memory-mapped bytes. Only the magic number is still read from
-/// the file itself. Upstream documents this as a time-of-check-to-time-of-use
-/// exposure. Absent a proof file the load validates fully and then writes one.
-///
-/// Neither exposure occurs in this project's supported workflow, where the
-/// dictionary is a read-only `/nix/store` path: it cannot be replaced in place
-/// by the user running the pipeline, and concurrently live store paths hold
-/// distinct inodes. The argument is narrower than it looks. Nix canonicalises
-/// store mtimes to 1, so for such a path `mtime` and `mtime_nsec` contribute no
-/// entropy and the key degenerates to `(dev, ino, size)`; a collected store path
-/// whose inode is later reused at an identical size would collide. The
-/// load-bearing property is that the store is read-only, not content addressing
-/// — an ordinary input-addressed derivation output is not content-addressed.
+/// Read-only `/nix/store` dictionary paths cannot be replaced in place while
+/// live. Nix canonicalizes store mtimes to `1`, so the metadata key reduces
+/// to `(dev, ino, size)` for store paths.
 pub fn create_tokenizer_from_path(dict_path: &str) -> Result<Tokenizer, PipelineError> {
     let dict = if dict_path.ends_with(".zst") {
         Dictionary::from_zstd(
@@ -96,28 +77,25 @@ pub fn create_tokenizer_from_path(dict_path: &str) -> Result<Tokenizer, Pipeline
         .map_err(|error| PipelineError::Dictionary(format!("Failed to create tokenizer: {error}")))
 }
 
-/// A dictionary's identity digest: blake3 over its *decompressed* bytes.
+/// Computes a dictionary's identity digest: BLAKE3 over its decompressed bytes.
 ///
-/// This is the `resource_manifest_digest` a Vibrato [`AnalyzerDescriptor`]
-/// carries, so it reaches every prepared artifact's analysis identity. Its
-/// definition is therefore fixed: blake3 of exactly the bytes
-/// [`load_dictionary_data`] returns, whatever it costs to obtain them.
+/// This digest is stored as `resource_manifest_digest` in a Vibrato
+/// [`AnalyzerDescriptor`] and feeds every prepared artifact's analysis
+/// identity, so it matches the BLAKE3 digest of the bytes returned by
+/// [`load_dictionary_data`].
 ///
 /// [`AnalyzerDescriptor`]: crate::analysis::AnalyzerDescriptor
 ///
 /// On Unix, digests for `.dic` and `.zst` files are memoized under their
 /// `(dev, ino, size, mtime, mtime_nsec)` metadata in the user cache directory.
-/// Dictionary files must remain immutable: replacing bytes while preserving this
-/// tuple can return a stale identity, just as it can bypass the loader's validation
-/// cache. Packaged dictionaries are read-only files in the Nix store.
-///
-/// An unavailable, unreadable or incomplete memo is a cache miss.
-/// Memo-write failures do not fail the run.
+/// Replacing bytes in place while preserving this metadata tuple can return a
+/// stale digest. Missing, unreadable, or truncated memos are treated as cache
+/// misses, and memo-write failures are ignored.
 ///
 /// # Errors
 ///
-/// Returns `Err(PipelineError::Dictionary(..))` when the dictionary itself cannot be
-/// read or decompressed, exactly as [`load_dictionary_data`] does.
+/// Returns `Err(PipelineError::Dictionary(..))` when the dictionary cannot be
+/// read or decompressed.
 pub fn dictionary_identity(dict_path: &str) -> Result<[u8; 32], PipelineError> {
     let memo = identity_memo_path(Path::new(dict_path));
     if let Some(memo) = memo.as_deref()
@@ -130,9 +108,6 @@ pub fn dictionary_identity(dict_path: &str) -> Result<[u8; 32], PipelineError> {
         })?;
         return Ok(digest);
     }
-    // An uncompressed dictionary is answered by mapping the file itself. A
-    // `.zst` is not, so it is streamed through the hasher — one decompression,
-    // on a memo miss only.
     let digest = digest_from_dictionary_file(dict_path)
         .map_or_else(|| hash_dictionary_stream(dict_path), Ok)?;
     if let Some(memo) = memo.as_deref() {
@@ -175,24 +150,11 @@ pub fn create_tokenizer_with_identity(
     Ok((tokenizer, digest))
 }
 
-/// The digest of the dictionary file itself, when that file already holds the
-/// dictionary's decompressed bytes.
+/// Hashes an uncompressed `.dic` file via parallel memory mapping.
 ///
-/// An **uncompressed** dictionary is that file: `load_dictionary_data` reads
-/// the `.dic` and returns its bytes unchanged, so mapping the file and mapping
-/// what a stream would have produced are the same bytes and therefore the same
-/// digest.
-///
-/// A `.zst` archive is not, so it answers `None` and the caller streams it
-/// through the hasher. `None` means "no answer from here", never "no digest":
-/// a file that is unreadable or cannot be mapped is a miss rather than an
-/// error, as is a path that is not a `.dic`. Every `None` sends the caller to
-/// [`hash_dictionary_stream`], which always works and merely costs more.
-///
-/// A compressed input is always streamed: public `vibrato-rkyv` exposes no
-/// path to the loader's decompressed cache copy. That costs one extra
-/// decompression per `.zst`, which the identity memo pays at most once per
-/// file.
+/// Returns `None` for `.zst` archives (public `vibrato-rkyv` exposes no path
+/// to its decompressed cache copy), non-`.dic` paths, and unreadable files so
+/// the caller falls back to [`hash_dictionary_stream`].
 fn digest_from_dictionary_file(dict_path: &str) -> Option<[u8; 32]> {
     if dict_path.ends_with(".dic") {
         return hash_mapped_file(Path::new(dict_path));
@@ -231,11 +193,8 @@ fn hash_dictionary_stream(dict_path: &str) -> Result<[u8; 32], PipelineError> {
     Ok(*sink.0.finalize().as_bytes())
 }
 
-/// Opens the decompressed byte stream [`load_dictionary_data`] would collect.
-///
-/// Resolves the same four cases — `.zst` file, `.dic` file, a directory
-/// holding either — so the two functions cannot disagree about which bytes a
-/// path names.
+/// Opens the decompressed byte stream for a `.zst` file, `.dic` file, or
+/// directory containing `system.dic.zst` or `system.dic`.
 fn open_dictionary_stream(dict_path: &str) -> Result<Box<dyn io::Read>, PipelineError> {
     let path = Path::new(dict_path);
     let resolved = if dict_path.ends_with(".zst") || dict_path.ends_with(".dic") {
@@ -274,35 +233,10 @@ fn open_dictionary_stream(dict_path: &str) -> Result<Box<dyn io::Read>, Pipeline
     }
 }
 
-/// Where this dictionary file's identity memo lives, when one can exist.
-///
-/// `None` when the file has no readable metadata or no user cache directory
-/// can be named; both mean "recompute", never "fail".
+/// Returns the cache path for a `.zst` or `.dic` file's identity memo, or
+/// `None` when the path is not memoizable, has no readable metadata, or has no
+/// user cache directory.
 fn identity_memo_path(dict_path: &Path) -> Option<std::path::PathBuf> {
-    // Both dictionary encodings, and nothing else. A directory is not the path
-    // either loader caches on, so it keys no memo.
-    //
-    // The two encodings reach the same guarantee by different routes. For a
-    // `.zst`, `create_tokenizer_from_path` caches its decompressed copy on this
-    // same metadata key, so a stale memo and a stale cache go stale together
-    // and the run remains self-consistent.
-    //
-    // For a `.dic` the file is mapped fresh, so consistency rests on the key
-    // itself: a stale memo requires the contents to change while `dev`, `ino`,
-    // `size`, `mtime` and `mtime_nsec` all stay identical. That is the same
-    // tuple `vibrato-rkyv` already trusts to decide a `.dic` needs no rkyv
-    // validation at all — its `TrustCache` marker is named by a hash of it — so
-    // memoizing the identity on it extends no trust the loader has not already
-    // extended, and a dictionary that could defeat this would defeat that first
-    // and be loaded unvalidated.
-    //
-    // The residual hazard is a `.dic` rewritten in place at an identical size
-    // with its timestamps restored, which would pair fresh tokenization with a
-    // stale identity and with the protected surfaces
-    // `VibratoPlan::configured_with_identity` recorded under that identity.
-    // Packaged dictionaries do not do this: a `/nix/store` path
-    // is read-only, and a rebuilt dictionary is a different path with a
-    // different inode.
     let memoizable = dict_path
         .extension()
         .is_some_and(|suffix| suffix == "zst" || suffix == "dic");
@@ -325,7 +259,7 @@ pub(crate) fn memo_directory(kind: &str) -> Option<std::path::PathBuf> {
     Some(base.join("lingrep").join(kind))
 }
 
-/// The identity a dictionary file's metadata gives it, as a hex key.
+/// Computes a hex key from the dictionary file's Unix metadata tuple.
 fn metadata_key(dict_path: &Path) -> Option<String> {
     #[cfg(unix)]
     {
@@ -506,10 +440,6 @@ mod identity_tests {
         );
     }
 
-    /// A miss computes and records; a hit returns the recorded bytes without
-    /// reading the dictionary at all — which is what makes the memo worth
-    /// having, and also what makes a corrupted memo a miss rather than a
-    /// wrong answer.
     #[test]
     fn the_memo_round_trips_and_treats_every_defect_as_a_miss() {
         let directory = tempfile::tempdir().expect("temporary directory");
@@ -535,17 +465,6 @@ mod identity_tests {
         );
     }
 
-    /// A `.zst` identity must equal a serial stream of the archive itself.
-    ///
-    /// Compressed input is not answered from the loader's decompressed cache
-    /// copy, so [`create_tokenizer_with_identity`] loads the
-    /// tokenizer and then streams the archive through the hasher. The digest
-    /// reaches every prepared artifact's analysis identity, so this pins it
-    /// against its definition rather than against the route taken to it.
-    ///
-    /// The reference is [`hash_dictionary_stream`] rather than
-    /// [`dictionary_identity`], because the latter would record a memo and
-    /// short-circuit the branch under test.
     #[test]
     fn compressed_identity_equals_the_streamed_digest() {
         let mini = crate::testing::MiniDictionary::new();
@@ -554,17 +473,16 @@ mod identity_tests {
             .to_str()
             .expect("miniature dictionary path is UTF-8");
 
+        // Use `hash_dictionary_stream` instead of `dictionary_identity` so the
+        // memo stays cold for the first `create_tokenizer_with_identity` call.
         let reference = hash_dictionary_stream(compressed).expect("serial digest");
 
-        // A dictionary in a fresh temporary directory has no memo, so this
-        // call takes the load-then-stream branch.
         let (_tokenizer, cold) = create_tokenizer_with_identity(compressed).expect("cold load");
         assert_eq!(
             cold, reference,
             "a compressed dictionary must hash to its own streamed digest"
         );
 
-        // That call recorded the memo, so this one takes the inline branch.
         let (_tokenizer, memoized) = create_tokenizer_with_identity(compressed).expect("warm load");
         assert_eq!(
             memoized, reference,
@@ -572,12 +490,6 @@ mod identity_tests {
         );
     }
 
-    /// Only an uncompressed dictionary is answered from a mapped file.
-    ///
-    /// This branch decides whether an identity costs a decompression. A `.dic`
-    /// maps the file it already has; a `.zst` must decline so the caller
-    /// streams it, because the loader's decompressed copy is not reachable
-    /// from a public `vibrato-rkyv`.
     #[test]
     fn only_an_uncompressed_dictionary_is_answered_from_a_mapped_file() {
         let mini = crate::testing::MiniDictionary::new();
@@ -590,13 +502,13 @@ mod identity_tests {
             .to_str()
             .expect("miniature dictionary path is UTF-8");
 
-        // Populate the loader's cache, which is what the accessor reads.
+        // Populate the loader's cache before calling `digest_from_dictionary_file`.
         let _ = create_tokenizer_from_path(compressed).expect("load the compressed dictionary");
 
         assert_eq!(
             digest_from_dictionary_file(compressed),
             None,
-            "a `.zst` does not hold decompressed bytes and must decline"
+            "a `.zst` archive does not hold decompressed bytes and must return None"
         );
         assert_eq!(
             digest_from_dictionary_file(plain),
@@ -604,10 +516,6 @@ mod identity_tests {
             "an uncompressed dictionary is its own decompressed copy and maps directly"
         );
 
-        // Both encodings carry the same bytes: this is what makes the encoding
-        // a packaging choice rather than an identity-bearing one. The two
-        // encodings are now reached by different routes, so the equality is the
-        // whole point rather than a by-product.
         assert_eq!(
             dictionary_identity(compressed).expect("compressed identity"),
             dictionary_identity(plain).expect("uncompressed identity"),
@@ -620,12 +528,10 @@ mod identity_tests {
         assert_eq!(
             digest_from_dictionary_file(stray.to_str().expect("utf-8 path")),
             None,
-            "an extension `load_dictionary_data` does not read must decline"
+            "an extension that `load_dictionary_data` does not read must return None"
         );
     }
 
-    /// Distinct dictionary files key distinct memos, and an unreadable path
-    /// keys none — the "recompute, never fail" half of the contract.
     #[test]
     fn the_memo_key_follows_the_file_and_is_absent_for_an_unreadable_path() {
         let directory = tempfile::tempdir().expect("temporary directory");

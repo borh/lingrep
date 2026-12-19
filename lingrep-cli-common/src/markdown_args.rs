@@ -1,32 +1,13 @@
-//! The Markdown reader's section-selection flags, shared by every binary that
-//! reads the dialect.
+//! Shared CLI flags for Markdown corpus section selection and conversion-artifact recovery.
 //!
-//! These change *what is read*, not what a query selects from it. They feed
-//! [`MarkdownReaderConfig::reader_tag`], so two runs differing in any of them
-//! read two different corpora and must not share a token cache. Query-time
-//! selection is `--where '@section …'`, which operates on a corpus that already
-//! exists and never changes which lines became sentences.
-//!
-//! The distinction is not academic. The default policy excludes eleven labels
-//! at read time, so `--where '@section = references'` over a default-read
-//! corpus can only ever be empty — and without these flags there was nothing
-//! the researcher could pass to change that.
-//!
-//! `--md-recover-conversion-artifacts` is the same kind of flag for the same
-//! reason. `lingrep-web` reads the dialect with recovery and the CLI reads it
-//! without; that asymmetry is deliberate and reaches `reader_tag`, so the two
-//! correctly name two artifacts for one `.md` tree. What was missing was any
-//! way for a CLI caller to *choose* — a tree with one unclosed div in one file
-//! of a thousand was simply unbuildable, with no flag to pass. The default
-//! stays strict, so no existing artifact's identity moves; opting in names a
-//! different artifact, which is the mechanism working rather than a cost.
+//! These flags change what the Markdown reader admits and feed [`MarkdownReaderConfig::reader_tag`], so runs with different flag values produce distinct prepared-corpus identities.
 
 use clap::Args;
 use lingrep_core::corpus::{
     DEFAULT_EXCLUDED_SECTIONS, DEFAULT_SELF_LABELS, MarkdownReaderConfig, SectionPolicy,
 };
 
-/// Section selection for the Markdown corpus dialect.
+/// Section selection and recovery options for the Markdown corpus dialect.
 #[derive(Args, Debug, Clone, Default)]
 pub struct MarkdownReaderArgs {
     /// Include only lines carrying one of these section labels. By default,
@@ -69,14 +50,11 @@ pub struct MarkdownReaderArgs {
 }
 
 impl MarkdownReaderArgs {
-    /// Builds the reader configuration these flags describe.
+    /// Resolves these flags into a [`MarkdownReaderConfig`].
     ///
     /// # Errors
     ///
-    /// Returns a message when `--md-include-sections` is empty. An include list
-    /// requires a line to carry a named label, so an empty one admits nothing —
-    /// and the run would otherwise read an empty corpus and exit `0`. That is
-    /// reachable from an unset `"$SECTIONS"` variable, not merely from a typo.
+    /// Returns an error if `--md-include-sections` is present and parses to an empty label set.
     pub fn resolve(&self) -> Result<MarkdownReaderConfig, String> {
         let include = match self.md_include_sections.as_deref() {
             None => None,
@@ -92,9 +70,6 @@ impl MarkdownReaderArgs {
                 Some(parsed)
             }
         };
-        // An empty *exclude* list is legal and means "exclude nothing", which
-        // is the documented way to read unfiltered text. Only the include list
-        // has an empty spelling that means the opposite of what it looks like.
         let exclude = self.md_exclude_sections.as_deref().map_or_else(
             || SectionPolicy::parse_labels(DEFAULT_EXCLUDED_SECTIONS),
             SectionPolicy::parse_labels,
@@ -110,12 +85,8 @@ impl MarkdownReaderArgs {
         })
     }
 
-    /// Labels named on either list that are self-labels, and so cannot match.
-    ///
-    /// A self-label describes its own heading; a heading is never emitted as a
-    /// sentence; so naming one selects nothing. Checkable without reading a
-    /// byte of input, which is why it is a separate question from the
-    /// unused-label report that requires the whole stream.
+    /// Returns section labels present in `--md-include-sections` or `--md-exclude-sections`
+    /// that are also configured as self-labels (which apply only to headings and never match emitted sentences).
     #[must_use]
     pub fn self_label_no_ops(&self) -> Vec<String> {
         let self_labels = self.self_labels();
@@ -212,14 +183,11 @@ mod tests {
         }
     }
 
-    /// The failure the dialect contract calls out by name: an unset
-    /// `"$SECTIONS"` expands to `""`, every line is then rejected, and the run
-    /// reads an empty corpus and exits 0.
     #[test]
-    fn an_empty_include_list_is_refused() {
+    fn an_empty_include_list_is_rejected() {
         let error = parse(&["--md-include-sections", ""])
             .resolve()
-            .expect_err("expected a refusal");
+            .expect_err("expected an error");
         assert!(error.contains("--md-include-sections"), "{error}");
         assert!(error.contains("admits nothing"), "{error}");
     }
@@ -282,7 +250,7 @@ mod tests {
     }
 
     #[test]
-    fn recovery_is_off_unless_asked_for() {
+    fn recovery_is_off_by_default_and_enabled_by_flag() {
         assert_eq!(
             parse(&[]).resolve().expect("resolves"),
             MarkdownReaderConfig::new(SectionPolicy::default())
@@ -295,8 +263,6 @@ mod tests {
         );
     }
 
-    /// The flags must reach the cache key, or one run's corpus is served to
-    /// another's query.
     #[test]
     fn differing_flags_select_differing_reader_tags() {
         let default = parse(&[]).resolve().expect("resolves").reader_tag();

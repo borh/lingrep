@@ -9,9 +9,6 @@ fn document(value: serde_json::Value) -> Metadata {
     metadata_from_json(value, "test").unwrap()
 }
 
-/// Every clause in this file is metadata-only, so `evaluate_document` always
-/// decides. A `RequiresSentences` here would mean a section predicate had crept
-/// into a test that is not about them.
 fn verdict(clause: &str, value: serde_json::Value) -> Verdict {
     match ScopeClause::parse(clause)
         .unwrap()
@@ -19,7 +16,7 @@ fn verdict(clause: &str, value: serde_json::Value) -> Verdict {
     {
         DocumentOutcome::Decided(verdict) => verdict,
         DocumentOutcome::RequiresSentences => {
-            panic!("a metadata-only clause must be decided from metadata alone")
+            panic!("a metadata-only clause must resolve from metadata alone")
         }
     }
 }
@@ -31,16 +28,16 @@ fn a_bare_equality_predicate_parses() {
 }
 
 #[test]
-fn conjunction_is_the_default_and_needs_no_parentheses() {
+fn conjunction_is_the_default_without_parentheses() {
     ScopeClause::parse("@document.subject_area = 社会学 & @document.year >= 2010").unwrap();
 }
 
 #[test]
-fn a_disjunction_without_parentheses_is_refused_with_its_position() {
+fn a_disjunction_without_parentheses_is_rejected_with_its_position() {
     let error = ScopeClause::parse("@document.a = 1 | @document.b = 2").unwrap_err();
     assert!(
         error.message.contains("parenthes"),
-        "the message must name the grouping the author has to supply: {}",
+        "the message must state the required grouping: {}",
         error.message
     );
     assert_eq!(
@@ -71,7 +68,7 @@ fn there_is_no_clause_level_negation() {
     let error = ScopeClause::parse("not (@document.a = 1)").unwrap_err();
     assert!(
         error.message.contains("not"),
-        "the refusal must name the construct: {}",
+        "the error must include the rejected construct: {}",
         error.message
     );
 }
@@ -82,25 +79,23 @@ fn a_quoted_value_may_contain_delimiters_and_spaces() {
 }
 
 #[test]
-fn an_unparseable_ordered_comparison_literal_is_refused_at_parse_time() {
-    // Authored text is checkable up front; a value that will not parse is a
-    // per-document shape mismatch, and the two are not the same fact.
+fn an_unparseable_ordered_comparison_literal_is_rejected_at_parse_time() {
     let error = ScopeClause::parse("@document.year >= abc").unwrap_err();
     assert_eq!(&"@document.year >= abc"[error.byte_range.clone()], "abc");
     assert!(
         error.message.contains("decimal"),
-        "the message must say what it wanted: {}",
+        "the message must specify the expected decimal format: {}",
         error.message
     );
 }
 
 #[test]
-fn an_empty_clause_is_refused() {
+fn an_empty_clause_is_rejected() {
     assert!(ScopeClause::parse("   ").is_err());
 }
 
 #[test]
-fn an_empty_member_set_is_refused() {
+fn an_empty_member_set_is_rejected() {
     assert!(ScopeClause::parse("@document.a in {}").is_err());
 }
 
@@ -117,9 +112,6 @@ fn equality_matches_a_string_value() {
 
 #[test]
 fn an_ordered_comparison_parses_a_value_that_arrived_as_a_string() {
-    // The corpus stores every numeric-looking key as a string: `year` is
-    // "2013" on all 1,487 documents carrying it. Dispatching on the arrived
-    // variant would answer "no" to every ordered comparison.
     assert_eq!(
         verdict("@document.year >= 2010", json!({"year": "2013"})),
         Verdict::Admitted
@@ -170,8 +162,6 @@ fn containment_tests_a_list_valued_key() {
 
 #[test]
 fn a_scalar_operator_over_a_list_is_a_shape_mismatch() {
-    // Reusing `in` for containment would make one spelling mean two things
-    // depending on a document's data; instead the mismatch is named.
     assert_eq!(
         verdict(
             "@document.keywords = 社会学",
@@ -210,8 +200,6 @@ fn a_boolean_compares_against_its_literal_spelling() {
 
 #[test]
 fn the_reported_reason_is_the_first_unmet_predicate_in_source_order() {
-    // Both a missing field and a shape mismatch sit under one false clause.
-    // Source order decides, so the answer is stable and explainable.
     assert_eq!(
         verdict(
             "@document.absent = 1 & @document.pages >= 10",
@@ -237,7 +225,7 @@ fn a_cleanly_false_clause_reports_the_predicate_reason() {
 }
 
 #[test]
-fn an_admitted_document_needs_no_reason_even_with_an_unmet_disjunct() {
+fn an_admitted_document_has_no_exclusion_reason_with_an_unmet_disjunct() {
     assert_eq!(
         verdict(
             "(@document.absent = 1 | @document.subject_area = 社会学)",
@@ -249,12 +237,6 @@ fn an_admitted_document_needs_no_reason_even_with_an_unmet_disjunct() {
 
 #[test]
 fn an_unmet_predicate_is_reported_even_when_an_earlier_one_was_cleanly_false() {
-    // This case rules out short-circuiting. `year >= 2020` is false, so
-    // short-circuiting would report `Predicate`, never
-    // reaching the missing `absent`. Then one clause with one answer would
-    // report two different reasons depending on the order its predicates were
-    // written in. Evaluation visits every branch so the reason is a property
-    // of the clause, not of the walk.
     assert_eq!(
         verdict(
             "@document.year >= 2020 & @document.absent = 1",

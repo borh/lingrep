@@ -128,9 +128,6 @@ fn hex(value: &str) -> Result<[u8; 32], ExternalPlanError> {
         .ok_or_else(|| invalid("profile digest must contain 64 lowercase hexadecimal digits"))
 }
 
-/// Compares the adapter code with the implementation digest that setup wrote
-/// to the runtime receipt beside the model. Bundles whose receipt predates the
-/// digest, and models without a receipt, are not checked.
 fn verify_recorded_implementation(
     model: &Path,
     manifest: &VerifiedAdapterManifest,
@@ -565,7 +562,7 @@ mod tests {
     }
 
     #[test]
-    fn adapter_code_must_match_the_digest_setup_recorded() {
+    fn adapter_code_must_match_recorded_digest() {
         let (directory, manifest) = bundle();
         let root = directory.path();
         let model = root.join("model");

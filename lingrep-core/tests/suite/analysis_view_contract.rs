@@ -19,7 +19,6 @@ static PLAN: LazyLock<VibratoPlan> = LazyLock::new(|| {
     .expect("the test dictionary lexicon enumerates")
 });
 
-/// One analyzed token: its source byte range and every schema attribute.
 #[derive(Debug, PartialEq, Eq)]
 struct Token {
     source: String,
@@ -31,8 +30,6 @@ impl Token {
         self.attributes[key].as_deref()
     }
 
-    /// The attributes other than `surface`, which is the only one that keeps
-    /// the source spelling.
     fn analysis(&self) -> BTreeMap<String, Option<String>> {
         let mut attributes = self.attributes.clone();
         attributes.remove("surface");
@@ -101,8 +98,6 @@ fn surfaces(tokens: &[Token]) -> Vec<&str> {
         .collect()
 }
 
-/// Every token's `surface` is the source slice its range covers, and the
-/// surfaces tile the sentence.
 fn assert_surfaces_tile(text: &str, tokens: &[Token]) {
     for token in tokens {
         assert_eq!(token.get("surface"), Some(token.source.as_str()));
@@ -110,9 +105,6 @@ fn assert_surfaces_tile(text: &str, tokens: &[Token]) {
     assert_eq!(surfaces(tokens).concat(), text);
 }
 
-/// A variant spelling analyzes exactly as its plain spelling does: the same
-/// tokens with the same attributes, apart from `surface`, which keeps the
-/// variant.
 #[yare::parameterized(
     ideographic_variation_sequence = { "葛\u{E0100}城市に住む", "葛城市に住む" },
     half_width_katakana = { "ｶﾞﾗｽの靴", "ガラスの靴" },
@@ -186,8 +178,8 @@ fn single_compatibility_entry_is_unified_where_its_unified_form_is_in_a_surface(
     assert_eq!(tokens[0].get("unidic.lform"), Some(first_lform));
 }
 
-/// U+212B ANGSTROM SIGN is a UniDic surface and U+00C5 occurs in none, so the
-/// sign stays protected.
+/// UniDic contains U+212B ANGSTROM SIGN as a surface and no U+00C5 surface, so
+/// U+212B stays in the protected-surface set.
 #[test]
 fn angstrom_sign_stays_protected() {
     let tokens = analyze("\u{212B}");
@@ -195,8 +187,6 @@ fn angstrom_sign_stays_protected() {
     assert_eq!(tokens[0].get("unidic.orthbase"), Some("\u{212B}"));
 }
 
-/// Samples tokenized through the plan keep the dictionary's protected
-/// surfaces, as its sessions do.
 #[test]
 fn plan_tokenize_protects_the_surfaces_its_sessions_protect() {
     let tokens = PLAN.tokenize("\u{FA5C}氣");
@@ -209,8 +199,6 @@ fn plan_tokenize_protects_the_surfaces_its_sessions_protect() {
     assert_eq!(tokens[0].orth_base(), Some("\u{FA5C}氣"));
 }
 
-/// Full-width ASCII reaches the analyzer unchanged and is folded only in the
-/// `text` key.
 #[test]
 fn full_width_ascii_is_folded_in_text_only() {
     let tokens = analyze("ＮＨＫを見る");
@@ -221,8 +209,6 @@ fn full_width_ascii_is_folded_in_text_only() {
     assert_eq!(tokens[0].get("upos"), Some("PROPN"));
 }
 
-/// Text the fold leaves unchanged has `text` equal to `surface` on every
-/// token.
 #[yare::parameterized(
     kana_and_kanji = { "猫が走る。" },
     ascii = { "lingrep matches tokens." },
@@ -241,8 +227,6 @@ fn unfolded_text_has_text_equal_to_surface(text: &str) {
     );
 }
 
-/// Under `--normalization nfc` the admitted text is already composed, so
-/// `surface` is a slice of the NFC text rather than of the raw input.
 #[test]
 fn nfc_admission_composes_before_the_fold() {
     let tokens = analyze_with("か\u{3099}まんする", NormalizationPolicy::Nfc);
@@ -268,8 +252,6 @@ fn find_matches(catalog: &str, text: &str) -> Vec<Match> {
         .unwrap()
 }
 
-/// `text` matches the variant and the plain spelling alike, with the same
-/// captures; `surface` distinguishes them.
 #[test]
 fn text_matches_both_spellings_and_surface_only_the_source() {
     let catalog = "pattern city := (?<name> [text=葛城]) [text=市].\n\

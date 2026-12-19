@@ -1,22 +1,4 @@
-//! Semantics of the sentence-local result-policy engine.
-//!
-//! One test per clause of the evaluation order, over hand-built policies
-//! and hand-built canonical records. Building the records directly is what
-//! makes the overlap and ordering cases stateable at all: they need spans that
-//! touch at exactly one token, which is fiddly to provoke through a tokenizer
-//! and unreadable afterwards.
-//!
-//! Every assertion compares complete `Match` values — pattern, span and
-//! captures — because the engine's whole job is to change those fields, and a
-//! count-only assertion cannot tell a relabel from a suppression.
-//!
-//! The derived sentence-anchor pre-pass is tested here too, at the
-//! bottom of the file. It runs before the engine,
-//! over raw tokens — but the positions it produces are the engine's input, and
-//! the tests that consume them are these. Those tests compile real catalogs
-//! through `policy_helpers` rather than hand-building a policy, because an
-//! anchor position is computed from a compiled `exclude` fragment and there is
-//! nothing to hand-build.
+//! Tests for the sentence-local result-policy engine and derived sentence-anchor pre-pass.
 
 use compact_str::CompactString;
 use lingrep_core::fsm::{
@@ -32,13 +14,6 @@ use crate::policy_helpers::{
     tokens_with_pos, unanchored_matcher,
 };
 
-/// A token carrying no attributes.
-///
-/// The engine takes the sentence rather than its length, because a transform
-/// reads tokens. None of the policy passes below do — admission, exclusion,
-/// priority groups and `trim_*` are all decided from spans — so these tests
-/// supply the length and nothing else, which is exactly as much as they were
-/// ever asserting about the sentence.
 struct Blank;
 
 impl TokenInfoTrait for Blank {
@@ -51,7 +26,6 @@ fn sentence(length: usize) -> Vec<Blank> {
     (0..length).map(|_| Blank).collect()
 }
 
-/// A catalog policy from `(definition, policy)` pairs, in declaration order.
 fn policy(entries: &[(&str, PatternPolicy)]) -> CatalogPolicy {
     CatalogPolicy::from_parts(CatalogPolicyParts {
         entries: entries
@@ -62,7 +36,6 @@ fn policy(entries: &[(&str, PatternPolicy)]) -> CatalogPolicy {
     })
 }
 
-/// A policy whose only content is a synthesized emitter for `fragment`.
 fn hidden_only(fragment: &str) -> CatalogPolicy {
     CatalogPolicy::from_parts(CatalogPolicyParts {
         hidden: [(
@@ -114,7 +87,6 @@ fn synthesized_records_are_never_published() {
     let (published, _) = apply(&catalog, &matches, 4);
     assert_eq!(published, vec![record("real", 0, 2)]);
 
-    // And the same under raw mode, which applies nothing else.
     assert_eq!(strip_hidden(&catalog, &matches), vec![record("real", 0, 2)]);
 }
 
@@ -140,12 +112,8 @@ fn an_empty_policy_publishes_the_canonical_stream_unchanged() {
     assert_eq!(stats, PolicyStats::default());
 }
 
-/// Punctuation must not define the sentence end.
 #[test]
 fn an_exact_terminal_admits_a_record_ending_at_the_anchor() {
-    // Four tokens: three of content, then the period. The record covers the
-    // content and stops before the period, which is what a sentence-final
-    // expression does, and the anchor is that same boundary.
     let matches = vec![record("toiu", 1, 3)];
     let mut stats = PolicyStats::default();
 
@@ -161,12 +129,6 @@ fn an_exact_terminal_admits_a_record_ending_at_the_anchor() {
     assert_eq!(published, matches, "the record ends at the anchor");
 }
 
-// ---------------------------------------------------------------------------
-// Derived sentence anchors: the per-sentence pre-pass.
-// ---------------------------------------------------------------------------
-
-/// `PUNCT_ANCHOR` excludes a trailing `[upos=PUNCT]+` run, so the anchor is the
-/// boundary before that run.
 #[test]
 fn anchor_positions_land_on_the_last_non_punctuation_token() {
     let matcher = punct_anchor_matcher();
@@ -180,13 +142,6 @@ fn anchor_positions_land_on_the_last_non_punctuation_token() {
     );
 }
 
-/// No trailing apparatus means no boundary-ending match, and the anchor lands
-/// on the raw sentence end.
-///
-/// This is the evaluator's fallback: an unpunctuated sentence's propositional
-/// end is its raw end. It is not
-/// the forbidden fallback — a missing *entry* is still an error, which
-/// [`an_absent_anchor_is_an_error_not_a_raw_end_fallback`] pins.
 #[test]
 fn an_anchor_with_no_apparatus_falls_back_to_the_raw_end() {
     let matcher = punct_anchor_matcher();
@@ -200,8 +155,6 @@ fn an_anchor_with_no_apparatus_falls_back_to_the_raw_end() {
     );
 }
 
-/// The earliest qualifying boundary, not the latest: `[upos=PUNCT]+` matches
-/// `1..2` as well as `0..2`, and the anchor is `0`.
 #[test]
 fn an_all_punctuation_sentence_anchors_at_zero() {
     let matcher = punct_anchor_matcher();
@@ -215,13 +168,8 @@ fn an_all_punctuation_sentence_anchors_at_zero() {
     );
 }
 
-/// Positions and expectation must come from the same declared anchor set.
-///
-/// `sym_anchor_matcher` declares an anchor of the same *name* over a different
-/// `exclude`, so the position means something else. Silently answering would be
-/// the raw sentence-end fallback this API forbids.
 #[test]
-fn positions_from_a_structurally_different_catalog_are_refused() {
+fn positions_from_a_structurally_different_catalog_are_rejected() {
     let punct = punct_anchor_matcher();
     let other = sym_anchor_matcher();
     let tokens = tokens_with_pos(&["NOUN", "PUNCT"]);
@@ -232,13 +180,6 @@ fn positions_from_a_structurally_different_catalog_are_refused() {
     );
 }
 
-/// The digest is structural, so two compilations of one source interoperate.
-///
-/// This is what makes `catalog_policy_for` and `matcher_for` safe as separate
-/// compilations.
-///
-/// Asserts the position, not just `is_ok()`: a cross-compilation read has to
-/// return the *right* number, and `1` is what this sentence determines.
 #[test]
 fn two_structurally_identical_catalogs_are_compatible() {
     let one = punct_anchor_matcher();
@@ -257,14 +198,6 @@ fn a_cloned_matcher_keeps_its_anchor_digest() {
     assert_eq!(matcher.clone().anchor_digest(), matcher.anchor_digest());
 }
 
-/// An undeclared name is an error, never the raw sentence end.
-///
-/// The whole reason `AnchorPositions` is opaque. A map would have let a caller
-/// write `positions.get(name).unwrap_or(tokens.len())` and reintroduce raw-end
-/// admission under an anchored catalog.
-///
-/// Compares the whole error rather than `matches!(.., Unknown(_))`, so that a
-/// variant carrying the wrong name — the anchor it *did* find, say — is caught.
 #[test]
 fn an_absent_anchor_is_an_error_not_a_raw_end_fallback() {
     let matcher = punct_anchor_matcher();
@@ -276,13 +209,6 @@ fn an_absent_anchor_is_an_error_not_a_raw_end_fallback() {
     );
 }
 
-/// Each anchor's position comes from *its own* `exclude`.
-///
-/// Added for a mutation the seven tests above cannot see. Every one of them
-/// declares a single anchor, so a `positions` that paired names with programs
-/// wrongly — or computed one position and reused it for every name — answers
-/// identically and the suite stays green. Two anchors whose positions differ in
-/// the same sentence is the smallest input that separates them.
 #[test]
 fn each_anchor_reports_the_position_of_its_own_exclude() {
     let catalog = r#"
@@ -303,8 +229,6 @@ policy
 end
 "#;
     let matcher = matcher_for(catalog);
-    // Four tokens: the trailing punctuation run is one long, so the two anchors
-    // land two apart and neither equals the raw end.
     let tokens = tokens_with_pos(&["NOUN", "NOUN", "NOUN", "PUNCT"]);
     let positions = matcher.anchor_positions(&tokens);
 
@@ -320,15 +244,6 @@ end
     );
 }
 
-/// A catalog declaring no anchor still yields a usable, compatible answer.
-///
-/// It takes the early return in `positions`, which builds no session. This is
-/// the path for anchor-free catalogs that still declare other policy.
-///
-/// The distinction being pinned is `Unknown` versus `CatalogMismatch`: the empty
-/// set must carry this catalog's own digest, so a reader presenting that digest
-/// is told the anchor does not exist rather than that it asked the wrong
-/// catalog.
 #[test]
 fn an_anchor_free_catalog_yields_an_empty_but_compatible_position_set() {
     let matcher = unanchored_matcher();
@@ -340,14 +255,6 @@ fn an_anchor_free_catalog_yields_an_empty_but_compatible_position_set() {
     );
 }
 
-/// The recorded depth-2 transcript, re-derived by the engine.
-///
-/// The three anchors were derived by hand. Reading the committed catalog
-/// (`lingrep-core/tests/fixtures/catalogs/apparatus-depth2.lx`) rather than
-/// inlining it keeps the two from drifting apart.
-///
-/// Dictionary-backed and executed by default: `nix develop` sets
-/// `LINGREP_DICTIONARY_PATH`.
 #[test]
 fn the_recorded_depth_two_transcript_is_reproduced() {
     let source =
@@ -368,10 +275,6 @@ fn the_recorded_depth_two_transcript_is_reproduced() {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Anchored admission: the anchor deciding what is published.
-// ---------------------------------------------------------------------------
-
 #[test]
 fn an_anchored_exact_terminal_admits_the_record_before_the_period() {
     let matcher = punct_anchor_matcher();
@@ -383,7 +286,6 @@ fn an_anchored_exact_terminal_admits_the_record_before_the_period() {
     assert_eq!((published[0].start, published[0].end), (1, 2));
 }
 
-/// A `within` admission counts back from the anchor, not the raw token count.
 #[test]
 fn an_anchored_within_measures_from_the_anchor_not_the_raw_end() {
     let anchors = positions(&[("propositional_end", 3)]);
@@ -402,7 +304,7 @@ fn an_anchored_within_measures_from_the_anchor_not_the_raw_end() {
         "one token short of the anchor is within 1"
     );
 
-    let refused = apply_policy(
+    let rejected = apply_policy(
         &catalog_policy_for(&punct_anchor_with_distance(Terminal::Within(0))),
         &[record("toiu", 0, 2)],
         &sentence(4),
@@ -410,11 +312,11 @@ fn an_anchored_within_measures_from_the_anchor_not_the_raw_end() {
         &mut PolicyStats::default(),
     )
     .expect("the positions carry this catalog's digest");
-    assert!(refused.is_empty(), "Within(0) refuses one token short");
+    assert!(rejected.is_empty(), "Within(0) rejects one token short");
 }
 
 #[test]
-fn a_record_reaching_past_the_anchor_is_refused() {
+fn a_record_reaching_past_the_anchor_is_rejected() {
     let anchors = positions(&[("propositional_end", 2)]);
     for distance in [Terminal::Exact, Terminal::Within(0), Terminal::Within(8)] {
         let published = apply_policy(
@@ -427,13 +329,11 @@ fn a_record_reaching_past_the_anchor_is_refused() {
         .expect("the positions carry this catalog's digest");
         assert!(
             published.is_empty(),
-            "{distance:?} must refuse a record ending past the anchor"
+            "{distance:?} must reject a record ending past the anchor"
         );
     }
 }
 
-/// With anchor-based admission, declaring policy changes what
-/// is *published* and never what is matched.
 #[test]
 fn find_matches_is_unchanged_by_an_anchor_declaration() {
     let tokens = tokens_with_orth_and_pos(&[("研究", "NOUN"), ("という", "NOUN"), ("。", "PUNCT")]);
@@ -462,8 +362,6 @@ policy
 end
 "#;
     let matcher = matcher_for(catalog);
-    // Four tokens with a one-token punctuation run: `propositional_end` is 3
-    // and `two_back` is 2, so each record ends at exactly one of them.
     let tokens =
         tokens_with_orth_and_pos(&[("a", "NOUN"), ("y", "NOUN"), ("x", "NOUN"), ("。", "PUNCT")]);
 

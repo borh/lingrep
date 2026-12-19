@@ -80,8 +80,6 @@ fn a_declared_key_extracts_capture_names_and_attributes() {
     );
 }
 
-/// The whole point: two surface realizations of one collocation project to one
-/// key. Without this they are two rows, which is what `summarize` does today.
 #[test]
 fn two_inflections_of_one_collocation_project_to_the_same_key() {
     let output = compile(
@@ -150,7 +148,7 @@ fn a_missing_projected_attribute_unkeys_the_whole_record() {
 }
 
 #[test]
-fn an_unknown_attribute_names_itself_in_the_diagnostic() {
+fn an_unknown_attribute_reports_a_syntax_error() {
     let error = compile_err(
         "key: [$noun.normm]\npattern np := (?<noun> [text=実験]).\n",
         "normm is not an attribute",
@@ -176,8 +174,6 @@ fn keying_on_a_capture_that_can_span_several_tokens_is_an_error() {
     assert_code(&error, DiagnosticCode::MultiTokenCaptureProjection);
 }
 
-/// A capture reached through two fragment references expands to two
-/// occurrences sharing one authored name, unique only by path.
 #[test]
 fn keying_on_a_doubly_expanded_capture_is_an_error() {
     let error = compile_err(
@@ -188,8 +184,6 @@ fn keying_on_a_doubly_expanded_capture_is_an_error() {
     assert_code(&error, DiagnosticCode::AmbiguousCaptureReference);
 }
 
-/// A key on a fragment can never run, the same class as `IneffectivePolicy`
-/// for every other publication decision.
 #[test]
 fn a_key_on_a_fragment_is_reported_as_ineffective() {
     let output = compile(
@@ -206,21 +200,8 @@ fn a_key_on_a_fragment_is_reported_as_ineffective() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Multi-token components: `first`, `last`, `span`.
-//
-// The bare form above stays sugar for a capture the compiler *proves* covers
-// one token. These three waive that proof and say which reading is meant,
-// because multi-token captures split into two populations wanting opposite
-// rules, so there is no safe default.
-// ---------------------------------------------------------------------------
-
-/// The minimal pair the measurement produced, as one test: the same two-token
-/// capture shape wants concatenation for a compound nominal and the leftmost
-/// token for a suru predicate. Either rule applied to the other case invents a
-/// string that is not a word — `細胞` for 細胞間, `減少為る` for 減少し.
 #[test]
-fn span_and_first_are_the_two_populations_that_want_opposite_rules() {
+fn span_and_first_extract_different_keys_for_multi_token_captures() {
     let key_of = |declared: &str, left: (&str, &str), right: (&str, &str)| {
         let output = compile(&format!(
             "key: {declared}\npattern p := (?<c> [] []) [text=を].\n"
@@ -240,19 +221,14 @@ fn span_and_first_are_the_two_populations_that_want_opposite_rules() {
         .expect("record is keyed")
     };
 
-    // Compound nominal: concatenation is right, first-token would give 細胞.
     assert_eq!(
         key_of("[$c.span.lemma]", ("細胞", "細胞"), ("間", "間")),
         vec![field("$c.span.lemma", "細胞間")]
     );
-    // Suru compound: the leftmost token is right, concatenation would give the
-    // non-word 減少為る.
     assert_eq!(
         key_of("[$c.first.lemma]", ("減少", "減少"), ("し", "為る")),
         vec![field("$c.first.lemma", "減少")]
     );
-    // And each rule really does produce the wrong string for the other case,
-    // which is why neither can be the default.
     assert_eq!(
         key_of("[$c.first.lemma]", ("細胞", "細胞"), ("間", "間")),
         vec![field("$c.first.lemma", "細胞")]
@@ -263,8 +239,6 @@ fn span_and_first_are_the_two_populations_that_want_opposite_rules() {
     );
 }
 
-/// `last` is distinguishable from `first` only on a capture wider than one
-/// token, which is the only place it is legal anyway.
 #[test]
 fn last_reads_the_rightmost_token_of_the_capture() {
     let output = compile("key: [$c.last.lemma]\npattern p := (?<c> [] []) [text=を].\n")
@@ -283,7 +257,7 @@ fn last_reads_the_rightmost_token_of_the_capture() {
 }
 
 #[test]
-fn an_explicit_component_admits_the_capture_the_bare_form_refuses() {
+fn an_explicit_component_admits_captures_that_the_bare_form_rejects() {
     let wide = "pattern p := (?<c> [text=実験]{1,3}) [text=を].\n";
     for declared in ["[$c.first.lemma]", "[$c.last.lemma]", "[$c.span.lemma]"] {
         compile(&format!("key: {declared}\n{wide}"))
@@ -297,7 +271,7 @@ fn an_explicit_component_admits_the_capture_the_bare_form_refuses() {
 }
 
 #[test]
-fn refusing_a_wide_bare_key_names_the_components_that_would_work() {
+fn rejecting_a_wide_bare_key_lists_the_explicit_components() {
     let error = compile_err(
         "key: [$c.lemma]\npattern p := (?<c> [text=実験]{1,3}) [text=を].\n",
         "a multi-token capture has no single attribute value",
@@ -317,7 +291,7 @@ fn refusing_a_wide_bare_key_names_the_components_that_would_work() {
 }
 
 #[test]
-fn an_unbounded_capture_is_admitted_by_span_and_refused_by_the_bare_form() {
+fn an_unbounded_capture_is_admitted_by_span_and_rejected_by_the_bare_form() {
     let unbounded = "pattern p := (?<c> [text=実験]+) [text=を].\n";
     compile(&format!("key: [$c.span.lemma]\n{unbounded}"))
         .expect("an unbounded capture has a concrete span at projection time");
@@ -330,11 +304,8 @@ fn an_unbounded_capture_is_admitted_by_span_and_refused_by_the_bare_form() {
     );
 }
 
-/// A zero-width capture has no token to read under any component. Admitting it
-/// for `span` would mean keying on the empty string, which is a value, not an
-/// absence, and would silently merge unrelated records.
 #[test]
-fn a_zero_width_capture_is_refused_under_every_component() {
+fn a_zero_width_capture_is_rejected_under_every_component() {
     for declared in [
         "[$c.lemma]",
         "[$c.first.lemma]",
@@ -373,8 +344,6 @@ fn a_dotted_provider_key_is_not_misread_as_a_capture_component() {
         .expect("head.lemma is a canonical provider key");
 }
 
-/// Key field order is authored tuple order, independent of serde feature
-/// unification, because the dedicated CST list never passes through a map.
 #[test]
 fn key_field_order_preserves_authored_order() {
     let key_of = |declared: &str| {
@@ -432,13 +401,13 @@ fn ordered_keys_mix_match_and_capture_projections_with_canonical_names() {
 }
 
 #[test]
-fn malformed_and_duplicate_ordered_keys_are_refused() {
+fn malformed_and_duplicate_ordered_keys_are_rejected() {
     for source in [
         "key: []\npattern p := [].\n",
         "key: {$head: \"norm\"}\npattern p := (?<head> []).\n",
     ] {
         assert_code(
-            &compile_err(source, "grammar rejects the old/empty shape"),
+            &compile_err(source, "grammar rejects the map and empty shapes"),
             DiagnosticCode::Syntax,
         );
     }
@@ -571,7 +540,6 @@ fn binding_failures_precede_independent_whole_match_width_errors() {
     );
 }
 
-// ---------------------------------------------------------------------------
 const QUANTIFIED: &str = "pattern p := ((?<c> [text=実験]) [text=と]){1,3} [text=行っ].\n";
 const WIDE: &str = "pattern p := (?<c> [text=実験]{1,3}) [text=を].\n";
 
@@ -616,7 +584,7 @@ fn tagging_a_doubly_expanded_capture_is_an_error() {
 }
 
 #[test]
-fn a_zero_width_capture_is_refused_as_a_tag_projection() {
+fn a_zero_width_capture_is_rejected_as_a_tag_projection() {
     assert_code(
         &tagged_err(
             "{voice: {$c: \"lemma\"}}",
@@ -628,12 +596,12 @@ fn a_zero_width_capture_is_refused_as_a_tag_projection() {
 }
 
 #[test]
-fn a_capture_reference_refusal_points_at_the_key_it_was_written_in() {
+fn a_capture_reference_rejection_points_at_the_declaring_key() {
     const SOURCE: &str = "key: [$missing.lemma]\npattern p := (?<c> [text=実験]).\n";
     let error = compile_err(SOURCE, "there is no capture called missing");
     let range = error.diagnostics[0].location().byte_range();
     assert_eq!(&SOURCE[range.clone()], "key");
-    assert_ne!(range, 0..0, "a real span, not the absent one this replaced");
+    assert_ne!(range, 0..0, "expected a non-empty diagnostic span");
 
     const TAGGED: &str = "tags: {voice: {$missing: \"lemma\"}}\npattern p := (?<c> [text=実験]).\n";
     let tagged = compile_err(TAGGED, "there is no capture called missing");
@@ -645,7 +613,7 @@ fn a_capture_reference_refusal_points_at_the_key_it_was_written_in() {
 }
 
 #[test]
-fn the_tag_width_refusal_names_tags_and_offers_no_key_components() {
+fn the_tag_width_rejection_names_tags_and_omits_key_components() {
     let message = tagged_err("{voice: {$c: \"lemma\"}}", WIDE, "a wide capture")
         .diagnostics
         .iter()
@@ -667,15 +635,11 @@ fn the_tag_width_refusal_names_tags_and_offers_no_key_components() {
     for component in ["first", "last", "span"] {
         assert!(
             !message.contains(component),
-            "`tags:` has no `{component}` spelling to offer; got: {message}"
+            "`tags:` does not support `{component}`; got: {message}"
         );
     }
 }
 
-/// Form (b) is presence, not projection: whichever occurrence participated, the
-/// tag carries the value the author wrote for that capture name, so repetition
-/// and width change nothing. Rejecting it would break the acceptance minimal
-/// pair, which is a presence tag over an alternation.
 #[test]
 fn a_capture_presence_tag_is_unaffected_by_repetition_or_width() {
     for body in [QUANTIFIED, WIDE] {
@@ -684,7 +648,6 @@ fn a_capture_presence_tag_is_unaffected_by_repetition_or_width() {
     }
 }
 
-/// Static tags name no capture at all, so nothing here can reach them.
 #[test]
 fn a_static_tag_is_unaffected_by_repetition_or_width() {
     for body in [QUANTIFIED, WIDE] {
@@ -693,16 +656,12 @@ fn a_static_tag_is_unaffected_by_repetition_or_width() {
     }
 }
 
-/// A tag projection off a capture the compiler proves covers one token is the
-/// form this projection syntax supports, and it still compiles.
 #[test]
 fn a_single_token_tag_projection_still_compiles() {
     compile("tags: {voice: {$c: \"lemma\"}}\npattern p := (?<c> [text=実験]) [text=を].\n")
         .expect("a one-token capture is exactly what a tag projection reads");
 }
 
-/// A record whose key capture did not participate is unkeyed, and the caller
-/// must be able to tell that from a record with no key declared at all.
 #[test]
 fn a_record_whose_key_capture_did_not_participate_is_unkeyed() {
     let output = compile(

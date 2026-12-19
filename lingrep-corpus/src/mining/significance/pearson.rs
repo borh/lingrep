@@ -203,7 +203,7 @@ mod tests {
     }
 
     #[test]
-    fn pearson_scores_match_the_stage_b_reference_for_both_skew_directions() {
+    fn pearson_scores_match_reference_values_for_both_skew_directions() {
         for (labels, observed, expected) in [
             ([11, 13, 19], 24, 1.835_946_313_299_059_7),
             ([60, 79, 22], 50, 4.390_002_223_799_645),

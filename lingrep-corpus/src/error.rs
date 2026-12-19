@@ -104,7 +104,6 @@ pub enum CorpusError {
     },
 }
 
-/// An I/O failure with the operation and path that produced it.
 #[derive(Debug, thiserror::Error)]
 #[error("cannot {operation} '{}': {source}", path.display())]
 struct OperationFailed {
@@ -113,8 +112,6 @@ struct OperationFailed {
     source: Box<dyn std::error::Error + Send + Sync>,
 }
 
-/// An I/O error whose message names `operation` and `path`, with kind `kind` and
-/// `source` as its source.
 pub(crate) fn io_at(
     operation: impl Into<String>,
     path: &Path,

@@ -1,9 +1,4 @@
-//! Fragment-inclusive metadata baseline.
-//!
-//! `repository_catalog_fingerprints_are_stable_across_cst_normalization` reads
-//! `matcher.patterns()`, and a `fragment` is absent from the runtime catalog by
-//! design. This snapshot covers every definition, including fragments, so
-//! metadata changes cannot hide behind the runtime projection.
+//! Metadata snapshot covering every definition, including `fragment` entries omitted from `matcher.patterns()`.
 
 #![cfg(test)]
 
@@ -17,12 +12,7 @@ use super::model::DefinitionVisibility;
 use crate::fsm::PatternSource;
 use crate::testing::catalogs::tracked_catalog_sources;
 
-/// Sorts every object's keys so the snapshot does not depend on map ordering.
-///
-/// `serde_json`'s `preserve_order` feature is unified differently between a
-/// package build and a workspace build, so a raw `to_string` is not stable
-/// across them. `pattern_compiler_contract.rs` carries `canonical_metadata` for the
-/// same reason; this is the same idea over the same value type.
+/// Sorts every JSON object's keys so snapshot output does not depend on whether `serde_json`'s `preserve_order` feature is enabled in a package or workspace build.
 fn canonical(value: &Value) -> Value {
     match value {
         Value::Object(entries) => Value::Object(

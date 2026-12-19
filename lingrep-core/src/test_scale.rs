@@ -7,9 +7,9 @@
 //! returns its default, [`SpillFileGuard`] is zero-sized, and
 //! [`write_spill_file_report`] does nothing.
 
-/// A threshold a test can lower, either through the environment variable
-/// [`ScaleKnob::variable`] of the process or, in builds that read overrides,
-/// with `ScaleKnob::set`.
+/// A threshold that tests can lower through the process environment variable
+/// [`ScaleKnob::variable`] or, in builds that read overrides, with
+/// `ScaleKnob::set`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScaleKnob {
     /// Distinct summary keys held in memory before a spill run is written.
@@ -197,7 +197,7 @@ mod spill_files {
     }
 }
 
-/// Spill files this process has held open at once, and opened in total.
+/// Peak concurrent and total spill files opened by this process.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SpillFileCounts {
     pub peak_open: usize,
@@ -221,7 +221,7 @@ impl SpillFileCounts {
     }
 }
 
-/// The variable naming the file [`write_spill_file_report`] writes.
+/// Environment variable holding the output path for [`write_spill_file_report`].
 pub const SPILL_FILE_REPORT_VARIABLE: &str = "LINGREP_TEST_SPILL_FILE_REPORT";
 
 /// Writes `peak_open opened` to the file named by

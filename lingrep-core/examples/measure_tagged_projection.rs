@@ -19,9 +19,8 @@ use serde_json::json;
 #[cfg(target_os = "linux")]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     const TOKENS: usize = 10_000;
-    // Keep the absolute RSS record scoped to a bounded stage. Jemalloc may
-    // retain freed pages across iterations, so a long microbenchmark would
-    // report allocator high-water rather than the configured live batch.
+    // Limit iterations because jemalloc can retain freed pages across runs and
+    // inflate peak_host_rss_kib above the live batch footprint.
     const ITERATIONS: usize = 5;
     let schema = TokenSchema::new([
         SchemaAttribute::new("text", AttributeKind::Scalar)?,

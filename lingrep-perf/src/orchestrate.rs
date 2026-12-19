@@ -1,20 +1,8 @@
-//! What the orchestrator needs from Rust, and nothing else.
+//! Rust-side campaign orchestration: BLAKE3 file and stream digests, manifest sealing, and
+//! observation recording.
 //!
-//! `scripts/perf_campaign.sh` owns the loop: build the arms, pin to a CCD,
-//! interleave the runs, read wall/user/sys/peak RSS from `/usr/bin/time`. That
-//! is what a shell is good at. Three things it is bad at live here instead:
-//!
-//! * **Digests.** BLAKE3 has no coreutils spelling, and hashing is what makes
-//!   an arm content-addressed rather than a mutable path.
-//! * **Output normalization.** The run-variant field list belongs to the crate
-//!   that owns the schema. A `sed` expression restating it was wrong twice in
-//!   one afternoon, which is why
-//!   [`lingrep::protocol::query::normalize_run_variance`] exists at all.
-//! * **The manifest seal.** A manifest is digested by the same code that
-//!   verifies it, so declaring and adjudicating cannot drift apart.
-//!
-//! Everything here is behind the `screen` feature, which is what "this part
-//! links the workspace" means for this crate. The adjudicator stays pure.
+//! Requires the `screen` feature to access `lingrep-core` catalog metadata and
+//! [`lingrep::protocol::query::normalize_run_variance`].
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -25,10 +13,7 @@ use crate::campaign::{
     WorkloadKind, progress,
 };
 
-/// Why the orchestrator cannot proceed.
-///
-/// Every variant stops the campaign. There is no recoverable case: a run whose
-/// identity cannot be established is not a run that may be appended anyway.
+/// Unrecoverable orchestration error returned during declaration, digesting, or recording.
 #[derive(Debug)]
 pub enum OrchestrateError {
     Unreadable {
@@ -167,17 +152,15 @@ impl std::fmt::Display for OrchestrateError {
                 found,
             } => write!(
                 formatter,
-                "{catalog} expected {expected} and was given {found}; runs are appended in \
-                 order so that an interrupted block can be resumed rather than abandoned \
-                 half-measured"
+                "expected {expected} for {catalog}, got {found}; observations must be recorded \
+                 in order"
             ),
             Self::NotACampaign { path, cause } => {
                 write!(formatter, "{} is not a campaign: {cause}", path.display())
             }
             Self::ProfileUnreadable { profile } => write!(
                 formatter,
-                "the workspace Cargo.toml declares no [profile.{profile}], so the build these \
-                 arms were compiled with cannot be recorded truthfully"
+                "the workspace Cargo.toml declares no [profile.{profile}]"
             ),
             Self::WorkerCountDiffers { sealed, observed } => {
                 let show = |value: &Option<u32>| {
@@ -194,10 +177,7 @@ impl std::fmt::Display for OrchestrateError {
             }
             Self::OutputCaptureDiffers { sealed, observed } => write!(
                 formatter,
-                "this run captured its output as {observed:?} and the campaign seals \
-                 {sealed:?}. The digest is the same number either way, but the two paths cost \
-                 the measured process differently, so a campaign that changes halfway compares \
-                 blocks measured under two rigs."
+                "this run captured output as {observed:?}, but the campaign seals {sealed:?}"
             ),
             Self::MalformedOutputDigest { value } => write!(
                 formatter,
@@ -228,7 +208,7 @@ impl std::fmt::Display for OrchestrateError {
             ),
             Self::CorpusNotMapped { catalog } => write!(
                 formatter,
-                "the sealed command needs a prepared corpus for {catalog}, but the campaign \
+                "sealed command requires a prepared corpus for {catalog}, but the campaign \
                  maps none"
             ),
             Self::CorpusMappingWithoutHole => write!(
@@ -260,8 +240,7 @@ fn read(path: &Path) -> Result<Vec<u8>, OrchestrateError> {
     })
 }
 
-/// BLAKE3 of a file's bytes, tagged so a digest is never mistaken for a hex
-/// blob of some other provenance.
+/// Returns the `blake3:`-prefixed digest of a regular file's bytes.
 pub fn digest_file(path: &Path) -> Result<String, OrchestrateError> {
     if !path.is_file() {
         return Err(OrchestrateError::NotAFile {
@@ -271,16 +250,11 @@ pub fn digest_file(path: &Path) -> Result<String, OrchestrateError> {
     Ok(format!("blake3:{}", blake3::hash(&read(path)?).to_hex()))
 }
 
-/// BLAKE3 of a run's output with the run-variant fields neutralized.
+/// Computes the `blake3:` digest of a JSONL output file after neutralizing run-variant fields and
+/// sorting object keys recursively.
 ///
-/// Each JSONL record is parsed, normalized, and re-encoded before hashing.
-/// Objects are recursively key-sorted before re-encoding, so two runs that emit
-/// the same records in a different key order still agree — and two runs that
-/// emit different records still differ. The explicit sort is required because
-/// workspace feature unification may enable `serde_json/preserve_order`.
-///
-/// The file is read one line at a time: a high-output catalog writes tens of
-/// gigabytes, more than `record` can hold in memory.
+/// Streams one line at a time so large outputs are not buffered in memory; explicit key sorting
+/// prevents drift if workspace feature unification enables `serde_json/preserve_order`.
 pub fn output_digest(path: &Path) -> Result<String, OrchestrateError> {
     use std::io::BufRead;
 
@@ -312,12 +286,8 @@ pub fn output_digest(path: &Path) -> Result<String, OrchestrateError> {
     Ok(hasher.finish())
 }
 
-/// The normalization behind [`output_digest`], one line at a time.
-///
-/// Extracted so a digest can be taken from a stream as well as a file, and
-/// so the two paths cannot drift: the digest of a run is the same number
-/// whichever way its output reached the hasher, which is what lets a baseline
-/// recorded one way be compared with a run measured the other.
+/// Incremental line-by-line JSONL normalizer and BLAKE3 hasher shared by [`output_digest`] and
+/// [`stream_digest`].
 pub struct OutputHasher {
     hasher: blake3::Hasher,
     lines: usize,
@@ -338,11 +308,11 @@ impl OutputHasher {
         }
     }
 
-    /// Fold one line in. Blank lines are skipped, as they always were.
+    /// Normalizes and hashes one JSONL line, skipping blank lines.
     ///
     /// # Errors
     ///
-    /// The 1-based line number, when the line is not JSON.
+    /// Returns the 1-based line number if `line` is not valid JSON.
     pub fn line(&mut self, line: &str) -> Result<(), usize> {
         self.lines += 1;
         if line.trim().is_empty() {
@@ -379,21 +349,15 @@ fn canonicalize_json(value: &mut serde_json::Value) {
     }
 }
 
-/// The digest of a run's output as it streams past, never materialized.
+/// Computes the normalized `blake3:` digest from a JSONL stream without writing it to disk.
 ///
-/// `matches --limit all --json` on `distributions.lx` over a large corpus can
-/// write ~42 GB that nothing reads except this function, against 43 GB of free
-/// disk — which is why a campaign whose bound was profiled on that corpus was
-/// measured on one 2.4x smaller instead.
-///
-/// **The whole input is consumed**, always, even after a parse failure. An
-/// early return would deliver `EPIPE` to the process under measurement and
-/// turn a correct run into a recorded failure, which is a worse outcome than
-/// hashing a few more megabytes.
+/// Drains `input` to EOF even after a JSON parse error so the upstream writer does not receive
+/// `EPIPE`.
 ///
 /// # Errors
 ///
-/// When reading fails, or a line is not JSON.
+/// Returns [`OrchestrateError::Unreadable`] on I/O failure or [`OrchestrateError::NotJsonl`] if
+/// any non-blank line is not valid JSON.
 pub fn stream_digest(input: &mut dyn std::io::BufRead) -> Result<String, OrchestrateError> {
     let mut hasher = OutputHasher::new();
     let mut failure: Option<OrchestrateError> = None;
@@ -439,12 +403,9 @@ fn observe_hostname() -> Result<String, OrchestrateError> {
         .ok_or(OrchestrateError::MachineUnobservable { field: "hostname" })
 }
 
-/// The machine this process is running on, as far as it can be observed.
+/// Reads the current host's `cpu_model`, `kernel`, and `rustc` version.
 ///
-/// `rustc` is provenance rather than a pin: it identifies the toolchain that
-/// built the arms, and the arms are already content-addressed, so a toolchain
-/// change after they were built cannot alter them. Only `cpu_model` and
-/// `kernel` are compared per block.
+/// Only `cpu_model` and `kernel` are compared per block; `rustc` is recorded for provenance.
 pub fn observe_machine() -> Result<Machine, OrchestrateError> {
     let cpu_model = observe_cpu_model()?;
     let kernel = observe_kernel()?;
@@ -462,7 +423,6 @@ pub fn observe_machine() -> Result<Machine, OrchestrateError> {
     })
 }
 
-/// `model name` from `/proc/cpuinfo`, unchanged, wherever procfs exists.
 #[cfg(not(target_os = "macos"))]
 fn observe_cpu_model() -> Result<String, OrchestrateError> {
     let cpuinfo = std::fs::read_to_string("/proc/cpuinfo")
@@ -507,12 +467,8 @@ fn sysctl(name: &'static str, field: &'static str) -> Result<String, Orchestrate
     Ok(value)
 }
 
-/// Everything both arms must have shared: argv, environment, affinity,
-/// workers, the freshly observed input digests, and the machine.
-///
-/// Excludes the binary. The two arms differ only in the binary, so this is the
-/// one identity that can be compared *across* them — and a one-pair screen has
-/// no other cross-arm check at all.
+/// Cross-arm digest covering argv, environment, affinity, workers, input digests, workload
+/// identities, and machine identity (excluding the arm binary).
 fn shared_fingerprint(
     execution: &Execution<'_>,
     machine: &Machine,
@@ -551,33 +507,24 @@ fn shared_fingerprint(
     Ok(format!("blake3:{}", hasher.finalize().to_hex()))
 }
 
-/// Everything one execution actually was.
+/// Execution parameters and input paths hashed into per-run fingerprints.
 pub struct Execution<'a> {
     pub argv: &'a [String],
-    /// Allowlisted environment, name and value, in the order the caller passed
-    /// them. Order is part of the fingerprint because the caller controls it
-    /// and a stable orchestrator produces a stable order.
+    /// Allowlisted `NAME=VALUE` entries hashed in caller-provided order.
     pub env: &'a [String],
     pub affinity: &'a str,
     pub workers: Option<u32>,
-    /// The arm binary, rehashed immediately before the run.
+    /// Arm executable path, rehashed before recording.
     pub binary: &'a Path,
-    /// Every small file input, rehashed immediately before the run. Prepared
-    /// artifacts are not here: they carry their own authenticated identity,
-    /// checked separately, because rehashing gigabytes per block would cost
-    /// more than the measurement it protects.
+    /// File inputs rehashed before recording; prepared artifacts are authenticated separately
+    /// via their manifest.
     pub inputs: &'a [PathBuf],
 }
 
-/// What the block actually ran, as one digest, including the binary.
+/// Arm-specific digest over `shared_fingerprint` inputs plus the rehashed arm binary.
 ///
-/// Argv alone would prove nothing — it carries *paths*, so a catalog edited
-/// between blocks leaves every argv identical. The observed half is what makes
-/// this checkable, and it is why [`crate::campaign::Refusal::ExecFingerprintDiffers`]
-/// can be stated as a fact about the runs rather than a hope about the setup.
-///
-/// Because it covers the binary it is arm-specific, and so can only be
-/// compared within one arm; `shared_fingerprint` is the other half.
+/// Covers observed file digests rather than argv paths alone; feeds
+/// [`crate::campaign::Refusal::ExecFingerprintDiffers`].
 pub fn exec_fingerprint(
     execution: &Execution<'_>,
     machine: &Machine,
@@ -590,18 +537,8 @@ pub fn exec_fingerprint(
     Ok(format!("blake3:{}", hasher.finalize().to_hex()))
 }
 
-/// A prepared artifact's recorded identity.
-///
-/// Read from the artifact's own manifest, so it costs a manifest parse and no
-/// hashing — which is what lets it run before *every* execution rather than
-/// once per invocation of the orchestrator.
-///
-/// It covers the stored token and location components by digest, the
-/// dictionary and token schema the tokens were produced under, and the
-/// document inventory. The document inventory alone is not enough for
-/// performance evidence: the same documents retokenized under a different
-/// dictionary change token count, attributes, predicates, matches and
-/// therefore work, while leaving that digest identical.
+/// Reads a prepared V1 corpus artifact's recorded identity digest from its manifest without
+/// rehashing component payloads.
 pub fn prepared_identity(path: &Path) -> Result<String, OrchestrateError> {
     let artifact = lingrep_corpus::CorpusArtifact::open(path).map_err(|cause| {
         OrchestrateError::Unreadable {
@@ -631,7 +568,7 @@ fn observe_workload(manifest: &Manifest) -> Result<Vec<(String, String)>, Orches
     Ok(observed)
 }
 
-/// Establish a workload input's identity at declare time.
+/// Computes the initial sealed [`WorkloadInput`] identity for `path`.
 pub fn workload_input(path: &str, kind: WorkloadKind) -> Result<WorkloadInput, OrchestrateError> {
     let identity = match kind {
         WorkloadKind::File => digest_file(Path::new(path))?,
@@ -644,11 +581,8 @@ pub fn workload_input(path: &str, kind: WorkloadKind) -> Result<WorkloadInput, O
     })
 }
 
-/// `lto` and `codegen-units` as the workspace actually declares them.
-///
-/// Read rather than accepted as a flag: an unoptimized build invalidates
-/// everything downstream, and a manifest whose build stanza is a claim proves
-/// nothing about the binaries beside it.
+/// Reads `[profile.<profile>]` `lto` and `codegen-units` from `root/Cargo.toml`, falling back to
+/// Cargo's defaults (`lto = "false"`, `codegen-units = 16`).
 pub fn read_build_profile(root: &Path, profile: &str) -> Result<BuildProfile, OrchestrateError> {
     let text = std::fs::read_to_string(root.join("Cargo.toml")).map_err(|cause| {
         OrchestrateError::Unreadable {
@@ -684,14 +618,12 @@ pub fn read_build_profile(root: &Path, profile: &str) -> Result<BuildProfile, Or
     }
     Ok(BuildProfile {
         profile: profile.to_owned(),
-        // Cargo's own defaults, so a profile that leaves a key out records
-        // what it will actually be compiled with.
         lto: lto.unwrap_or_else(|| "false".to_owned()),
         codegen_units: codegen_units.unwrap_or(16),
     })
 }
 
-/// The guardrail suite as it stands in this tree.
+/// Returns the tracked campaign catalog descriptors mirrored into [`CampaignCatalog`] values.
 pub fn campaign_catalogs() -> Vec<CampaignCatalog> {
     lingrep_core::testing::catalogs::catalog_campaign_descriptors()
         .into_iter()
@@ -710,7 +642,7 @@ pub fn campaign_catalogs() -> Vec<CampaignCatalog> {
         .collect()
 }
 
-/// Every regime tag a campaign may name, for a caller that mistyped one.
+/// Returns all runtime regime tags present in [`campaign_catalogs`].
 pub fn known_regimes() -> BTreeSet<String> {
     campaign_catalogs()
         .into_iter()
@@ -718,7 +650,7 @@ pub fn known_regimes() -> BTreeSet<String> {
         .collect()
 }
 
-/// What `declare` needs that is not observable.
+/// Caller-supplied inputs for sealing a new campaign manifest.
 pub struct Declaration {
     pub campaign: String,
     pub tier: Tier,
@@ -740,18 +672,17 @@ pub struct Declaration {
     pub calibration: Option<crate::calibration::CalibrationReference>,
     pub build: BuildProfile,
     pub arms: Arms,
-    /// What this campaign measures over. Sealed by the manifest digest,
-    /// because a path inside argv is not an identity.
+    /// Sealed workload inputs authenticated before every run.
     pub workload: Vec<WorkloadInput>,
-    /// The command every run executes. Required.
+    /// Required per-run command template.
     pub command_template: Vec<TemplateArg>,
-    /// The worker pool every run is executed with.
+    /// Sealed worker pool size, or `None` when omitted.
     pub workers: Option<u32>,
-    /// How each run's output reaches the hasher.
+    /// Sealed method for digesting each run's output.
     pub output_capture: OutputCapture,
 }
 
-/// Build the two arms' provenance by hashing what was actually built.
+/// Builds an [`Arm`] by hashing `binary` with [`digest_file`].
 pub fn arm(label: &str, commit: &str, binary: &Path) -> Result<Arm, OrchestrateError> {
     Ok(Arm {
         label: label.to_owned(),
@@ -760,22 +691,20 @@ pub fn arm(label: &str, commit: &str, binary: &Path) -> Result<Arm, OrchestrateE
     })
 }
 
-/// Seal a declaration into a campaign with no observations yet.
+/// Seals `declaration` into an empty [`Campaign`] with no per-catalog corpus map.
 pub fn declare(declaration: Declaration) -> Result<Campaign, OrchestrateError> {
     declare_with_catalog_corpora(declaration, BTreeMap::new())
 }
 
-/// Seal a declaration whose prepared artifact can vary by catalog.
+/// Seals `declaration` into an empty [`Campaign`] with per-catalog prepared artifact mappings for
+/// [`TemplateArg::Corpus`].
 ///
-/// The map is a separate argument rather than a second command source. Its
-/// paths are substituted only through [`TemplateArg::Corpus`], and every path
-/// must also appear among the authenticated prepared-artifact workloads.
+/// Every mapped corpus path must also appear in `declaration.workload` as a
+/// [`WorkloadKind::PreparedArtifact`].
 pub fn declare_with_catalog_corpora(
     declaration: Declaration,
     mut catalog_corpora: BTreeMap<String, String>,
 ) -> Result<Campaign, OrchestrateError> {
-    // Required here rather than tolerated, so the only campaigns without a
-    // sealed command are the ones that already exist on disk.
     if declaration.command_template.is_empty() {
         return Err(OrchestrateError::CommandTemplateMissing);
     }
@@ -785,8 +714,7 @@ pub fn declare_with_catalog_corpora(
             return Err(OrchestrateError::CalibrationRequiresWall);
         }
         catalogs.retain(|catalog| catalog.path == declaration.primary_catalog);
-        // A default corpus maps every tracked catalog; a calibration measures
-        // only the primary, so the other entries have no run to resolve.
+        // Calibration measures only the primary catalog, so drop corpus mappings for other catalogs.
         catalog_corpora.retain(|catalog, _| *catalog == declaration.primary_catalog);
     }
     if !catalogs
@@ -897,11 +825,8 @@ pub fn declare_with_catalog_corpora(
     })
 }
 
-/// Where a run's output identity comes from.
-///
-/// A path is hashed here; a digest was hashed by `digest-stream` as the run
-/// wrote it, and never touched the disk. The two produce the same number for
-/// the same output, so a campaign may use either and baselines do not move.
+/// Source of a run's normalized output digest: an on-disk JSONL file or a precomputed
+/// `digest-stream` digest.
 pub enum OutputIdentity<'a> {
     File(&'a Path),
     Digest(&'a str),
@@ -936,7 +861,7 @@ impl OutputIdentity<'_> {
     }
 }
 
-/// One measurement, as the orchestrator observed it.
+/// Timing and memory metrics captured for one execution.
 pub struct Measurement {
     pub catalog: String,
     pub arm: ArmId,
@@ -1009,9 +934,6 @@ pub fn record(
         });
     }
 
-    // How the output was captured, checked against the seal, for the same
-    // reason the pool is: it is part of the rig rather than part of the
-    // answer, and a campaign whose rig moved halfway is comparing two of them.
     if campaign.manifest.output_capture != output.capture() {
         return Err(OrchestrateError::OutputCaptureDiffers {
             sealed: campaign.manifest.output_capture,
@@ -1094,10 +1016,8 @@ pub fn record(
     Ok(observation)
 }
 
-/// Write a campaign atomically.
-///
-/// The discipline lives in [`crate::campaign::write`], which owns the file
-/// format; this only maps its error into the orchestrator's.
+/// Atomically writes `campaign` via [`crate::campaign::write`], mapping I/O errors to
+/// [`OrchestrateError::Unreadable`].
 pub fn write_campaign(path: &Path, campaign: &Campaign) -> Result<(), OrchestrateError> {
     crate::campaign::write(path, campaign).map_err(|cause| OrchestrateError::Unreadable {
         path: path.to_path_buf(),

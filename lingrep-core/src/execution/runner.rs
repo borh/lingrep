@@ -140,46 +140,24 @@ pub enum RunOutcome {
     Cancelled(ExecutionReport),
 }
 
-/// Intentional continuation result from one successful sink push.
-///
-/// Both variants carry the count, because a sink that publishes less than it
-/// was handed is the ordinary case, not the terminating one: filtering,
-/// deduplicating, and selecting sinks all continue. `Continue` once carried no
-/// count and the runner substituted the supplied slice length, which credited
-/// every such sink with records it discarded.
+/// Continuation result from one successful sink push.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SinkControl {
-    /// Continue with the next sentence, having published exactly this many
-    /// records from the supplied match slice.
+    /// Continue with the next sentence after publishing `records_emitted` records
+    /// from the supplied match slice.
     ///
-    /// This is a *count*, not a prefix: a filtering sink publishes a subset in
-    /// canonical order, not necessarily a leading run. The runner uses it only
-    /// for [`ExecutionProgress::records_emitted`], so the distinction from
-    /// [`Self::StopAfter`] is real but costs nothing here.
-    ///
-    /// **Count the supplied records that influenced published output.** A sink
-    /// that folds every match into an aggregate emits all of them even though
-    /// it writes one row — aggregation is not discard. A sink that skips a
-    /// match entirely, because it belongs to another pattern or fails a
-    /// predicate, did not emit it. Under that rule `matches_found -
-    /// records_emitted` is what publication threw away, which is the number
-    /// worth reporting.
+    /// Count every supplied record that contributed to published output (including
+    /// records folded into an aggregate), excluding skipped or filtered records.
     Continue { records_emitted: usize },
-    /// Complete without another source pull after publishing exactly this many
+    /// Complete without another source pull after publishing `records_emitted`
     /// leading records from the supplied match slice.
-    ///
-    /// Genuinely a prefix: a limit stops mid-slice, so the records after the
-    /// cut were never offered anywhere.
     StopAfter { records_emitted: usize },
 }
 
 impl SinkControl {
-    /// Resolve this control against the supplied canonical match slice.
+    /// Validates `self` against `supplied` and returns `(records_emitted, stop)`.
     ///
-    /// Returns the honest emission count and whether the run stops. Neither
-    /// variant may claim more records than it was handed; a sink that does has
-    /// miscounted, and accepting the claim would corrupt run accounting
-    /// silently.
+    /// Returns [`ExecutionError::Sink`] if `records_emitted > supplied`.
     pub fn emitted_records(self, supplied: usize) -> Result<(usize, bool), ExecutionError> {
         let (records_emitted, stop) = match self {
             Self::Continue { records_emitted } => (records_emitted, false),
@@ -195,17 +173,7 @@ impl SinkControl {
     }
 }
 
-/// Concurrent tasks a partition-publication stage fans out to on the shared
-/// pool, whatever the pool's width.
-///
-/// Publication parallelism saturates well before matching does: past eight
-/// concurrent lowering tasks the extra workers contend on memory and the
-/// allocator instead of saving wall, which is what pushed the fused-lowering
-/// candidate past its parallel-efficiency floor at the sixteen-worker
-/// default. Each parallel stage at the seam therefore splits its partition
-/// into at most this many tasks — bounding concurrency without a second
-/// pool — leaving the remaining workers to matching. The width matches the
-/// counting-shard clamp, and the choice is measured, not derived.
+/// Maximum concurrent tasks a partition-publication stage spawns on the shared pool.
 pub const PARTITION_PUBLICATION_WIDTH: usize = 8;
 
 /// Checks cancellation before and after each push and stops after the first
@@ -282,18 +250,10 @@ pub trait MatchSink {
         matches: &[Match],
     ) -> Result<SinkControl, Self::Error>;
 
-    /// Publishes one sentence's records together with its derived unit, key,
-    /// and tags.
+    /// Publishes one sentence's derived records (unit, key, and tags).
     ///
-    /// Defaults to projecting each record onto its published span and name and
-    /// calling [`MatchSink::push`]. A sink with no use for derived fields
-    /// needs no change and cannot accidentally publish them; overriding this is
-    /// how a sink opts in.
-    ///
-    /// Only [`crate::execution::PolicySink`] in its applying mode calls this.
-    /// The raw and passthrough modes have no records to offer — nothing derived
-    /// any — so they call `push`, and a policy-free catalog never allocates a
-    /// record it would not read.
+    /// Defaults to projecting each record via [`PublishedRecord::into_match`] and forwarding to
+    /// [`MatchSink::push`]. Called only by [`crate::execution::PolicySink`] in applying mode.
     fn push_records(
         &mut self,
         location: &SentenceLocation,
@@ -311,10 +271,9 @@ pub trait MatchSink {
     ///
     /// The caller-owned pool is part of this seam so a decorator may prepare
     /// independent sentences in parallel without constructing another pool.
-    /// The default implementation ignores the pool and keeps the
-    /// sentence-at-a-time behavior of [`Self::push`]. Cancellation is checked
-    /// at the same boundaries as [`Self::push`], and a stopping sink is never
-    /// offered a later sentence.
+    /// The default implementation ignores the pool and preserves the
+    /// sentence-at-a-time behavior of [`Self::push`]: cancellation is checked
+    /// at the same boundaries, and a stopping sink receives no later sentences.
     fn push_partition<V: TokenSequence + Sync>(
         &mut self,
         _pool: &rayon::ThreadPool,
@@ -330,12 +289,8 @@ pub trait MatchSink {
         )
     }
 
-    /// Publishes derived records for one partition in sentence order.
-    ///
-    /// This is the partition counterpart of [`Self::push_records`]. An
-    /// applying publication decorator can shape records in parallel, while an
-    /// inner sink that has no partition specialization keeps exactly its
-    /// existing ordered calls and stop behavior.
+    /// Publishes derived records for one partition in sentence order, defaulting to
+    /// [`publish_ordered`] over [`Self::push_records`].
     fn push_records_partition<V: TokenSequence + Sync>(
         &mut self,
         _pool: &rayon::ThreadPool,
@@ -387,8 +342,6 @@ impl<T: MatchSink + ?Sized> MatchSink for &mut T {
         (**self).push(location, sentence, matches)
     }
 
-    /// Forwards rather than inheriting the default, which would project the
-    /// records away before the borrowed sink ever saw them.
     fn push_records(
         &mut self,
         location: &SentenceLocation,
@@ -527,7 +480,7 @@ impl AnalysisBinding<NoSession> {
     }
 }
 
-/// What one execution run matches and how it publishes.
+/// Configuration for one bounded execution run.
 pub struct ExecutionRun<'a, A> {
     /// The analyzer session, or the schema of already tokenized batches.
     pub binding: AnalysisBinding<A>,
@@ -901,11 +854,7 @@ where
                     let mut projected = Vec::with_capacity(sentences.len());
                     let mut estimates = Vec::with_capacity(sentences.len());
                     let mut adjacency = Vec::with_capacity(sentences.len());
-                    // One dispatch for the whole batch, so a lane-parallel
-                    // session has a batch to spread. Ordinal assignment stays
-                    // strictly sequential below, because it is what makes a
-                    // run's sentence numbering independent of how the analysis
-                    // was scheduled.
+                    // Dispatch the whole batch for lane-parallel sessions, then assign sentence ordinals sequentially.
                     let analyzed_batch = analyzer.analyze_batch(sentences, plan.projection)?;
                     for AnalyzedTextInput {
                         location,
@@ -1093,11 +1042,7 @@ impl<'a, S: SentenceBatchSource + Send> BatchFeed<'a, S> {
         if !source.wants_lookahead() {
             return Self::Inline { source, limits };
         }
-        // A rendezvous channel, not a buffered one. With capacity 0 the
-        // producer decodes exactly one batch ahead and then blocks holding it,
-        // so at most two batches are resident: the one being published and the
-        // one just decoded. `sync_channel(1)` would allow a third — one
-        // buffered plus one held by a blocked sender.
+        // Rendezvous channel (capacity 0): at most two batches are resident (one publishing, one decoded ahead).
         let (sender, batches) = std::sync::mpsc::sync_channel(0);
         scope.spawn(move || {
             loop {
@@ -1106,8 +1051,7 @@ impl<'a, S: SentenceBatchSource + Send> BatchFeed<'a, S> {
                 }
                 let pulled = source.next_batch(limits);
                 let eof = matches!(pulled, Ok(None) | Err(_));
-                // A send failure means the consumer stopped and dropped the
-                // receiver. Nothing is owed to it, including the error.
+                // Send failure means the consumer dropped the receiver after stopping.
                 if sender.send(pulled).is_err() || eof {
                     return;
                 }
@@ -1116,13 +1060,11 @@ impl<'a, S: SentenceBatchSource + Send> BatchFeed<'a, S> {
         Self::Piped { batches }
     }
 
-    /// Returns the next batch, `None` at clean EOF, propagating source errors
-    /// in the position the source produced them.
+    /// Returns the next batch, `None` at clean EOF, propagating source errors in order.
     fn next(&mut self) -> Result<Option<ExecutionBatch>, ExecutionError> {
         match self {
             Self::Inline { source, limits } => source.next_batch(limits),
-            // A disconnect without a terminator means the producer observed
-            // cancellation; the executor's own check reports that.
+            // A closed channel without EOF indicates producer cancellation; the executor's cancellation check handles it.
             Self::Piped { batches } => batches.recv().unwrap_or(Ok(None)),
         }
     }

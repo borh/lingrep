@@ -1,8 +1,8 @@
 # AI agent guide for lingrep
 
 lingrep is a Rust pipeline for Japanese tokenization, pattern matching in the
-lingrep patterns language, and corpus analysis. This is the single agent-facing
-guide; `CLAUDE.md` is a symlink to it.
+lingrep patterns language, and corpus analysis. `AGENTS.md` is the single
+agent-facing guide; `CLAUDE.md` is a symlink to it.
 
 ## Read before acting
 
@@ -17,8 +17,8 @@ guide; `CLAUDE.md` is a symlink to it.
 | propose or change code at all | [docs/PERFORMANCE_REQUIREMENTS.md](docs/PERFORMANCE_REQUIREMENTS.md) |
 
 Record a baseline and profile before making an optimization claim;
-`PERFORMANCE_REQUIREMENTS.md` owns every performance bar, tier and acceptance
-criterion. Do not add performance numbers to this guide.
+`PERFORMANCE_REQUIREMENTS.md` defines every performance bar, tier, and
+acceptance criterion. Do not add performance numbers to this guide.
 
 ## Workspace map
 
@@ -31,13 +31,13 @@ criterion. Do not add performance numbers to this guide.
   sentence-final workflow.
 - `lingrep-web/`: web consumer of `CompiledCatalog` and immutable V1 artifacts.
   Packaged as `.#lingrep-web` and exposed as `nixosModules.lingrep-web`. The
-  unit binds loopback by default and expects a reverse proxy (Caddy/Nginx) to
+  unit binds loopback by default; configure a reverse proxy (Caddy or Nginx) to
   terminate TLS.
 - `lingrep-corpus/`: immutable V1 prepared-corpus artifacts, identity, provenance,
   and bounded sentence sources. N-grams are expressed by `patterns/lexicon/ngrams.lx`;
   gravity is an external analysis example over `ling` JSONL.
-  `word_vectors` reads the word-vector file that answers `near` tests and
-  `ling neighbors`; both binaries use it, so the two select the same values.
+  The `word_vectors` module reads the word-vector file used by `near` tests and
+  `ling neighbors`; both binaries share it so they select the same values.
 - `lingrep-cli-common/`: clap argument groups for both binaries and the
   `lingrep.query/v2`, `lingrep.diagnostic/v1`, and `lingrep.diff/v1` types
   that `ling` writes and `lingrep-web` reads.
@@ -59,7 +59,7 @@ The production API is:
 lingrep patterns definitions → FsmBuilder → immutable CompiledCatalog → NFA matching
 ```
 
-`FsmBuilder` owns mutable definition registration. Its atomic `build` rejects
+`FsmBuilder` holds mutable definition registration. Its atomic `build` rejects
 duplicate names and binds references against the complete accumulated catalog.
 `CompiledCatalog` is immutable and produces complete `Match` values in canonical
 `(start, end, pattern)` order.
@@ -74,10 +74,11 @@ let matches = matcher.try_find_matches(&tokens)?;
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-For independent sentences, use `SentenceMatcher` with a caller-owned Rayon
-pool and only the current streaming/chunked batch. It preserves sentence order;
-it does not authorize collecting a corpus. `CompiledCatalog` is the only
-compiled matcher, and there is no pattern-level parallelism.
+For independent sentences, pass only the current streaming or chunked batch to
+`SentenceMatcher` with a caller-owned Rayon pool; do not collect an entire
+corpus into memory. `SentenceMatcher` preserves sentence order.
+`CompiledCatalog` is the only compiled matcher, and there is no pattern-level
+parallelism.
 
 Reusable corpus storage belongs to `lingrep-corpus` V1 artifacts alone.
 
@@ -88,12 +89,13 @@ The portable, unprefixed keys are `text`, `surface`, `lemma`, `norm`, `upos`,
 text. Other keys use a namespace such as `unidic.*`, `sudachi.*`, `spacy.*`, or
 `feat.*`.
 
-The set is closed in two places — `validate_canonical_key` in
+The set is closed in two places: `validate_canonical_key` in
 `lingrep-core/src/token_match/attribute_key.rs` and `portable_attribute_key` in
-`tree-sitter-lingrep`'s `grammar.js`. Changing it requires both, in the order
-[pattern-language-co-development.md](docs/pattern-language-co-development.md)
-gives. An unprefixed key outside the set is a compile error, so `[orth=…]` and
-`[form=…]` are both refused: write `[text=…]`, or `[unidic.orthbase=…]` for
+`tree-sitter-lingrep`'s `grammar.js`. To change the set, update both in the
+order specified by
+[pattern-language-co-development.md](docs/pattern-language-co-development.md).
+An unprefixed key outside the set is a compile error, so `[orth=…]` and
+`[form=…]` are both rejected: write `[text=…]`, or `[unidic.orthbase=…]` for
 書字形基本形. `unidic.form` is 語形出現形, not the surface.
 
 The compiler folds `text` literals with `text_key`
@@ -109,14 +111,15 @@ and makes artifacts written before the rename unreadable.
 
 Analyzer identities are built from explicit revision constants, never from
 source bytes, so that editing a comment does not invalidate prepared corpora.
-Replace a revision when output changes; the pinned identity literals in
-`artifact_fingerprint_golden.rs` and `sudachi_contract.rs` fail until then.
+Replace a revision constant when analyzer output changes, and update the pinned
+identity literals in `artifact_fingerprint_golden.rs` and
+`sudachi_contract.rs`.
 The spaCy and Stanza adapters follow the same rule: their implementation
 identity is `ADAPTER_SEMANTICS_REVISION` in each adapter's `adapter.py`,
 mirrored in `lingrep-core/src/execution/external_process.rs`, and their runtime
 identity is the resolved package versions. Replace both copies when adapter
-output changes; the GiNZA golden test in `scripts/check-spacy-adapter.sh full`
-fails until then.
+output changes, then update the GiNZA golden file checked by
+`scripts/check-spacy-adapter.sh full`.
 
 Pretokenized CoNLL-U adds analyzer-neutral dependency keys `dep.head`,
 `dep.rel`, and `dep.enhanced`. Integer word `ID` is not a separate attribute:
@@ -125,15 +128,15 @@ matcher index plus one is the same sentence-local identity. Known UD FEATS use
 `conllu.feats` and `conllu.misc`. Range IDs and empty-node IDs are structural
 rows and do not become matcher tokens.
 
-Referencing an attribute the bound corpus's token schema does not carry —
-`[dep.rel=nsubj]` over Vibrato/UniDic, `[unidic.cform~連用形]` over CoNLL-U — is
-a warning, not an error: the attribute binds as absent on every token, so
-positive tests and `!=`/`!~`/`not in` match nothing while the complement `!(…)`
-matches every token. `matches` and `summarize` report this by default as
-`warning[attribute_unavailable]`, naming the attribute, the referencing
-definitions (`CatalogAnalysis::attribute_references`), and the corpus's token
-schema. Two cases are refused with exit code `2`: a dependency `where` clause
-without `dep.head`/`dep.rel`, and a value-kind conflict.
+A reference to an attribute that the bound corpus's token schema does not carry
+(such as `[dep.rel=nsubj]` over Vibrato/UniDic or `[unidic.cform~連用形]` over
+CoNLL-U) produces a warning rather than an error: the attribute binds as absent
+on every token, so positive tests and `!=`/`!~`/`not in` match nothing while
+the complement `!(…)` matches every token. By default, `matches` and
+`summarize` emit `warning[attribute_unavailable]` with the attribute name, the
+referencing definitions (`CatalogAnalysis::attribute_references`), and the
+corpus's token schema. Two cases are rejected with exit code `2`: a dependency
+`where` clause without `dep.head`/`dep.rel`, and a value-kind conflict.
 `check --schema {unidic-morphology, sudachi-morphology, tokenize, conllu}`
 reports the same finding without a corpus, and `doctor` adds a binding probe
 when both a catalog and a corpus are supplied.
@@ -169,19 +172,20 @@ converts the NINJAL archives. Every binary resolves `--dict-path`, then
 The BLAKE3 of each decompressed `.dic` is pinned twice: in `DICTIONARIES` in
 `packaged_dictionaries.rs`, which `ling dictionary install` checks, and in
 `vibrato-dictionaries.tests.digests` in `flake.nix`, which checks the release
-and the conversion from source. A unit test asserts that both pins match. A
-dictionary whose bytes change is a new release tag with new digests, never a
-replaced asset, because the digest is part of every analysis identity.
+and the conversion from source. A unit test asserts that both pins match. If a
+dictionary's bytes change, publish a new release tag with new digests rather
+than replacing an existing asset, because the digest is part of every analysis
+identity.
 
 The installed and packaged dictionaries are uncompressed, rkyv-serialized,
 memory-mapped `.dic` files. The loader expands a user-supplied `.zst` archive
 into `~/.cache/vibrato-rkyv/` and maps that copy; the identity digest is over
 the decompressed bytes, so compression does not change `dictionary_identity`.
 
-Adding a dictionary requires its source in `unidicSources` and its asset hash in
-`unidicReleaseHashes` in `flake.nix`, its BLAKE3 in both pins, an entry in
-`DICTIONARIES.md`, and a tokenization check against its `share/vibrato/*.dic`
-output.
+To add a dictionary, add its source to `unidicSources` and its asset hash to
+`unidicReleaseHashes` in `flake.nix`, pin its BLAKE3 in both locations,
+document it in `DICTIONARIES.md`, and verify tokenization against its
+`share/vibrato/*.dic` output.
 
 ## Development workflow
 
@@ -242,14 +246,14 @@ The lingrep patterns grammar is a pinned `tree-sitter-lingrep` Cargo Git
 dependency, and a syntax change requires coordinated work in both repositories.
 A local grammar clone is optional; this workspace does not vendor or build one.
 
-- A new syntax requires the pinned revision bumped in `Cargo.toml` with
-  `Cargo.lock` refreshed, the lowerer
-  (`lingrep-core/src/fsm/compiler/lower.rs`), `lingrep/src/pattern_reference.rs`
-  so `ling check --help` and `ling-check(1)` describe it, and every exhaustive
-  match the lowerer feeds — `fsm/types.rs` impls, `matcher/predicate.rs`,
-  `compiler/oracle.rs`, and the owned-byte and regex-byte accounting sites.
-- Tests go in `lingrep-core/tests/suite/pattern_compiler_contract.rs` or another
-  `lingrep-core/tests/suite/*.rs`, plus a matching `mod` line in
+- For new syntax, bump the pinned revision in `Cargo.toml` and refresh
+  `Cargo.lock`, update the lowerer (`lingrep-core/src/fsm/compiler/lower.rs`),
+  update `lingrep/src/pattern_reference.rs` so `ling check --help` and
+  `ling-check(1)` describe it, and update every exhaustive match that the
+  lowerer feeds (`fsm/types.rs` impls, `matcher/predicate.rs`,
+  `compiler/oracle.rs`, and the owned-byte and regex-byte accounting sites).
+- Add integration tests to `lingrep-core/tests/suite/pattern_compiler_contract.rs`
+  or another `lingrep-core/tests/suite/*.rs` file, with a matching `mod` line in
   `lingrep-core/tests/suite/main.rs`. Do not add a top-level
   `lingrep-core/tests/*.rs`, which builds a separate test binary;
   `scripts/check-test-consolidation.sh` enforces both rules.
@@ -261,9 +265,10 @@ The full procedure, including the grammar clone and the verification commands, i
 
 ## Git workflow
 
-Commits are `type(scope): summary` with a body explaining what and why. Types
-in use: `feat`, `fix`, `perf`, `refactor`, `test`, `docs`, `chore`, `ci`,
-`merge`. Work happens on a branch off `main`, which always passes CI.
+Format commit subjects as `type(scope): summary` with a body explaining what
+changed and why. Types in use: `feat`, `fix`, `perf`, `refactor`, `test`,
+`docs`, `chore`, `ci`, `merge`. Work happens on a branch off `main`, which
+always passes CI.
 
 Create worktrees with worktrunk: `wt switch --create <branch>` puts one beside
 the primary checkout as `../lingrep.<branch>`, and the `post-start` hook in
@@ -290,19 +295,20 @@ checkout and any worktree that holds unmerged work.
 
 ## Debugging a pattern that does not match
 
-1. Parse it from a `tree-sitter-lingrep` clone: `tree-sitter parse patterns/x.lx`.
-2. `ling check --patterns patterns/x.lx` for compiled-catalog warnings
+1. Parse the catalog from a `tree-sitter-lingrep` clone:
+   `tree-sitter parse patterns/x.lx`.
+2. Run `ling check --patterns patterns/x.lx` for compiled-catalog warnings
    and drift evidence; add `--schema <schema>` to list the referenced
-   attributes that schema cannot supply.
-3. Read the run's stderr: a `warning[attribute_unavailable]` means the corpus
-   cannot supply a referenced attribute at all, and names the definitions.
-4. `cargo test -p lingrep-core --lib fsm::compiler` and `... fsm::matcher`.
-5. `ling coverage --patterns patterns/x.lx` — the usual cause is an
-   absence-sensitive exclusion over a sparse attribute, and this command
-   names it.
-6. `ling explore` for interactive iteration.
-7. `ling matches --trace-policy N` when the match exists but is not
-   published; the cause is then the policy, not matching.
+   attributes that the chosen schema cannot supply.
+3. Read the run's stderr: `warning[attribute_unavailable]` means the corpus
+   cannot supply a referenced attribute, and it lists the affected definitions.
+4. Run `cargo test -p lingrep-core --lib fsm::compiler` and
+   `cargo test -p lingrep-core --lib fsm::matcher`.
+5. Run `ling coverage --patterns patterns/x.lx` to identify absence-sensitive
+   exclusions over sparse attributes, which are the usual cause.
+6. Run `ling explore` for interactive iteration.
+7. Run `ling matches --trace-policy N` when the match exists but is not
+   published; in that case the policy, not matching, suppresses it.
 
 ## Documentation index
 

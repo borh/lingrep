@@ -9,17 +9,6 @@ use std::sync::Arc;
 
 use crate::corpus::conllu::EnhancedNodeId;
 
-/// A pattern match found in a token sequence
-///
-/// # End Position Convention
-///
-/// **IMPORTANT:** `end` uses **exclusive** positioning (Rust range convention):
-/// - A match covering tokens at positions 0, 1, 2 has `start=0, end=3`
-/// - Length calculation: `end - start` gives token count
-/// - Slicing: `tokens[start..end]` works naturally
-///
-/// This matches the compiled NFA matcher's convention and Rust's range syntax
-/// (`0..n`).
 /// One observable named capture within a successful lingrep patterns match.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Ord, PartialOrd)]
 pub struct Capture {
@@ -101,14 +90,15 @@ pub struct BasicDependency {
     pub relation: CompactString,
 }
 
+/// A pattern match over the half-open token range `start..end`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Match {
     pub witnesses: Box<[Witness]>,
-    /// Name of the pattern that matched
+    /// Name of the pattern that matched.
     pub pattern: CompactString,
-    /// Start position of match (inclusive, first token index)
+    /// Inclusive first token index.
     pub start: usize,
-    /// End position of match (exclusive, one past last token)
+    /// Exclusive end token index (one past the last token).
     pub end: usize,
     /// Canonically ordered named subspans participating in this match.
     pub captures: Box<[Capture]>,
@@ -125,7 +115,7 @@ pub struct Match {
 ///
 /// The complete CoNLL-U scalar projection is retained so `key:` can read an
 /// empty node after matching without keeping the sentence graph alive through
-/// publication. String-set attributes remain predicate-only in this slice.
+/// publication. String-set attributes are evaluated only in predicates.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Ord, PartialOrd)]
 pub struct GraphNodeAttribute {
     pub name: AttributeKey,
@@ -293,7 +283,6 @@ impl AttrValueType {
     }
 }
 
-// Manual PartialEq implementation that compares regex patterns as strings
 impl PartialEq for AttrValueType {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
@@ -315,7 +304,6 @@ impl PartialEq for AttrValueType {
 
 impl Eq for AttrValueType {}
 
-// Deterministic ordering for AttrValueType
 impl PartialOrd for AttrValueType {
     fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
         Some(self.cmp(other))
@@ -392,21 +380,16 @@ impl fmt::Display for AttrValueType {
 pub(crate) struct AttrValue<A = TokenAttributeIndex> {
     pub attr: A,
     pub value: AttrValueType,
-    /// Whether this atom is a **true complement** (`!(attr op value)`).
+    /// Whether this atom is a true complement (`!(attr op value)`).
     ///
-    /// Distinct from the negated operators (`!=`, `not in`, `!~`), which are
-    /// false for a token lacking the attribute because presence is checked
-    /// before the operator. A complemented atom is *true* for that token: the
-    /// complement is taken over the whole test, presence included. See
-    /// `a_complemented_atom_holds_for_a_token_missing_the_attribute`.
-    ///
-    /// `#[serde(default)]` so an artifact without this field reads back as the
-    /// uncomplemented atom it recorded.
+    /// Negated operators (`!=`, `not in`, `!~`) evaluate false when the
+    /// attribute is absent, whereas a complemented atom evaluates true.
+    /// `#[serde(default)]` preserves compatibility with serialized atoms that
+    /// omit this field.
     #[serde(default)]
     pub complement: bool,
 }
 
-// Manual implementations for Eq/Hash
 impl<A: PartialEq> PartialEq for AttrValue<A> {
     fn eq(&self, other: &Self) -> bool {
         self.attr == other.attr && self.value == other.value && self.complement == other.complement
@@ -418,11 +401,8 @@ impl<A: Eq> Eq for AttrValue<A> {}
 impl<A: Hash> Hash for AttrValue<A> {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         self.attr.hash(state);
-        // Discriminant first: the arms below hash only the inner value, so
-        // `Single("x")`, `Contains("x")`, and `NotContains("x")` — three
-        // values that are unequal under `PartialEq` — would otherwise share a
-        // bucket. No persisted artifact keys on this hash, so changing it is
-        // free.
+        // Hash the discriminant first so variants carrying equal inner values
+        // (such as `Single` and `Contains`) do not collide.
         std::mem::discriminant(&self.value).hash(state);
         match &self.value {
             AttrValueType::Single(s) => s.hash(state),
@@ -437,10 +417,8 @@ impl<A: Hash> Hash for AttrValue<A> {
             AttrValueType::Regex(re) => re.as_str().hash(state),
             AttrValueType::NotRegex(re) => re.as_str().hash(state),
         }
-        // Appended, and only when set. Hashing `false` unconditionally would
-        // move every existing catalog's digest to record a property no
-        // tracked catalog uses. This matches the append-only discipline of
-        // other semantic hash tags.
+        // Hash `complement` only when true so uncomplemented atoms keep their
+        // existing hash.
         if self.complement {
             state.write_u8(1);
         }
@@ -450,7 +428,7 @@ impl<A: Hash> Hash for AttrValue<A> {
 /// Analyzer-independent token predicate atom retained by a compiled catalog.
 pub(crate) type SymbolicAttrValue = AttrValue<AttributeKey>;
 
-/// The scalar attributes `predicate` tests. A word that lacks one of them and
+/// Scalar attributes tested by `predicate`. A word that lacks one of them and
 /// does not satisfy the predicate leaves a count over the predicate unknown.
 /// A string-set attribute is not listed: a word without one holds no member.
 pub(crate) fn scalar_attributes(
@@ -470,7 +448,6 @@ pub(crate) fn scalar_attributes(
         .map(|atom| &atom.attr)
 }
 
-// Deterministic ordering for AttrValue
 impl<A: Ord> PartialOrd for AttrValue<A> {
     fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
         Some(self.cmp(other))
@@ -479,8 +456,7 @@ impl<A: Ord> PartialOrd for AttrValue<A> {
 
 impl<A: Ord> Ord for AttrValue<A> {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        // Put complement last so adding complement support does not reorder
-        // existing all-uncomplemented catalogs.
+        // Order `complement` last so uncomplemented atoms keep their relative order.
         self.attr
             .cmp(&other.attr)
             .then_with(|| self.value.cmp(&other.value))

@@ -59,6 +59,11 @@ retrying a candidate search.
 
 ### Added
 
+- The other endpoint of `relation(...)` and the peer of `same_entity(...)`
+  accept a token test, such as `argument:[lemma=本]`, that checks the head
+  word of the linked span, including spans in other sentences of the
+  document. `& referent=著者` selects an edge whose endpoint is that
+  external referent.
 - LX supports named anchors, relation families and regular dependency paths.
   See the [language reference](docs/pattern-language-reference.md).
 - The web editor supports live search, dependency exploration and inspection

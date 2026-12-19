@@ -28,13 +28,7 @@ use tempfile::TempDir;
 const SENTENCES: usize = 4_000;
 const TOKENS: u64 = SENTENCES as u64;
 
-/// The build benchmark writes its own corpus rather than reusing the
-/// single-token one the read benchmarks measure against. Block encoding is
-/// charged per token *and* per attribute, and its string table amortizes over
-/// the block, so a corpus of 4,000 identical one-token sentences understates
-/// both: the table holds one entry and every lookup hits it. This sentence
-/// tokenizes into a realistic row count with values that recur at a realistic
-/// rate.
+// Multi-token input avoids a degenerate single-entry string table during block-encoding benchmarks.
 const BUILD_SENTENCE: &str = "この研究では、大学院の学生が行った調査の結果について詳しく報告する。";
 const BUILD_SENTENCES: usize = 2_000;
 
@@ -297,9 +291,6 @@ fn prepared_tokens(c: &mut Criterion) {
     });
     group.finish();
 
-    // Each iteration publishes into a directory that does not yet exist, as
-    // `CorpusBuilder` requires, and the timing loop is manual so that creating
-    // and removing it is not charged to the measurement.
     let mut group = c.benchmark_group("prepared_build");
     group.sample_size(20);
     group.bench_function("build_artifact", |b| {

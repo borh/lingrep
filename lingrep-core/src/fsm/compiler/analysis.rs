@@ -1,9 +1,8 @@
-//! What a catalog says about attributes it can only test when they are present.
+//! Authored-catalog static analysis: absence-sensitive exclusions, lexicon
+//! projections, attribute references, and single-token definitions.
 //!
-//! Separate from [`super::CompilerStats`], which counts compiled shapes, and
-//! from [`crate::fsm::CompiledCatalog`], which holds execution state and no source
-//! provenance at all. This records where an author *wrote* something, so it
-//! belongs to the compile output rather than to the matcher.
+//! Carried on [`super::CompileOutput`] because [`crate::fsm::CompiledCatalog`]
+//! retains no source provenance.
 
 use super::model::ExprTree as _;
 use std::collections::{BTreeMap, BTreeSet};
@@ -17,28 +16,19 @@ use super::model::{
 use crate::fsm::types::AttrValueType;
 use crate::token_match::AttributeKey;
 
-/// One definition's use of one attribute under an operator that is false when
+/// One definition's use of an attribute under an operator that is false when
 /// the attribute is absent.
-///
-/// Carries its own provenance because the consumer is a report, not the
-/// matcher: [`crate::fsm::CompiledCatalog`] retains neither the source registry nor
-/// definition spans, so a name recovered from it later would be recovered from
-/// nothing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExclusionSite {
-    /// The definition whose body contains the operator — never a referrer.
+    /// The definition whose body contains the operator, never a referrer.
     pub definition: CompactString,
     pub attribute: AttributeKey,
     pub source_name: CompactString,
-    /// 1-indexed line of the definition's own declaration. Per-predicate spans
-    /// do not survive binding; a declaration line locates a short fragment.
+    /// 1-indexed line of the definition's declaration.
     pub declaration_line: usize,
-    /// How many absence-sensitive occurrences over this attribute the
-    /// definition contains.
+    /// Number of absence-sensitive occurrences over this attribute in the definition.
     pub site_count: usize,
-    /// Whether this definition is evaluated at all. An unreferenced fragment
-    /// is not, so its exclusion cannot be exposed however partial the
-    /// attribute is.
+    /// Whether this definition is evaluated; unreferenced fragments are `false`.
     pub reachable: bool,
 }
 
@@ -51,29 +41,26 @@ pub struct LexiconProjectionSite {
     pub reachable: bool,
 }
 
-/// One definition's use of one attribute, under any operator or polarity.
+/// One definition's use of an attribute under any operator or polarity.
 ///
-/// The complete referenced set per definition — token predicates wherever they
-/// sit (lookaround bodies included), `same_as` projections, `where`-clause
-/// edge attributes, and lexicon `by` keys — so a diagnostic about an
-/// attribute the corpus cannot supply can name the definitions that wrote it.
-/// Publication-policy projections (`key:`, `transform:`) are excluded from
-/// definition sites; diagnostics on them identify the policy.
+/// Covers token predicates (including lookaround bodies), `same_as`
+/// projections, `where`-clause edge attributes, and lexicon `by` keys.
+/// Excludes publication-policy projections (`key:`, `transform:`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AttributeReferenceSite {
-    /// The definition whose body contains the reference — never a referrer.
+    /// The definition whose body contains the reference, never a referrer.
     pub definition: CompactString,
     pub attribute: AttributeKey,
     pub source_name: CompactString,
-    /// 1-indexed line of the definition's own declaration.
+    /// 1-indexed line of the definition's declaration.
     pub declaration_line: usize,
-    /// How many references over this attribute the definition contains.
+    /// Number of references to this attribute in the definition.
     pub site_count: usize,
-    /// Whether this definition is evaluated at all.
+    /// Whether this definition is evaluated.
     pub reachable: bool,
 }
 
-/// Everything this compile learned about the catalog as authored.
+/// Static analysis of the authored catalog collected during compilation.
 #[derive(Clone, Debug, Default)]
 pub struct CatalogAnalysis {
     absence_sensitive_exclusions: Box<[ExclusionSite]>,
@@ -120,10 +107,8 @@ impl CatalogAnalysis {
     }
 }
 
-/// True when this atom's operator is false for a token lacking the attribute.
-///
-/// The complement check is load-bearing and not an optimization: `!(A!=x)` is a
-/// true complement, so absence satisfies it and it can never be exposed.
+/// Returns `true` when the atom's operator is false on a missing attribute;
+/// complemented operators (`!(A!=x)`) match on absence and return `false`.
 fn is_absence_sensitive(value: &AttrValueType, complement: bool) -> bool {
     !complement
         && matches!(
@@ -174,12 +159,7 @@ fn collect_references(expr: &BoundExpr, into: &mut BTreeMap<AttributeKey, usize>
     }
 }
 
-/// Builds the analysis.
-///
-/// `evaluated` must be every definition that can be evaluated — referenced
-/// fragments *and* emitting definitions. See
-/// [`super::unused_fragment_warnings`] for why those are not the same set as
-/// that pass's internal `reachable`.
+/// `evaluated` must include both emitting definitions and referenced fragments.
 pub(crate) fn analyze(bound: &BoundProgram, evaluated: &BTreeSet<DefinitionId>) -> CatalogAnalysis {
     let mut sites = Vec::new();
     let mut projections = Vec::new();
@@ -296,6 +276,14 @@ pub(crate) fn analyze(bound: &BoundProgram, evaluated: &BTreeSet<DefinitionId>) 
                 }
             }
         }
+        for constraint in definition.annotation_constraints() {
+            for predicate in constraint.peer_test().into_iter().flatten() {
+                collect_predicate(predicate, &mut per_attribute);
+                for atom in predicate {
+                    *referenced.entry(atom.attr.clone()).or_default() += 1;
+                }
+            }
+        }
         let authored_name = super::parameters::authored_name(&definition.name);
         has_specializations |= authored_name.len() != definition.name.len();
         let definition_name = CompactString::from(authored_name);
@@ -314,8 +302,7 @@ pub(crate) fn analyze(bound: &BoundProgram, evaluated: &BTreeSet<DefinitionId>) 
                 reachable: true,
             }));
         }
-        // A lexicon is always scanned; a pattern or fragment is evaluated
-        // exactly when the exclusion analysis says it is.
+        // Lexicons are always scanned; patterns and fragments are reachable iff in `evaluated`.
         let reachable = matches!(&definition.body, BoundDefinitionBody::Lexicon { .. })
             || evaluated.contains(&definition.id);
         for (attribute, site_count) in referenced {
@@ -421,8 +408,6 @@ mod tests {
             .collect()
     }
 
-    /// Table-driven over all three absence-sensitive variants. A test covering
-    /// only `NotIn` would let an implementation matching one variant pass.
     #[test]
     fn every_absence_sensitive_operator_is_recorded() {
         for operator in ["p := [text!=x].", "p := [text!~x].", "p := [text!~ /x/]."] {
@@ -434,8 +419,6 @@ mod tests {
         }
     }
 
-    /// The complement is a *true* complement: it holds for a token missing the
-    /// attribute, so it can never be exposed and must not be recorded.
     #[test]
     fn a_complemented_operator_is_not_recorded() {
         for operator in [
@@ -447,9 +430,6 @@ mod tests {
         }
     }
 
-    /// A positive operator is also false on absence, but that is the author's
-    /// evident intent: `[text=x]` asks for a token that has `orth`. Only the
-    /// negated spellings read as "everything except".
     #[test]
     fn positive_operators_are_not_recorded() {
         for operator in ["p := [text=x].", "p := [text in {x}].", "p := [text~x]."] {
@@ -465,8 +445,6 @@ mod tests {
         );
     }
 
-    /// A lookaround body is evaluated, so an exclusion inside one is exposed
-    /// exactly as an inline one is.
     #[test]
     fn an_exclusion_inside_a_lookaround_is_recorded() {
         assert_eq!(
@@ -475,10 +453,6 @@ mod tests {
         );
     }
 
-    /// Keyed by the definition containing the text, never the referrer:
-    /// `double-wo.lx`'s two `[orthBase!=を]` sites are inside fragments, and
-    /// naming the emitting pattern would point an author at a definition that
-    /// does not contain the operator to edit.
     #[test]
     fn a_site_is_keyed_by_the_definition_containing_it_not_the_referrer() {
         assert_eq!(
@@ -487,10 +461,6 @@ mod tests {
         );
     }
 
-    /// The trap this analysis must not fall into. `unused_fragment_warnings`'
-    /// `reachable` set holds referenced *fragments*; an emitting definition is
-    /// excluded from its diagnostic by a visibility test, not by membership.
-    /// Reusing that set unchanged marks every pattern-level exclusion `inert`.
     #[test]
     fn an_exclusion_written_directly_in_a_pattern_is_reachable() {
         let output = compile_catalog(
@@ -518,8 +488,6 @@ mod tests {
             .to_vec()
     }
 
-    /// Provenance is per record: a catalog assembled from two files has two
-    /// source names, and an author given only a line cannot find the second.
     #[test]
     fn each_site_carries_the_source_it_was_written_in() {
         let sites = builder_sites(&[
@@ -541,8 +509,6 @@ mod tests {
         assert!(sites.iter().all(|site| site.declaration_line == 1));
     }
 
-    /// The counterexample that makes "exposure" honest: an unreferenced
-    /// fragment is never evaluated, so no absent token can reach it.
     #[test]
     fn an_unreferenced_fragment_is_recorded_but_not_reachable() {
         let sites = builder_sites(&[(
@@ -577,9 +543,6 @@ mod tests {
             .collect()
     }
 
-    /// Unlike the exclusion analysis, every operator and both polarities are
-    /// references: the consumer asks "does this catalog read the attribute at
-    /// all", not "is it exposed to absence".
     #[test]
     fn every_operator_and_polarity_is_a_reference() {
         assert_eq!(
@@ -592,7 +555,6 @@ mod tests {
         );
     }
 
-    /// `same_as` reads its projection attribute without writing a predicate.
     #[test]
     fn a_same_as_projection_is_a_reference() {
         assert_eq!(
@@ -604,8 +566,6 @@ mod tests {
         );
     }
 
-    /// A `where` clause reads both edge attributes per constraint, and a
-    /// lookaround body is read exactly as an inline expression is.
     #[test]
     fn where_edges_and_lookaround_bodies_are_references() {
         assert_eq!(
@@ -646,8 +606,6 @@ mod tests {
         );
     }
 
-    /// A lexicon's `by` keys are read by every scan, so they are references
-    /// and always reachable.
     #[test]
     fn lexicon_by_keys_are_references() {
         assert_eq!(
@@ -659,8 +617,6 @@ mod tests {
         );
     }
 
-    /// Reference sites share the exclusion analysis's referrer rule and
-    /// reachability: an orphan fragment's references exist but are inert.
     #[test]
     fn an_orphan_fragments_references_are_not_reachable() {
         assert_eq!(

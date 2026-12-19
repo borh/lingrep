@@ -25,7 +25,7 @@ use super::{
     declared_token_schema, text_key,
 };
 
-/// Immutable Vibrato configuration and the scalar schema it can produce.
+/// Immutable Vibrato configuration and the scalar schema that it produces.
 #[derive(Clone)]
 pub struct VibratoPlan {
     tokenizer: Tokenizer,
@@ -61,11 +61,10 @@ impl VibratoPlan {
         )
     }
 
-    /// Builds a plan that analyzes the [`ViewFold`] view of each sentence,
-    /// protecting the surfaces of the tokenizer's system and user lexicons.
+    /// Builds a plan that analyzes the [`ViewFold`] view of each sentence while
+    /// preserving surfaces from the system and user lexicons of `tokenizer`.
     ///
-    /// `dictionary` is the path `tokenizer` was loaded from; it names the
-    /// dictionary in the error.
+    /// `dictionary` is reported in [`LexiconEnumerationError`] if lexicon enumeration fails.
     ///
     /// # Errors
     ///
@@ -141,17 +140,11 @@ impl VibratoPlan {
         }
     }
 
-    /// Builds the descriptor a [`VibratoPlan`] with these settings would carry,
-    /// without loading a tokenizer.
+    /// Builds the [`AnalyzerDescriptor`] matching [`VibratoPlan::configured`] for these
+    /// settings without loading a tokenizer.
     ///
-    /// A caller that has to name a content-addressed artifact needs the
-    /// analyzer's semantic identity *before* it decides whether to build, and
-    /// loading a ~1.3 GB dictionary to answer "does this already exist" would
-    /// invert the cost of the question. The descriptor is a pure function of
-    /// these four inputs, so this is the same value [`VibratoPlan::configured`]
-    /// stores. The adapter, projection, and output tags below own semantic
-    /// versioning for built-in Vibrato tokenization: an output-affecting change
-    /// must bump the applicable tag so prepared-corpus identity moves with it.
+    /// Bump the applicable `lingrep.vibrato-*/v*` tag below whenever a change alters
+    /// built-in Vibrato tokenization output so prepared-corpus identity changes with it.
     #[must_use]
     pub fn descriptor_for(
         dictionary_digest: [u8; 32],
@@ -195,8 +188,8 @@ impl VibratoPlan {
         &self.descriptor
     }
 
-    /// A plan over the same tokenizer and protected-surface table with the
-    /// descriptor [`Self::configured`] would build from these settings.
+    /// Returns a plan reusing this tokenizer and protected-surface table with the
+    /// descriptor that [`Self::configured`] builds for these settings.
     #[must_use]
     pub fn reconfigured(
         &self,
@@ -259,8 +252,7 @@ impl VibratoPlan {
         .map_err(|error| error.source)?)
     }
 
-    /// Tokenizes one sentence, as a session of this plan analyzes it, with
-    /// every attribute.
+    /// Tokenizes one sentence with all UniDic attributes using this plan's [`ViewFold`].
     #[must_use]
     pub fn tokenize(&self, text: &str) -> Vec<TokenInfo> {
         tokenize_folded(text, &self.tokenizer, &self.fold)
@@ -758,7 +750,6 @@ fn next_feature_field(rest: &str) -> (Cow<'_, str>, Option<&str>) {
         };
         value.push_str(chunk);
         match after.strip_prefix('"') {
-            // A doubled quote is one literal quote, and the field continues.
             Some(escaped) => {
                 value.push('"');
                 tail = escaped;
@@ -782,8 +773,6 @@ pub fn featurize(token: &Token, next_token: Option<&Token>) -> TokenInfo {
     ))
 }
 
-/// Joins up to four POS components into a hyphen-separated `CompactString`
-/// without intermediate `Vec` or `String` allocations.
 fn push_pos_tag<'a>(parts: impl IntoIterator<Item = &'a str>) -> CompactString {
     let mut tag = CompactString::default();
     for part in parts {
@@ -892,10 +881,6 @@ fn featurize_selected<'a>(
         }
     }
 
-    // Computed after the fallback above and unchanged by it: the rule is
-    // "the normalized lemma if present, else the surface", and the
-    // fallback sets lemma to exactly that surface. This is the established
-    // local convention the fallback generalises, not a new one.
     if requested[Norm as usize] {
         values[Norm as usize] = Some(match values[Lemma as usize].as_ref() {
             None => CompactString::from(analyzed_surface),
@@ -935,13 +920,11 @@ fn featurize_selected<'a>(
     values
 }
 
-/// Tokenizes `text` with every attribute, folding it with
-/// [`ViewFold::unprotected`].
+/// Tokenizes `text` with every attribute after applying [`ViewFold::unprotected`].
 pub fn tokenize(text: &str, tokenizer: &Tokenizer) -> Vec<TokenInfo> {
     tokenize_folded(text, tokenizer, &UNPROTECTED)
 }
 
-/// Tokenizes the `fold` view of `text` with every attribute.
 fn tokenize_folded(text: &str, tokenizer: &Tokenizer, fold: &ViewFold) -> Vec<TokenInfo> {
     let mut worker = tokenizer.new_worker();
     let mut tokens = Vec::new();
@@ -955,8 +938,8 @@ fn tokenize_folded(text: &str, tokenizer: &Tokenizer, fold: &ViewFold) -> Vec<To
     tokens
 }
 
-/// Tokenizes one sentence directly into the catalog's dense execution
-/// projection, folding it with [`ViewFold::unprotected`].
+/// Tokenizes one sentence into the catalog's dense execution projection after
+/// applying [`ViewFold::unprotected`].
 pub fn tokenize_bound(
     text: &str,
     tokenizer: &Tokenizer,
@@ -1126,7 +1109,7 @@ mod tests {
 
         let other = tokenizer_with_surfaces(&["犬"]);
         let read = memoized_dictionary_fold(&other, dictionary, Some(&memo))
-            .expect("a recorded fold needs no enumeration");
+            .expect("a recorded fold requires no enumeration");
         assert_eq!(read.identity(), enumerated.identity());
         let unmemoized =
             memoized_dictionary_fold(&other, dictionary, None).expect("the lexicon enumerates");
@@ -1167,7 +1150,7 @@ mod tests {
             ("identity cut short", &valid[..31]),
             ("surface cut short", &valid[..valid.len() - 1]),
             ("identity of other rules", &other_identity),
-            ("surface the identity does not cover", &other_surface),
+            ("surface not covered by the identity", &other_surface),
             ("surface that is not UTF-8", &not_utf8),
         ];
         for (case, bytes) in damaged {
@@ -1311,8 +1294,6 @@ mod tests {
         );
     }
 
-    // Use a six-field UniDic unknown-word entry to exercise absent features
-    // from `lform` onward.
     fn featurize_first(lexicon_csv: &str, unk_def: &str, text: &str) -> TokenInfo {
         let dictionary = SystemDictionaryBuilder::from_readers(
             lexicon_csv.as_bytes(),
@@ -1429,9 +1410,6 @@ mod tests {
         }
     }
 
-    /// A known token whose `orthBase` the dictionary supplies as `*`.
-    /// The eleventh feature field is `orthBase`; here it is UniDic's
-    /// "unspecified" marker, which is a value and not an absence.
     fn featurize_known_token_with_unspecified_base() -> TokenInfo {
         featurize_first(
             "テスト,0,0,1,名詞,普通名詞,一般,*,*,*,*,*,テスト,*,*",
@@ -1440,7 +1418,6 @@ mod tests {
         )
     }
 
-    /// A known token whose lemma the lexicon supplies verbatim.
     fn featurize_with_lemma(lemma: &str) -> TokenInfo {
         featurize_first(
             &format!("テスト,0,0,1,名詞,普通名詞,一般,*,*,*,テスト,{lemma},テスト,*,*"),
@@ -1456,9 +1433,6 @@ mod tests {
             .expect("norm is always populated")
     }
 
-    /// UniDic's lemma is a lexeme identifier, not a normalized form: it carries
-    /// a disambiguator after a hyphen. `norm` is the normalized form, so it
-    /// must not.
     #[test]
     fn norm_strips_the_unidic_lexeme_disambiguator() {
         assert_eq!(norm_of("システム-system"), "システム");
@@ -1466,17 +1440,11 @@ mod tests {
         assert_eq!(norm_of("差す-他動詞"), "差す");
     }
 
-    /// `ピックアップ-pick-up` is why the split is on the FIRST hyphen: the
-    /// disambiguator itself contains one, so splitting on the last would keep
-    /// half of it.
     #[test]
     fn norm_splits_at_the_first_hyphen_not_the_last() {
         assert_eq!(norm_of("ピックアップ-pick-up"), "ピックアップ");
     }
 
-    /// A lemma that is punctuation has no head to keep. Without this guard the
-    /// split yields an empty string and the token loses its normalized form
-    /// entirely — measured on 15 real lemma types (`-`, `--`, `->`, `-➀`).
     #[test]
     fn norm_keeps_a_lemma_whose_head_would_be_empty() {
         assert_eq!(norm_of("--"), "--");
@@ -1484,16 +1452,11 @@ mod tests {
         assert_eq!(norm_of("-➀"), "-➀");
     }
 
-    /// UniDic lemmatizes the light verb to the orthographic 為る, which no
-    /// reader writes. natsume-simple ships the same mapping as `simple_lemma`.
     #[test]
     fn norm_maps_the_orthographic_light_verb_to_its_written_form() {
         assert_eq!(norm_of("為る"), "する");
     }
 
-    /// The normalization is a rewrite of `norm` only. `lemma` remains the
-    /// lexeme identifier, disambiguator included, because that is what makes it
-    /// able to distinguish homographs at all.
     #[test]
     fn lemma_itself_is_left_alone() {
         let token = featurize_with_lemma("システム-system");
@@ -1505,16 +1468,12 @@ mod tests {
         );
     }
 
-    /// An ordinary lemma passes through untouched, which is most of them.
     #[test]
     fn norm_leaves_an_undisambiguated_lemma_unchanged() {
         assert_eq!(norm_of("実験"), "実験");
         assert_eq!(norm_of("行う"), "行う");
     }
 
-    /// Pins the splitter against the cases vibrato's own `parse_csv_row` tests,
-    /// since `mod utils` is private and this reimplements those semantics
-    /// rather than calling them.
     #[test]
     fn feature_fields_matches_the_csv_semantics_the_dictionary_was_built_with() {
         let fields = |record| {
@@ -1523,22 +1482,19 @@ mod tests {
             out
         };
 
-        // vibrato's `test_parse_csv_row` and `test_parse_csv_row_with_quote`.
+        // Mirrors vibrato's `test_parse_csv_row` and `test_parse_csv_row_with_quote`.
         assert_eq!(fields("名詞,トスカーナ"), ["名詞", "トスカーナ"]);
         assert_eq!(
             fields(r#"名詞,"1,2-ジクロロエタン""#),
             ["名詞", "1,2-ジクロロエタン"]
         );
 
-        // A doubled quote is one literal quote and does not end the field.
         assert_eq!(
             fields(r#"a,"he said ""hi""",b"#),
             ["a", r#"he said "hi""#, "b"]
         );
-        // Empty fields survive at both ends and in the middle.
         assert_eq!(fields("a,,b"), ["a", "", "b"]);
         assert_eq!(fields(""), [""]);
-        // An unterminated quote takes the rest rather than failing.
         assert_eq!(fields(r#"a,"unterminated,b"#), ["a", "unterminated,b"]);
 
         let mut prefix = Vec::new();
@@ -1548,15 +1504,8 @@ mod tests {
         assert_eq!(prefix, ["a", r#"he said "hi""#]);
     }
 
-    /// A feature record may quote a field that contains a comma — UniDic does
-    /// exactly this for the ASCII comma's own entry, and for lexemes like
-    /// `1,2-ジクロロエタン`. Splitting on a bare comma shatters that field and
-    /// shifts every column after it.
     #[test]
     fn a_quoted_feature_field_does_not_shift_the_columns() {
-        // The real UniDic record for `,`, whose orth and orthBase are the
-        // literal comma. Field 13 is goshu and field 20 is type; both land
-        // wrong if the two quoted fields are split.
         let token = featurize_first(
             r#"",",0,0,1,補助記号,読点,*,*,*,*,*,，,",",*,",",*,記号,*,*,*,*,*,*,補助"#,
             "DEFAULT,0,0,100,名詞,普通名詞,一般,*,*,*",
@@ -1575,9 +1524,6 @@ mod tests {
 
     #[test]
     fn an_unknown_token_carries_surface_derived_base_forms() {
-        // A researcher writing [orthBase=X] or [lemma=X] has no way to see that
-        // the predicate cannot match unknown-word material: a missing attribute
-        // satisfies neither polarity, so even the negative form fails silently.
         let token = featurize_oov_token("qwertyzxcv");
 
         for attribute in [
@@ -1597,8 +1543,6 @@ mod tests {
 
     #[test]
     fn an_unknown_token_remains_directly_identifiable() {
-        // No information is lost by synthesising a base form, because lexType
-        // still distinguishes a synthesised one from a dictionary-supplied one.
         let token = featurize_oov_token("qwertyzxcv");
 
         assert_eq!(
@@ -1611,15 +1555,8 @@ mod tests {
 
     #[test]
     fn the_surface_fallback_does_not_reach_attributes_the_surface_cannot_determine() {
-        // The fallback is confined to attributes whose value space *is* the
-        // surface orthography. A pronunciation, a kana reading or an inflection
-        // class is not derivable from the surface, so synthesising one would
-        // invent data rather than recover it.
         let token = featurize_oov_token("qwertyzxcv");
 
-        // All eighteen. The corrected twenty-attribute measurement is the
-        // central empirical finding behind this policy; enumerating a subset
-        // would let an over-broad fallback pass unnoticed on the ones left out.
         for attribute in [
             TokenAttributeIndex::LForm,
             TokenAttributeIndex::Pron,
@@ -1649,15 +1586,6 @@ mod tests {
 
     #[test]
     fn a_known_token_with_a_short_feature_record_is_not_given_a_base_form() {
-        // The fallback is scoped to unknown-word tokens, not to absence. A
-        // system or user entry whose feature string stops early is a *supplied*
-        // record that happens to be short, and synthesising into it would break
-        // the property the whole design rests on: that lexType=unknown
-        // identifies every synthesised value.
-        //
-        // This is not hypothetical. The eight-field lexicon row below is the
-        // one `featurize_uses_surface_when_dictionary_omits_orth` already uses,
-        // and user dictionaries routinely carry short records.
         let token = featurize_first(
             "表層,0,0,1,名詞,普通名詞,一般,*,*,*,ヒョウソウ,表層",
             "DEFAULT,0,0,100,名詞,普通名詞,一般,*,*,*",
@@ -1669,14 +1597,12 @@ mod tests {
                 .get(TokenAttributeIndex::LexType)
                 .map(compact_str::CompactString::as_str),
             Some("system"),
-            "fixture must be a known token or it tests nothing"
+            "fixture must be a known token"
         );
         assert!(
             token.get(TokenAttributeIndex::OrthBase).is_none(),
-            "a short system record must not be filled in"
+            "a short system record must not receive a synthesized orthBase"
         );
-        // `orth` is the pre-existing exception and stays: it has fallen back to
-        // the surface since long before this policy, for every token.
         assert_eq!(
             token
                 .get(TokenAttributeIndex::Orth)
@@ -1687,9 +1613,6 @@ mod tests {
 
     #[test]
     fn a_dictionary_supplied_unspecified_value_is_not_replaced() {
-        // UniDic writes `*` for "this attribute does not apply here". That is a
-        // supplied value, not an absence, and overwriting it would erase a real
-        // distinction. A known token whose base form is `*` keeps `*`.
         let token = featurize_known_token_with_unspecified_base();
 
         assert_eq!(
@@ -1702,10 +1625,6 @@ mod tests {
 
     #[test]
     fn the_normalized_form_of_an_unknown_token_is_unchanged_by_the_fallback() {
-        // `norm` was already "lemma if present, else the surface", and it is
-        // computed after the fallback sets lemma to exactly that surface — so
-        // its value must not move. If it does, the fallback ran in the wrong
-        // order and the two rules have diverged.
         assert_eq!(
             featurize_oov_token("qwertyzxcv")
                 .get(TokenAttributeIndex::Norm)

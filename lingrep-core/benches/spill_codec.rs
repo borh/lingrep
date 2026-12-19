@@ -10,14 +10,11 @@
     clippy::unchecked_time_subtraction,
     clippy::unwrap_used
 )]
-//! Spill codec gates.
+//! Benchmarks for spill-run writes, multi-level compaction, finalization, and
+//! full decoding of the merged run.
 //!
-//! These force the spill path itself; small end-to-end fixtures can stay below
-//! pending-key and pending-byte limits, so `flush()` is never reached and no
-//! run is ever written, merged, or decoded.
-//!
-//! Each benchmark below forces many level-0 runs, multi-level compaction,
-//! finalization, and a full decode of the merged run.
+//! Small pending limits force level-0 flushes that small end-to-end fixtures
+//! can bypass by staying below the default spill thresholds.
 
 #[cfg(not(target_env = "msvc"))]
 #[global_allocator]
@@ -29,7 +26,6 @@ use std::sync::Arc;
 use criterion::{Criterion, criterion_group, criterion_main};
 use lingrep_core::spill::{SortedRunCounts, SpillPolicy, TempBudget};
 
-/// Small pending caps force many level-0 runs and multi-level compaction.
 fn forced_policy() -> SpillPolicy {
     SpillPolicy {
         max_pending_bytes: 64 * 1024,
@@ -38,8 +34,7 @@ fn forced_policy() -> SpillPolicy {
     }
 }
 
-/// Resembles `ling` string-key summary workloads, whose
-/// projected keys are long, repetitive, and share long sorted prefixes.
+/// Models `ling` summary keys with shared sorted prefixes.
 fn string_keys(criterion: &mut Criterion) {
     criterion.bench_function("spill_string_multilevel_finalize_visit", |bencher| {
         bencher.iter(|| {
@@ -67,8 +62,6 @@ fn string_keys(criterion: &mut Criterion) {
     });
 }
 
-/// Small integer-key records compress poorly and pay frame overhead. Expected
-/// to regress.
 fn integer_keys(criterion: &mut Criterion) {
     criterion.bench_function("spill_u64_multilevel_finalize_visit", |bencher| {
         bencher.iter(|| {

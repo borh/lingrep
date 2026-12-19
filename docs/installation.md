@@ -26,10 +26,10 @@ and `ling analyzer prepare` commands. `LING_DOWNLOAD_BASE` selects `ling`'s
 release assets; Python runtimes, models, and third-party dependencies use their
 upstream sources.
 
-The script downloads the archive for the host platform from the release that
-published it, checks the archive against the release's SHA-256 checksum, and
-installs these files for the current user without administrator rights
-(see [scripts/install.sh](../scripts/install.sh)):
+The script downloads the archive for the host platform from its own release,
+checks the archive against the release's SHA-256 checksum, and installs these
+files for the current user without administrator rights (see
+[scripts/install.sh](../scripts/install.sh)):
 
 | File | Location |
 |---|---|
@@ -43,8 +43,8 @@ When the directory holding `ling` is not on `PATH`, the script appends a
 marked line to the shell's startup file: `~/.bashrc` (`~/.bash_profile` on
 macOS), `~/.zshrc` (`$ZDOTDIR/.zshrc` when set),
 `$XDG_CONFIG_HOME/fish/conf.d/lingrep.fish`, or `~/.profile` for other shells.
-Running the script again replaces the installed files without adding a second
-line.
+If you run the script again, it replaces the installed files without adding a
+second line.
 
 | Variable | Effect |
 |---|---|
@@ -73,10 +73,10 @@ ling --version
 The check reports the installed and latest stable versions without changing
 the installation. To upgrade in place, `ling` checks the executable against
 the SHA-256 digest that `install.sh` saved in `.ling-install` beside it.
-It refreshes manual pages, completions and notices in the recorded data
-directory. It leaves shell startup files and dictionaries alone and skips
-equal or older releases. Check the release notes before upgrading if you use
-prepared corpora. Incompatible artifacts need rebuilding.
+It refreshes manual pages, completions, and notices in the recorded data
+directory. It leaves shell startup files and dictionaries unchanged and skips
+equal or older releases. If you use prepared corpora, check the release notes
+before upgrading; incompatible artifacts must be rebuilt.
 
 If your version lacks this command or the receipt, rerun the latest
 `install.sh` with your original directory settings. For a rollback, set

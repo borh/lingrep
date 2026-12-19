@@ -9,7 +9,7 @@ use std::ops::Range;
 
 #[derive(Clone)]
 pub(super) struct Test {
-    /// Each alternative with the scalar attributes it tests.
+    /// Each alternative paired with the scalar attributes that it tests.
     alternatives: Vec<(PredicateId, Box<[AttributeKey]>)>,
 }
 pub(super) type RuntimeMeasure = NamedMeasure<CaptureId, Test, RelationLabel>;

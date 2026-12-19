@@ -1,4 +1,4 @@
-//! The label sets a catalog declares with `labels:` for its attribute literals.
+//! Label sets declared with `labels:` for catalog attribute literals.
 
 use std::collections::BTreeMap;
 
@@ -132,7 +132,7 @@ const PENN_XPOS: &[&str] = &[
 
 /// Japanese and English display names of token-attribute values, as
 /// JSON: `sets.<label set>.<attribute>.<value>` is `{"en": …, "ja": …}`,
-/// with `"unidic"` naming the UniDic categories a `upos` tag covers. A
+/// with `"unidic"` naming the UniDic categories that a `upos` tag covers. A
 /// value without an entry under its own set shares the same value's `ud-v2`
 /// entry, and a `ud-v2` relation subtype without an entry shares its base's.
 /// The `unidic` display set covers selected dictionary categories.

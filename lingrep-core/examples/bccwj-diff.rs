@@ -1,16 +1,8 @@
-//! Differential-fidelity harness for the BCCWJ reader.
+//! Differential-fidelity harness for the BCCWJ reader (`parse_entry` and
+//! `BccwjMetadata`) over a user-held distribution.
 //!
-//! Drives the reader's own values — `parse_entry`, `BccwjMetadata` — over a
-//! user-held distribution so a separate reference implementation can be
-//! compared against them. Nothing this harness records is committed: the
-//! selection and the per-document records go to caller-named files, and the
-//! tracked record is the seed, the selection's basename set, and per-document
-//! verdicts only (copyright constraint, spec §2).
-//!
-//! Selection is deterministic: for each subcorpus code, five entries ordered
-//! by `blake3(seed || basename)`, and for the codes present in both trees
-//! (the dual subcorpora) the quota is three from `FIXED` and two from
-//! `VARIABLE`, so every dual window is covered.
+//! Output goes to caller-named files or stdout rather than tracked files to
+//! avoid committing copyrighted BCCWJ text.
 //!
 //! # Usage
 //!
@@ -21,11 +13,11 @@
 //! bccwj-diff content    --root /data/bccwj --selection selection.tsv [--out content.jsonl]
 //! ```
 //!
-//! Selection rows are `zip_logical \t entry_name \t basename`. The
-//! `content` leg compares the raw XML text (Text + CDATA events, unescaped,
-//! NFC, all Unicode whitespace stripped) against the parsed sentence texts
-//! under the same normalization, and reports a structural context window at
-//! the first difference — element path and character offset, never the text.
+//! Selection rows are `zip_logical \t entry_name \t basename`. The `content`
+//! subcommand compares raw XML text (`Text`, `GeneralRef`, and `CDATA` events,
+//! NFC-normalized with ASCII whitespace stripped) against parsed sentence text
+//! under the same normalization and emits only character counts and offsets on
+//! mismatch, never source text.
 
 #[cfg(not(target_env = "msvc"))]
 #[global_allocator]
@@ -103,11 +95,9 @@ fn select_order_key(seed: u64, basename: &str) -> [u8; 32] {
     *hasher.finalize().as_bytes()
 }
 
-/// The selection: five basenames per code, hash-ordered by
-/// `blake3(seed || basename)`; dual codes take three from each tree.
 fn select(root: &Path, seed: u64, out: &mut dyn Write) -> io::Result<()> {
     let inventory = BccwjInventory::discover(root, &TraversalLimits::default())?;
-    // (code, sampling) -> (basename, zip logical, entry name), hash-ordered.
+    // Keyed by (subcorpus code, is_fixed); values are (basename, zip_logical, entry_name).
     let mut by_tree: BTreeMap<(String, bool), Vec<(String, String, String)>> = BTreeMap::new();
     for zip in &inventory.zips {
         let file = fs::File::open(&zip.path)?;
@@ -168,7 +158,6 @@ fn read_selection(path: &Path) -> io::Result<Vec<(String, String, String)>> {
         .collect())
 }
 
-/// Opens the selected entry's bytes through the distribution's zip.
 fn entry_bytes(root: &Path, zip_logical: &str, entry: &str) -> io::Result<Vec<u8>> {
     let inventory = BccwjInventory::discover(root, &TraversalLimits::default())?;
     let zip = inventory
@@ -178,7 +167,7 @@ fn entry_bytes(root: &Path, zip_logical: &str, entry: &str) -> io::Result<Vec<u8
         .ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::NotFound,
-                format!("selection names a zip the inventory does not: {zip_logical}"),
+                format!("selected zip not found in inventory: {zip_logical}"),
             )
         })?;
     let file = fs::File::open(&zip.path)?;
@@ -207,7 +196,7 @@ fn subcorpus_for(root: &Path, zip_logical: &str) -> io::Result<(Subcorpus, Sampl
         .ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::NotFound,
-                format!("selection names a zip the inventory does not: {zip_logical}"),
+                format!("selected zip not found in inventory: {zip_logical}"),
             )
         })?;
     Ok((zip.subcorpus, zip.sampling))
@@ -295,30 +284,15 @@ fn run_metadata(
     Ok(failures)
 }
 
-/// The normalization rule both sides of the content check share: NFC, then
-/// every **ASCII** whitespace character stripped, nothing else dropped.
-///
-/// The stripped class has to cover the newline-and-indent between C-XML
-/// tags, which the parser legitimately drops and the raw side legitimately
-/// keeps — and nothing beyond it. Stripping all of Unicode `White_Space`
-/// made the leg blind to exactly the defect the parser's own whitespace
-/// rule can introduce: a text run made only of U+3000 or U+00A0, deleted on
-/// one side and kept on the other. That is now a content difference the
-/// check reports. Line-ending rewriting stays invisible here — `\r` and
-/// `\n` are both stripped on both sides — and is covered by unit tests
-/// instead.
+/// Strips only ASCII whitespace (the indentation between C-XML tags) so
+/// non-ASCII whitespace such as U+3000 and U+00A0 remains sensitive to
+/// parser deletions; line-ending differences are checked by unit tests.
 fn normalize(text: &str) -> String {
     text.nfc().filter(|c| !c.is_ascii_whitespace()).collect()
 }
 
-/// The raw document text the way an XML reader sees it: `Text` (unescaped),
-/// `GeneralRef` (expanded) and `CDATA` events in document order.
-///
-/// The reader splits an entity reference out of the surrounding text as its
-/// own `GeneralRef` event, which `parse_entry` re-spells and expands.
-/// Ignoring it here dropped the referenced character from the raw side only,
-/// so any entry carrying one would have been reported as a content mismatch
-/// the parser did not cause.
+/// Expands `Event::GeneralRef` alongside `Event::Text` and `Event::CData` to
+/// match how `parse_entry` resolves entity references.
 fn raw_document_text(bytes: &[u8]) -> Result<String, io::Error> {
     let xml = std::str::from_utf8(bytes)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
@@ -367,10 +341,6 @@ fn raw_document_text(bytes: &[u8]) -> Result<String, io::Error> {
     Ok(text)
 }
 
-/// The content-identity leg: the raw document text and the parsed sentence
-/// texts must normalize to one string. A mismatch reports the first
-/// differing offset with a structural window — element path and offsets,
-/// never the text.
 fn run_content(
     root: &Path,
     selection: &[(String, String, String)],
@@ -425,7 +395,6 @@ fn run_content(
             .unwrap_or_else(|| raw_norm.chars().count().min(parsed_norm.chars().count()));
         let window_start = offset.saturating_sub(24);
         let window_end = (offset + 24).min(raw_norm.chars().count());
-        // Offsets and lengths only: the window's *content* is not reported.
         writeln!(
             out,
             "{}",
@@ -480,7 +449,6 @@ fn main() -> io::Result<()> {
     })();
     let problem_count = result?;
     if problem_count > 0 {
-        // A non-zero exit lets a shell gate on the harness run.
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!("{problem_count} problem record(s)"),

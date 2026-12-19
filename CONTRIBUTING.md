@@ -18,7 +18,7 @@ non-Nix setup is possible but is maintained by the person using it.
 Read [AGENTS.md](AGENTS.md) for the architecture, prohibited APIs, and
 repository workflow. It applies to human contributors and agents.
 
-Then read the guide owned by the affected boundary:
+Then read the guide for the affected boundary:
 
 - [Matcher development](docs/fsm-development.md)
 - [lingrep patterns grammar/runtime co-development](docs/pattern-language-co-development.md)
@@ -53,7 +53,7 @@ RUSTDOCFLAGS="-D warnings" cargo doc -p <crate> --no-deps
 
 ## Test at the right scope
 
-During iteration, run the smallest test that observes the changed boundary:
+During iteration, run the smallest test that covers the changed boundary:
 
 ```bash
 cargo test -p lingrep-core --test suite -- <module-or-test-name>
@@ -74,9 +74,9 @@ Before finishing a branch, run the complete correctness lane:
 ```
 
 Select `./ci.sh --fuzz` only for parser/matcher fuzz evidence and
-`./ci.sh --performance` only when the performance requirements call for that
-evidence. Inside the Nix shell, a missing tool fails the lane rather than
-skipping the check.
+`./ci.sh --performance` only when [docs/PERFORMANCE_REQUIREMENTS.md](docs/PERFORMANCE_REQUIREMENTS.md)
+requires that evidence. Inside the Nix shell, a missing tool fails the lane
+rather than skipping the check.
 
 The optional repository pre-push hook runs the fast lane:
 
@@ -86,7 +86,7 @@ git config core.hooksPath .githooks
 
 ## Performance changes
 
-[docs/PERFORMANCE_REQUIREMENTS.md](docs/PERFORMANCE_REQUIREMENTS.md) owns every
+[docs/PERFORMANCE_REQUIREMENTS.md](docs/PERFORMANCE_REQUIREMENTS.md) defines every
 performance target, evidence tier, and acceptance rule. Record a representative
 baseline and profile before making an optimization claim. Do not copy a numeric
 threshold into another guide.
@@ -131,7 +131,7 @@ git tag -a v<VERSION> -m "lingrep <VERSION>"
 git push --atomic origin HEAD:main v<VERSION>
 ```
 
-Pushing the tag starts the Release workflow, which runs CI for the tagged
+The tag push starts the Release workflow, which runs CI for the tagged
 commit alongside the release builds. Publication requires those checks and
 the packaged CLI tests for each target to pass, along with filesystem
 checks on Linux, macOS, and WSL.

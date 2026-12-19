@@ -1,6 +1,9 @@
 use std::collections::BTreeSet;
 
-use super::{Assignments, Candidate, GraphBinding, MatchBudget, MatchResourceError, span_matches};
+use super::{
+    Assignments, Candidate, GraphBinding, MatchBudget, MatchResourceError,
+    PREDICATE_SITE_EVALUATED_TOKEN, PredicateId, PredicateSession, Program, span_matches,
+};
 use crate::corpus::document_relations::{
     DocumentBinding, DocumentEdge, DocumentEndpoint, RelationTarget, SentenceRelationLinks,
     StoredRelation,
@@ -9,21 +12,26 @@ use crate::fsm::compiler::model::{
     BoundAnnotationConstraint, DocumentRelationFilter, ENTITY_MENTION_SPAN_KIND,
     ExecutionDefinition, RelationAnchor, SpanOperand,
 };
-use crate::token_match::SentenceSpan;
+use crate::token_match::{SentenceSpan, TokenSequence};
 
-pub(super) fn extend_assignments(
+#[allow(clippy::too_many_arguments)]
+pub(super) fn extend_assignments<S: TokenSequence + ?Sized>(
     budget: &mut MatchBudget<'_>,
-    definition: &ExecutionDefinition,
+    program: &Program,
+    predicates: &PredicateSession<'_>,
+    tokens: &S,
     candidate: &Candidate,
     start: usize,
     spans: &[SentenceSpan],
     links: Option<&SentenceRelationLinks>,
     mut assignments: Assignments,
 ) -> Result<Assignments, MatchResourceError> {
-    for constraint in definition
+    let definition: &ExecutionDefinition = &program.definition;
+    for (constraint, peer_test) in definition
         .annotation_constraints
         .iter()
-        .filter(|c| c.uses_document_links())
+        .zip(&program.document_peer_tests)
+        .filter(|(c, _)| c.uses_document_links())
     {
         let Some(links) = links else {
             return Ok(Assignments::default());
@@ -33,12 +41,20 @@ pub(super) fn extend_assignments(
         }
 
         let named = constraint.document_bindings().next().is_some();
+        let endpoint = PeerTest {
+            tests: peer_test.as_deref(),
+            predicates,
+            tokens,
+            spans,
+            links,
+        };
         let mut witnesses = BTreeSet::new();
         match constraint {
-            BoundAnnotationConstraint::Relation { anchor, filter } => {
+            BoundAnnotationConstraint::Relation { anchor, filter, .. } => {
                 for row in &links.edges {
                     budget.step(&definition.name)?;
                     if !matches_anchor(anchor, filter, row, links.sentence, candidate, start, spans)
+                        || !endpoint.relation_passes(filter.anchor_end, row)
                     {
                         continue;
                     }
@@ -56,6 +72,7 @@ pub(super) fn extend_assignments(
                 anchor,
                 membership,
                 endpoint_name,
+                ..
             } => {
                 for peer in &links.peers {
                     budget.step(&definition.name)?;
@@ -63,6 +80,7 @@ pub(super) fn extend_assignments(
                         || !spans.get(peer.anchor_span as usize).is_some_and(|span| {
                             span_matches(ENTITY_MENTION_SPAN_KIND, anchor, candidate, start, span)
                         })
+                        || !endpoint.head_passes(peer.sentence, peer.span)
                     {
                         continue;
                     }
@@ -108,6 +126,71 @@ pub(super) fn extend_assignments(
         assignments = Assignments::Owned(extended);
     }
     Ok(assignments)
+}
+
+/// A peer test and the sentences its endpoints can be read from.
+struct PeerTest<'a, S: ?Sized> {
+    tests: Option<&'a [PredicateId]>,
+    predicates: &'a PredicateSession<'a>,
+    tokens: &'a S,
+    spans: &'a [SentenceSpan],
+    links: &'a SentenceRelationLinks,
+}
+
+impl<S: TokenSequence + ?Sized> PeerTest<'_, S> {
+    /// Tests the endpoint at the other end from `anchor_end`.
+    fn relation_passes(&self, anchor_end: RelationAnchor, row: &StoredRelation) -> bool {
+        if self.tests.is_none() {
+            return true;
+        }
+        match anchor_end {
+            RelationAnchor::Target => {
+                self.head_passes(row.source_sentence, row.annotation.source_span)
+            }
+            RelationAnchor::Source => match (&row.annotation.target, row.target_sentence) {
+                (RelationTarget::Span { span, .. }, Some(sentence)) => {
+                    self.head_passes(sentence, *span)
+                }
+                _ => false,
+            },
+        }
+    }
+
+    /// Whether the head word of span `span` in sentence `sentence` passes.
+    fn head_passes(&self, sentence: u64, span: u32) -> bool {
+        let Some(tests) = self.tests else {
+            return true;
+        };
+        if sentence == self.links.sentence {
+            return head_passes(tests, self.predicates, self.tokens, self.spans, span);
+        }
+        self.links.peer_sentence(sentence).is_some_and(|peer| {
+            head_passes(
+                tests,
+                &self.predicates.unmemoized(),
+                peer,
+                peer.spans(),
+                span,
+            )
+        })
+    }
+}
+
+fn head_passes<T: TokenSequence + ?Sized>(
+    tests: &[PredicateId],
+    predicates: &PredicateSession<'_>,
+    tokens: &T,
+    spans: &[SentenceSpan],
+    span: u32,
+) -> bool {
+    spans
+        .get(span as usize)
+        .and_then(|span| span.head)
+        .is_some_and(|head| {
+            tests.iter().any(|&test| {
+                predicates.matches_at_site::<PREDICATE_SITE_EVALUATED_TOKEN, _>(test, tokens, head)
+            })
+        })
 }
 
 fn matches_anchor(

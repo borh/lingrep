@@ -125,8 +125,6 @@ pub use tokens::{
 };
 pub use verify::{ComponentVerification, VerificationReport};
 
-/// Executes `work` inside `pool` when a caller-owned pool is supplied, or
-/// directly on the current thread (inheriting any enclosing Rayon pool) otherwise.
 pub(crate) fn in_pool<R: Send>(
     pool: Option<&rayon::ThreadPool>,
     work: impl FnOnce() -> R + Send,

@@ -1,7 +1,7 @@
 #![allow(clippy::panic)]
 //! The Boolean algebra of token tests.
 
-use crate::support::{refuses_with, token_with};
+use crate::support::{rejects_with, token_with};
 use lingrep_core::fsm::{
     CompileError, CompileLimits, CompiledCatalog, DiagnosticCode, Match, PatternSource,
     compile_catalog,
@@ -10,9 +10,6 @@ use lingrep_core::token_match::{TokenAttributeIndex, TokenInfo};
 
 use crate::policy_helpers::compile_warnings;
 
-/// A token carrying none of the attributes this suite reads — in particular,
-/// no `pos1`. `TokenInfo::default()` sets every attribute to `None`, which is
-/// exactly what "missing" means to `TokenInfoTrait::get`.
 fn token_without_pos1() -> TokenInfo {
     TokenInfo::default()
 }
@@ -21,16 +18,12 @@ fn matches_token(matcher: &CompiledCatalog, token: &TokenInfo) -> bool {
     !matcher.find_matches(std::slice::from_ref(token)).is_empty()
 }
 
-/// A token carrying only the given `pos1`, so the atom under test has
-/// exactly one attribute to read.
 fn token_with_pos1(pos1: &str) -> TokenInfo {
     let mut token = TokenInfo::default();
     token.set(TokenAttributeIndex::Pos1, pos1.into());
     token
 }
 
-/// A complemented atom is a *true* complement: it holds for a token that has
-/// no such attribute at all. `!=` remains false for a missing attribute.
 #[test]
 fn a_complemented_atom_holds_for_a_token_missing_the_attribute() {
     let complemented = compile_single("atom := [!(unidic.pos1=動詞)].");
@@ -44,18 +37,10 @@ fn a_complemented_atom_holds_for_a_token_missing_the_attribute() {
     );
     assert!(
         !matches_token(&plain_negation, &token),
-        "pos1 not in {{動詞}} must not hold for a token with no pos1 — \
-         this is the divergence S3.3 accepted"
+        "pos1 not in {{動詞}} must not hold for a token with no pos1"
     );
 }
 
-/// The complement is taken over the *whole* test, not just the missing-value
-/// branch: `!(unidic.pos1=動詞)` must still behave as an ordinary negation once the
-/// attribute is actually present, so it is `false` when `pos1` equals `動詞`
-/// and `true` for any other `pos1`. A defective evaluator that special-cased
-/// only the `None` branch of `attribute_matches` — for example by leaving
-/// `held` unmodified whenever the attribute was present — would pass the
-/// missing-attribute test above but fail here.
 #[test]
 fn a_complemented_atom_behaves_as_ordinary_negation_once_the_attribute_is_present() {
     let complemented = compile_single("atom := [!(unidic.pos1=動詞)].");
@@ -73,19 +58,9 @@ fn a_complemented_atom_behaves_as_ordinary_negation_once_the_attribute_is_presen
     );
 }
 
-/// One sentence covering every attribute this suite's shapes name, in every
-/// combination they distinguish — including two tokens that carry *no* `pos1`,
-/// which is what separates `!(unidic.pos1=…)` from `pos1!=…`.
-///
-/// One corpus rather than one per test, so that an equivalence asserted below
-/// is asserted over the same universe every time. A shape that agrees on a
-/// narrow corpus and diverges on a wide one is the failure these tests exist
-/// to catch.
 fn corpus() -> Vec<TokenInfo> {
     use TokenAttributeIndex::{Orth, Pos1, Pos3};
     vec![
-        // No attributes at all: `[]` matches it, `pos1=x` does not, and
-        // `!(unidic.pos1=x)` does.
         TokenInfo::default(),
         token_with(&[(Orth, "a")]),
         token_with(&[(Orth, "b")]),
@@ -123,15 +98,10 @@ fn compile_single_err(source: &str) -> CompileError {
     }
 }
 
-/// Complete `Match` values, not counts and not spans: `Match` carries the
-/// pattern name and its canonically ordered captures, and two shapes that
-/// agree on span while disagreeing on either are not the same pattern.
 fn matches_of(matcher: &CompiledCatalog, tokens: &[TokenInfo]) -> Vec<Match> {
     matcher.find_matches(tokens)
 }
 
-/// Precedence inside `[…]` is `!` → `&` → `|`, so this parses as
-/// `(a & b) | c`, not `a & (b | c)`.
 #[test]
 fn conjunction_binds_tighter_than_disjunction() {
     let corpus = corpus();
@@ -148,7 +118,6 @@ fn conjunction_binds_tighter_than_disjunction() {
     );
 }
 
-/// Complement and negated operators diverge when the attribute is absent.
 #[test]
 fn a_named_test_complemented_differs_from_the_negated_operator() {
     let complement = compile_single(
@@ -156,7 +125,6 @@ fn a_named_test_complemented_differs_from_the_negated_operator() {
          t := [!@verbal].",
     );
     let operator = compile_single("t := [unidic.pos1!=動詞].");
-    // Index 0 carries no `pos1` at all; every other token does.
     let tokens = corpus();
 
     assert_ne!(
@@ -179,8 +147,6 @@ fn a_named_test_complemented_differs_from_the_negated_operator() {
     );
 }
 
-/// `|` inside `[…]` is sugar for what the catalogs already write by hand.
-/// `sfe.lx:39` is the standing example.
 #[test]
 fn a_token_disjunction_equals_the_hand_written_alternation() {
     let corpus = corpus();
@@ -189,12 +155,10 @@ fn a_token_disjunction_equals_the_hand_written_alternation() {
     assert_eq!(matches_of(&sugar, &corpus), matches_of(&manual, &corpus));
     assert!(
         !matches_of(&sugar, &corpus).is_empty(),
-        "the corpus must actually exercise both branches"
+        "the corpus must exercise both branches"
     );
 }
 
-/// `&` is idempotent, commutative and associative inside `[…]` too, and De
-/// Morgan and double negation hold over the complement.
 #[test]
 fn the_algebra_holds() {
     let corpus = corpus();
@@ -224,7 +188,6 @@ fn the_algebra_holds() {
     }
 }
 
-/// A named test means exactly what writing its body inline would have meant.
 #[test]
 fn a_test_reference_is_substitution() {
     let corpus = corpus();
@@ -236,7 +199,6 @@ fn a_test_reference_is_substitution() {
     assert_eq!(matches_of(&named, &corpus), matches_of(&inline, &corpus));
 }
 
-/// One name, one referent — whichever kind it is.
 #[test]
 fn a_test_may_not_share_a_name_with_a_set_or_a_definition() {
     for source in [
@@ -246,17 +208,14 @@ fn a_test_may_not_share_a_name_with_a_set_or_a_definition() {
     ] {
         let error = compile_single_err(source);
         assert!(
-            // `DuplicateDefinition` is the code `bind`'s `duplicate_name`
-            // already reports for a set colliding with a definition; the plan's
-            // `DuplicateName` is not a variant this compiler has.
-            refuses_with(&error, DiagnosticCode::DuplicateDefinition),
-            "{source} must be refused as a duplicate name, got {error}"
+            rejects_with(&error, DiagnosticCode::DuplicateDefinition),
+            "{source} must be rejected as a duplicate name, got {error}"
         );
     }
 }
 
 #[test]
-fn a_test_reference_cycle_is_refused() {
+fn a_test_reference_cycle_is_rejected() {
     for source in [
         "test a := @b.\ntest b := @a.\nt := [@a].",
         "test a := @a.\nt := [@a].",
@@ -264,17 +223,14 @@ fn a_test_reference_cycle_is_refused() {
     ] {
         let error = compile_single_err(source);
         assert!(
-            // `ReferenceCycle` is the code the definition graph already reports;
-            // the plan's `CircularReference` is not a variant this compiler has.
-            refuses_with(&error, DiagnosticCode::ReferenceCycle),
-            "{source} must be refused as a cycle, got {error}"
+            rejects_with(&error, DiagnosticCode::ReferenceCycle),
+            "{source} must be rejected as a cycle, got {error}"
         );
     }
 }
 
-/// A reference to a name that is not a test says which kind it found.
 #[test]
-fn a_reference_of_the_wrong_kind_inside_brackets_names_the_kind_it_found() {
+fn a_reference_of_the_wrong_kind_inside_brackets_reports_the_kind_found() {
     for (source, expected) in [
         ("fragment F := [text=a].\nt := [@F].", "is a fragment"),
         ("set S := {a}.\nt := [@S].", "is a set"),
@@ -282,22 +238,22 @@ fn a_reference_of_the_wrong_kind_inside_brackets_names_the_kind_it_found() {
     ] {
         let error = compile_single_err(source);
         assert!(
-            refuses_with(&error, DiagnosticCode::UndefinedReference),
-            "{source} must be refused as an undefined reference, got {error}"
+            rejects_with(&error, DiagnosticCode::UndefinedReference),
+            "{source} must be rejected as an undefined reference, got {error}"
         );
         assert!(
             error.to_string().contains(expected),
-            "{source} must say `{expected}`, got {error}"
+            "{source} must include `{expected}`, got {error}"
         );
     }
 }
 
 #[test]
-fn an_unspaced_pipe_is_refused() {
+fn an_unspaced_pipe_is_rejected() {
     let error = compile_single_err("t := [text=a|text=b].");
     assert!(
-        refuses_with(&error, DiagnosticCode::PipeInBareValue),
-        "the unspaced spelling must be refused, got {error}"
+        rejects_with(&error, DiagnosticCode::PipeInBareValue),
+        "the unspaced spelling must be rejected, got {error}"
     );
     let message = error.to_string();
     assert!(
@@ -306,11 +262,11 @@ fn an_unspaced_pipe_is_refused() {
     );
     assert!(
         message.contains("\\u007C"),
-        "the error must name the escape recovery, got {message}"
+        "the error must include the escape recovery, got {message}"
     );
     assert!(
         message.contains("space the operands"),
-        "the error must name the spacing recovery, got {message}"
+        "the error must include the spacing recovery, got {message}"
     );
 }
 
@@ -344,9 +300,6 @@ fn a_spaced_disjunction_and_a_regex_alternation_still_compile() {
     }
 }
 
-/// Every operand position an unquoted literal can occupy, because the check
-/// sits at the one function all of them pass through and a reader should be
-/// able to see that it does.
 #[test]
 fn every_unquoted_literal_position_is_covered() {
     for source in [
@@ -359,21 +312,12 @@ fn every_unquoted_literal_position_is_covered() {
     ] {
         let error = compile_single_err(source);
         assert!(
-            refuses_with(&error, DiagnosticCode::PipeInBareValue),
-            "{source} must be refused, got {error}"
+            rejects_with(&error, DiagnosticCode::PipeInBareValue),
+            "{source} must be rejected, got {error}"
         );
     }
 }
 
-/// No tracked catalog spells a `|` inside an unquoted value, so making this an
-/// error narrows nothing that ships here.
-///
-/// That was the evidence for keeping it a warning when the check was new, and
-/// it is the evidence for the promotion now: the observation is the same, and
-/// what changed is the judgement that a diagnostic which lets a
-/// match-nothing catalog through is not a mitigation. The escape `|`
-/// keeps every literal containing a pipe character writable, so the
-/// rejection requires an escape but removes no capability.
 #[test]
 fn no_tracked_catalog_contains_a_bare_value_with_a_pipe() {
     for (name, text) in lingrep_core::testing::catalogs::tracked_catalog_sources() {
@@ -394,11 +338,11 @@ fn the_escaped_pipe_recovery_compiles_and_decodes() {
 }
 
 #[test]
-fn a_quoted_token_test_value_is_refused() {
+fn a_quoted_token_test_value_is_rejected() {
     let error = compile_single_err("t := [text=\"の\"].");
     assert!(
-        refuses_with(&error, DiagnosticCode::QuotedAttributeValue),
-        "a quoted token-test value must be refused, got {error}"
+        rejects_with(&error, DiagnosticCode::QuotedAttributeValue),
+        "a quoted token-test value must be rejected, got {error}"
     );
     let message = error.to_string();
     assert!(
@@ -407,24 +351,16 @@ fn a_quoted_token_test_value_is_refused() {
     );
     assert!(
         message.contains("Write `の`"),
-        "the error must name the unquoted spelling, got {message}"
+        "the error must include the unquoted spelling, got {message}"
     );
     assert!(
         message.contains("\\u0022"),
-        "the error must name the escape for a value that really is quoted, got {message}"
+        "the error must include the escape for a literal quote, got {message}"
     );
 }
 
-/// Every operand position, for the reason the pipe check covers all of them:
-/// one function sees every unquoted literal, and a reader should be able to
-/// confirm that from the test rather than from the implementation.
-///
-/// `has` and `has any` are here and absent from the pipe test because
-/// `conllu.misc has "BunsetuBILabel=B"` is the spelling that cost a debug
-/// cycle: it published 0 where the unquoted form published 5141, a figure
-/// independently equal to `ginza.bunsetu_spans()`.
 #[test]
-fn every_unquoted_literal_position_refuses_a_quoted_value() {
+fn every_unquoted_literal_position_rejects_a_quoted_value() {
     for source in [
         "t := [text=\"a\"].",
         "t := [text!=\"a\"].",
@@ -437,8 +373,8 @@ fn every_unquoted_literal_position_refuses_a_quoted_value() {
     ] {
         let error = compile_single_err(source);
         assert!(
-            refuses_with(&error, DiagnosticCode::QuotedAttributeValue),
-            "{source} must be refused, got {error}"
+            rejects_with(&error, DiagnosticCode::QuotedAttributeValue),
+            "{source} must be rejected, got {error}"
         );
     }
 }
@@ -453,12 +389,7 @@ fn the_quote_escape_recovery_and_an_interior_quote_still_compile() {
         "the escaped quotes must decode to the literal `\"x\"`, got {matches:?}"
     );
 
-    for source in [
-        // One quote, not a wrapping pair.
-        "t := [text=a\"b].",
-        // A regex operand never reaches the literal decoder.
-        "t := [text~/\"a\"/].",
-    ] {
+    for source in ["t := [text=a\"b].", "t := [text~/\"a\"/]."] {
         compile_catalog(
             PatternSource::named("quote.lx", source),
             CompileLimits::default(),
@@ -467,30 +398,23 @@ fn the_quote_escape_recovery_and_an_interior_quote_still_compile() {
     }
 }
 
-/// And the other direction, which the same asymmetry made conspicuous: a
-/// `test` named where an *expression* belongs. A test is a token predicate, so
-/// `@t` outside `[…]` is the wrong kind in the wrong place exactly as a set is
-/// — and reporting "undefined reference" would send the author hunting for a
-/// typo with the declaration two lines above.
 #[test]
-fn a_test_named_in_expression_position_names_the_kind_it_found() {
+fn a_test_referenced_in_expression_position_reports_the_kind_found() {
     let error = compile_single_err("test t := text=a.\npattern p := @t.");
     assert!(
-        refuses_with(&error, DiagnosticCode::UndefinedReference),
+        rejects_with(&error, DiagnosticCode::UndefinedReference),
         "a test in expression position is an undefined reference, got {error}"
     );
     assert!(
         error.to_string().contains("is a test"),
-        "the message must name the kind it found, got {error}"
+        "the message must report the kind found, got {error}"
     );
     assert!(
         !error.to_string().contains("undefined reference @t"),
-        "the kind-blind wording must not survive, got {error}"
+        "the kind-blind wording must not appear, got {error}"
     );
 }
 
-/// `[]` is still the any-token predicate, and a redundant grouping is still
-/// pure syntax — the two shapes a flat catalog depends on.
 #[test]
 fn the_any_token_predicate_and_a_redundant_group_are_unchanged() {
     let corpus = corpus();
@@ -507,22 +431,14 @@ fn the_any_token_predicate_and_a_redundant_group_are_unchanged() {
     );
 }
 
-/// Distribution is bounded, and the diagnostic says by how much and what to
-/// do.
-///
-/// Seven two-way disjunctions conjoined is 128 branches, over the 64 budget.
-/// `TokenTestTooComplex` is its own code rather than a shared `LimitExceeded`
-/// — see `a_test_reference_chain_that_doubles_at_each_level_is_refused` for
-/// the sibling budget this is distinguished from — so the assertion is on the
-/// code alone; no substring check is needed to tell the two apart.
 #[test]
-fn an_over_wide_token_test_is_refused_with_its_branch_count() {
+fn an_over_wide_token_test_is_rejected_with_its_branch_count() {
     let body = (0..7)
         .map(|i| format!("(text=a{i} | text=b{i})"))
         .collect::<Vec<_>>()
         .join(" & ");
     let error = compile_single_err(&format!("t := [{body}]."));
-    assert!(refuses_with(&error, DiagnosticCode::TokenTestTooComplex));
+    assert!(rejects_with(&error, DiagnosticCode::TokenTestTooComplex));
 }
 
 fn doubling_chain_with(levels: usize, references: usize) -> String {
@@ -545,15 +461,13 @@ fn doubling_chain(levels: usize) -> String {
 }
 
 #[test]
-fn a_test_reference_chain_that_doubles_at_each_level_is_refused() {
+fn a_test_reference_chain_that_doubles_at_each_level_is_rejected() {
     let error = compile_single_err(&doubling_chain(12));
     assert!(
-        refuses_with(&error, DiagnosticCode::TokenTestExpansionTooLarge),
-        "a twelve-level doubling chain must be refused, got {error}"
+        rejects_with(&error, DiagnosticCode::TokenTestExpansionTooLarge),
+        "a twelve-level doubling chain must be rejected, got {error}"
     );
 
-    // Eight levels is 510 resolved nodes against a budget of 4096, so it must
-    // still compile — and mean what the single attribute it expands to means.
     let shallow = compile_single(&doubling_chain(8));
     let corpus = corpus();
     assert_eq!(
@@ -564,23 +478,19 @@ fn a_test_reference_chain_that_doubles_at_each_level_is_refused() {
 }
 
 #[test]
-fn a_catalog_amplifying_a_deep_chain_across_many_tokens_is_refused_promptly() {
+fn a_catalog_amplifying_a_deep_chain_across_many_tokens_is_rejected_promptly() {
     let source = doubling_chain_with(10, 30_000);
     let started = std::time::Instant::now();
     let error = compile_single_err(&source);
     let elapsed = started.elapsed();
 
     assert!(
-        refuses_with(&error, DiagnosticCode::TokenTestExpansionTooLarge),
-        "an amplified chain must be refused, got {error}"
+        rejects_with(&error, DiagnosticCode::TokenTestExpansionTooLarge),
+        "an amplified chain must be rejected, got {error}"
     );
-    // Thirty thousand copies of a 1,023-node chain is 30.7M resolved nodes;
-    // the document budget stops at 262,144, two orders of magnitude fewer.
-    // The bound accommodates slow or loaded test machines while remaining
-    // well below the duration of unbounded expansion.
     assert!(
         elapsed < std::time::Duration::from_secs(15),
-        "refusal must not wait for the full expansion; took {elapsed:?}"
+        "rejection must not wait for the full expansion; took {elapsed:?}"
     );
     assert_eq!(
         error
@@ -593,12 +503,6 @@ fn a_catalog_amplifying_a_deep_chain_across_many_tokens_is_refused_promptly() {
     );
 }
 
-/// A distributed token is still one token wide, so quantifying it means what
-/// quantifying the hand-written alternation means.
-///
-/// This is where replacing `BoundExpr::Token` with `BoundExpr::Alternation`
-/// could go wrong invisibly: a quantifier over a wider expression counts
-/// repetitions of something else.
 #[test]
 fn a_disjunctive_token_composes_with_a_quantifier() {
     let corpus = corpus();
@@ -612,8 +516,6 @@ fn a_disjunctive_token_composes_with_a_quantifier() {
     );
 }
 
-/// And inside a lookaround body, which is answered by a boundary sweep rather
-/// than by the recognizer.
 #[test]
 fn a_disjunctive_token_composes_with_a_lookaround() {
     let corpus = corpus();
@@ -641,10 +543,6 @@ fn a_disjunctive_token_composes_with_a_lookaround() {
     );
 }
 
-/// A `test` nothing reachable references is reported, and the report is
-/// transitive: a test held only by an unreachable fragment is unused in the
-/// same run that reports the fragment. The
-/// set reporting already reuses.
 #[test]
 fn an_unreferenced_test_is_reported_transitively() {
     let warnings = compile_warnings(
@@ -664,11 +562,6 @@ fn an_unreferenced_test_is_reported_transitively() {
     );
 }
 
-/// The converse of the cascade above: a test referenced by an
-/// always-reachable `pattern` is used, not unused, so it must not appear in
-/// `UnusedTest` warnings. `compile_warnings` panics if the catalog fails to
-/// compile, so a warning-free result here is a genuine "not reported", not an
-/// empty list produced by a compile failure.
 #[test]
 fn a_test_referenced_by_an_always_reachable_pattern_is_not_reported_unused() {
     let warnings = compile_warnings("test used := text=a.\npattern live := [@used].");

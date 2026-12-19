@@ -232,10 +232,24 @@ fn definition_calls(
         expr,
         relations,
         enhanced_relations,
+        annotation_constraints,
         ..
     } = &mut definition.body
     {
         expression_calls(expr, instances)?;
+        for constraint in annotation_constraints.iter_mut() {
+            if let super::model::AnnotationConstraint::Relation {
+                peer_test: Some(test),
+                ..
+            }
+            | super::model::AnnotationConstraint::SharedEntity {
+                peer_test: Some(test),
+                ..
+            } = constraint
+            {
+                test_calls(test, instances)?;
+            }
+        }
         for relation in relations {
             if let ParsedRelationTarget::Predicate { test, .. } = &mut relation.target {
                 test_calls(test, instances)?;

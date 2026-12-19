@@ -453,7 +453,7 @@ impl Scorer<'_> {
                     present,
                     z: moment.score(present),
                     p,
-                    // Rounded to f32 like the permutation maxima it is compared with.
+                    // Matched to the f32 precision stored in pearson::Maxima.
                     score: Some(f64::from(pearson::score(p) as f32)),
                     maximum_score: Some(pearson::score(pearson::tail(
                         moment,
@@ -970,7 +970,7 @@ mod tests {
     }
 
     #[test]
-    fn exhaustive_stratified_null_respects_the_family_wise_level() {
+    fn exhaustive_stratified_null_bounds_family_wise_rejection_rate() {
         let stratum = |start: usize| Stratum {
             positions: (start..start + 5).collect(),
             label_counts: vec![(0, 2), (1, 3)],

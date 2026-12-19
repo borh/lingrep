@@ -1,11 +1,9 @@
-//! Consolidated lingrep-core integration suite.
+//! Consolidated `lingrep-core` integration test binary.
 //!
-//! One test binary instead of ~45. Tests that observe a process-level property
-//! (RSS, mmap residency, wall-clock), that touch OS resources shared by every
-//! thread in the process (advisory file locks reaching `fs4`/`flock`, the fd
-//! table, fixed ports, env vars, cwd, signal handlers, PID), or that require a
-//! gate to build under `--release` keep their own binary; see the plan's
-//! isolation rule.
+//! Tests that measure process-wide state (RSS, mmap residency, wall-clock),
+//! mutate process-shared OS resources (advisory file locks, environment
+//! variables, working directory, signal handlers, fixed ports, PIDs), or
+//! require a `--release` build keep separate top-level test binaries.
 
 #[global_allocator]
 static TEST_ALLOCATOR: std::alloc::System = std::alloc::System;

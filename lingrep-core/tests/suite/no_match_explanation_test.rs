@@ -283,7 +283,6 @@ fn consumed_tokens_name_the_element_and_the_reference_that_reached_it() {
             .collect::<Vec<_>>()
     };
 
-    // The optional element is skipped and the repetition runs twice.
     assert_eq!(
         pairs(&["猫", "猫", "だ"]),
         vec![
@@ -292,7 +291,6 @@ fn consumed_tokens_name_the_element_and_the_reference_that_reached_it() {
             (2, vec!["[text=だ]"]),
         ]
     );
-    // The optional element is taken and the repetition runs once.
     assert_eq!(
         pairs(&["の", "猫", "だ"]),
         vec![

@@ -387,7 +387,7 @@ impl<'a> Pass<'a> {
 
 fn expression_position(node: Node<'_>, pass: &Pass<'_>) -> bool {
     node.parent().is_some_and(|parent| {
-        // A compact capture always needs brackets, even for one literal.
+        // Compact captures require brackets, even for a single literal.
         if parent.kind() == "named_group"
             && parent.child(0).is_some_and(|n| n.kind() == "identifier")
         {

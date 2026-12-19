@@ -2,8 +2,7 @@
 
 use crate::token_match::AttributeKey;
 
-/// The classifier's operator, which the dispatcher needs in default builds and
-/// this module reports in retained evidence.
+/// Operator kind shared by the spawn dispatcher and candidate-set metrics.
 pub use super::spawn_dispatch::SpawnAtomOperator;
 
 /// Static spawn-table classification for one compiled lingrep patterns catalog.

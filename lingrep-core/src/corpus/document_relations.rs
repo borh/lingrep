@@ -102,6 +102,9 @@ pub struct EntityPeer {
 pub struct DocumentLinkRequirements {
     pub relations: bool,
     pub entity_memberships: bool,
+    /// A catalog tests the head word of a linked span, so the source must
+    /// supply [`SentenceRelationLinks::peer_sentences`].
+    pub peer_tokens: bool,
 }
 
 impl DocumentLinkRequirements {
@@ -354,17 +357,58 @@ pub struct SentenceRelationLinks {
     pub sentence: u64,
     pub edges: Box<[StoredRelation]>,
     pub peers: Box<[EntityPeer]>,
+    /// The other sentences that `edges` and `peers` reach, decoded with the
+    /// anchor sentence's projection and sorted by corpus sentence ordinal.
+    /// Empty unless [`DocumentLinkRequirements::peer_tokens`] was requested.
+    pub peer_sentences: Box<[(u64, crate::token_match::BoundTokenSentence)]>,
 }
 
 impl SentenceRelationLinks {
     pub(crate) fn resident_bytes(&self) -> usize {
-        std::mem::size_of::<Self>()
+        let peer_sentences = self.peer_sentences.iter().fold(
+            std::mem::size_of_val(self.peer_sentences.as_ref()),
+            |bytes, (_, sentence)| {
+                bytes.saturating_add(sentence.resident_bytes().unwrap_or(usize::MAX))
+            },
+        );
+        (std::mem::size_of::<Self>()
             + std::mem::size_of_val(self.edges.as_ref())
             + std::mem::size_of_val(self.peers.as_ref())
             + self
                 .edges
                 .iter()
                 .map(|row| row.annotation.heap_bytes())
-                .sum::<usize>()
+                .sum::<usize>())
+        .saturating_add(peer_sentences)
+    }
+
+    /// The other sentences the links reach, in ascending ordinal order.
+    pub fn peer_sentence_ordinals(&self) -> Vec<u64> {
+        let mut ordinals: Vec<u64> = self
+            .edges
+            .iter()
+            .map(|row| {
+                if row.source_sentence == self.sentence {
+                    row.target_sentence.unwrap_or(self.sentence)
+                } else {
+                    row.source_sentence
+                }
+            })
+            .chain(self.peers.iter().map(|peer| peer.sentence))
+            .filter(|&ordinal| ordinal != self.sentence)
+            .collect();
+        ordinals.sort_unstable();
+        ordinals.dedup();
+        ordinals
+    }
+
+    pub(crate) fn peer_sentence(
+        &self,
+        ordinal: u64,
+    ) -> Option<&crate::token_match::BoundTokenSentence> {
+        self.peer_sentences
+            .binary_search_by_key(&ordinal, |(ordinal, _)| *ordinal)
+            .ok()
+            .map(|index| &self.peer_sentences[index].1)
     }
 }

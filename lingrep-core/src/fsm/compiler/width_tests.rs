@@ -18,7 +18,7 @@ use super::super::model::{
 };
 use super::{Width, definition_widths};
 
-/// A construct no source spelling produces, built over `p := [].`.
+/// A construct that no source spelling produces, built over `p := [].`.
 #[derive(Clone, Copy)]
 enum Synthetic {
     EmptyAlternation,

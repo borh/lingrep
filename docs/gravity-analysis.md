@@ -13,7 +13,7 @@ ling --json summarize --corpus corpus.lingcorpus \
   | python3 examples/gravity.py
 ```
 
-The input needs `upos` and `text`. To change the selection, edit the
+The catalog requires `upos` and `text`. To change the selection, edit the
 `keep` test in the catalog. The `word` pattern counts every selected token,
 including singletons. The `pair` pattern skips only tokens that fail `keep`.
 In 猫と犬と鳥 it counts 猫→犬 and 犬→鳥. It never counts 猫→鳥 or crosses a
@@ -31,16 +31,16 @@ right text. For two sentences that each select only 猫 followed by 犬, it emit
 [Gries and Mukherjee (2010), equations 1 and 2](https://stgries.info/research/2010_STG-JM_LexGravityVarieties_IJCL.pdf#page=9)
 give the measure and a worked example. For the selected sequence, let
 `f(x)` count tokens of x and `f(x,y)` count ordered adjacent occurrences.
-Let `R(x)` count **distinct** followers of x and `L(y)` count **distinct**
+Let `R(x)` count distinct followers of x and `L(y)` count distinct
 predecessors of y. [gravity.sql](../examples/gravity.sql) computes
 
 ```text
 G(x,y) = log2(f(x,y) × R(x) / f(x)) + log2(f(x,y) × L(y) / f(y))
 ```
 
-In the two-sentence example both ratios equal one. Adding a sentence
-containing only 猫 increases its frequency to three. The pair count and
-neighbor sets stay fixed, so the score falls to log2(2/3).
+In the two-sentence example, both ratios equal one. A third sentence containing
+only 猫 increases the frequency of 猫 to three. The pair count and neighbor sets
+stay fixed, so the score falls to log2(2/3).
 
 ## Selecting arbitrary spans
 

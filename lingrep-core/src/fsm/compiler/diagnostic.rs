@@ -68,99 +68,58 @@ pub enum DiagnosticCode {
     NullableRepeat,
     NullableUnboundedRepeat,
     DefinitionDropped,
-    /// A `fragment` no pattern references. Non-fatal: it compiles, but it can
-    /// never contribute to a match because fragments never emit.
+    /// A `fragment` that no pattern references; non-fatal because fragments do not emit.
     UnusedFragment,
     /// A literal value that is not in Unicode NFC, compiled as its NFC form
     /// so that it compares equal to NFC-normalized corpus text.
     NormalizedLiteral,
     /// A regex whose source is not in Unicode NFC. Reported and compiled as
-    /// written, because normalizing a regex can change what it means.
+    /// written, because normalizing a regex can change its meaning.
     RegexNotNfc,
     /// A `text` literal that the `text` key fold changes. It matches as its
     /// folded form on a corpus whose `text` is that key, and as written on
     /// any other.
     FoldedLiteral,
     /// A regex on `text` containing a character that the `text` key fold
-    /// changes. Reported and compiled as written, for the reason
-    /// `RegexNotNfc` is.
+    /// changes. Reported and compiled as written.
     RegexNotFolded,
-    /// A `set` no reachable definition references.
-    ///
-    /// Its own code rather than `UnusedFragment` because the message names a
-    /// kind, and a set is not a fragment.
+    /// A `set` that no reachable definition references.
     UnusedSet,
-    /// A `test` no reachable definition references.
-    ///
-    /// Its own code rather than `UnusedFragment` because the message names a
-    /// kind, and a test is not a fragment.
+    /// A `test` that no reachable definition references.
     UnusedTest,
-    /// A token test whose disjunctive normal form exceeds the compile budget.
-    ///
-    /// An error rather than a warning: the alternative is building a branch
-    /// list whose size is exponential in the authored source, which is the
-    /// unbounded compile this budget exists to prevent.
+    /// A token test whose disjunctive normal form exceeds the branch budget.
     TokenTestTooComplex,
-    /// A token test whose `test` references, once substituted, exceed the
-    /// resolved-node budget.
-    ///
-    /// Its own code rather than [`Self::TokenTestTooComplex`] because the two
-    /// bound different things — this is substitution size, checked before
-    /// distribution ever runs, and a chain that names another `test` twice
-    /// doubles this count at every level without ever widening a branch. An
-    /// error for the same reason: the alternative is materializing an
-    /// exponentially large resolved tree.
+    /// A token test whose substituted `test` references exceed the resolved-node
+    /// budget before DNF distribution.
     TokenTestExpansionTooLarge,
     /// An example or counterexample has invalid metadata. Matching can proceed.
     UnverifiableExamples,
-    /// A recognized result-policy declaration whose value the engine cannot use
-    /// — an `admit`'s `terminal:` that is not a well-formed mapping, or a
-    /// `transform:` that is not a list. Fatal: the catalog declares
-    /// a publication rule that cannot be executed, and silently ignoring it
-    /// would publish records the catalog says it does not publish.
+    /// A recognized result-policy declaration with an invalid value (such as a
+    /// malformed `admit` `terminal:` mapping or non-list `transform:`).
     InvalidPolicyValue,
     InvalidInterpretation,
     /// An unrecognized metadata key within one edit of a recognized
-    /// result-policy key. Non-fatal: free-form annotation is legal, so this
-    /// cannot be an error — but a misspelled policy key is inert, and inert
-    /// and honored look identical from the catalog.
+    /// result-policy key; non-fatal because free-form metadata is allowed.
     SuspiciousPolicyKey,
     /// A non-fatal policy declaration that selects no publishable definition.
     IneffectivePolicy,
     /// A non-fatal policy value outside the compiler's plausibility bounds.
     ImplausiblePolicyValue,
-    /// A `partition:` argument on a policy verb other than `resolve`. Fatal,
-    /// and its own code rather than the generic unknown-argument syntax error:
-    /// partitioning subdivides a contest, and only `resolve` holds one — the
-    /// author's mistake is the verb, not the spelling of the key.
+    /// A `partition:` argument on a policy verb other than `resolve`.
     PartitionOnNonResolve,
     /// A selected definition has a non-string value for a `resolve` partition key.
     PartitionKeyNotString,
-    /// A catalog-level `anchor:` declaration the compiler cannot turn into a
-    /// derived sentence anchor — a malformed mapping, a name declared twice, an
-    /// `exclude` naming nothing or naming a pattern, or an `exclude` whose body
-    /// an anchor may not contain. Fatal: an anchor is what an `admit` measures
-    /// against, so a declaration that cannot be built would silently move every
-    /// admission decision back to the raw sentence end.
+    /// A catalog-level `anchor:` declaration that cannot be compiled into a
+    /// derived sentence anchor (malformed mapping, duplicate name, missing or
+    /// pattern-visible `exclude`, or unsupported `exclude` body).
     InvalidAnchorDeclaration,
-    /// A declared anchor no `admit` measures against. Non-fatal, and the
-    /// same class as [`DiagnosticCode::UnusedFragment`]: the catalog compiles
-    /// and matches correctly, but an anchor nothing consults cannot affect any
-    /// result, and inert and honored look identical from the catalog.
+    /// A declared anchor that no `admit` references; non-fatal.
     UnreferencedAnchor,
-    /// A `max_nesting:` claim the compiler cannot execute — a malformed or
-    /// incomplete mapping, an empty `witness:`/`divergence:`, an entry with
-    /// other than exactly one `|` sentinel, a claim on a fragment that is no
-    /// anchor's `exclude`, or a declared anchor whose `exclude` carries no
-    /// claim at all. Fatal: an `exclude` fragment is a bounded approximation of
-    /// an unbounded scanner, and a bound nothing records or executes is the
-    /// "number that looks load-bearing and is not" the compound encoding exists
-    /// to prevent.
+    /// A malformed or missing `max_nesting:` claim on an anchor's `exclude`
+    /// fragment, or a claim on a fragment that is not an anchor's `exclude`.
     InvalidNestingClaim,
-    /// A `render:` naming something outside the renderer registry. Fatal: a
-    /// renderer is a named, code-reviewed way of building a unit, and an
-    /// unknown name would otherwise publish records with no unit while the
-    /// catalog claims one. The registry is empty, so every `render:` lands here.
+    /// A `render:` value naming an unregistered renderer; the renderer registry
+    /// is empty.
     UnknownRenderer,
     /// A capture reference in publication policy resolves to zero or multiple
     /// capture declarations in the definition's scope.
@@ -170,129 +129,47 @@ pub enum DiagnosticCode {
     /// A whole-match key projection on a definition not proven to consume
     /// exactly one token.
     MultiTokenMatchProjection,
-    /// A source-authored definition in a namespace the compiler reserves for
-    /// definitions it synthesizes. Fatal: a collision would let a catalog name
-    /// silently take over a synthesized emitter's records.
+    /// A source-authored definition in a namespace reserved for
+    /// compiler-synthesized emitters.
     ReservedName,
     /// An unquoted attribute value or set member contains a raw `|`; escape a literal pipe or separate disjunction operands with spaces.
     PipeInBareValue,
-    /// An unquoted attribute value or `set` member wrapped in double quotes.
-    ///
-    /// There is no quoted-value form in a token test, so the quotes are
-    /// ordinary characters and `[text="の"]` is a predicate for the
-    /// three-character literal `"の"` — one that matches nothing, compiles
-    /// clean, and publishes an empty result indistinguishable from an absent
-    /// phenomenon. Exactly [`Self::PipeInBareValue`]'s failure mode, reached
-    /// from the opposite direction: metadata values are *always* quoted, so
-    /// an author moving between a `key:` block and a token test carries the
-    /// convention across a boundary where it inverts.
-    ///
-    /// Its own code rather than [`Self::Syntax`] because the message names the
-    /// recovery, and its own code rather than [`Self::PipeInBareValue`]
-    /// because the two name different recoveries for different mistakes.
-    ///
-    /// An **error**, on the same argument: escape decoding runs after
-    /// tokenization, so a literal that begins and ends with a double quote
-    /// remains writable as `\u0022…\u0022`. The check produces no diagnostic on
-    /// any tracked catalog.
+    /// An unquoted attribute value or `set` member wrapped in double quotes;
+    /// write literal quotes as `\u0022`.
     QuotedAttributeValue,
     /// A definition changed a bundled annotation without an explicit `override`.
     BundleOverrideRequired,
-    /// A `key: none` annotation for a key no `defaults` block supplies.
-    ///
-    /// `none` is not a value: it deletes the entry the `defaults` block would
-    /// have materialized onto the annotated definition. With no default to
-    /// delete, the annotation has no effect beyond omitting the key — and
-    /// accepting an ineffective annotation would change behavior if a default
-    /// is added later. Fatal, and points at the key that carried the `none`,
-    /// per the metadata-diagnostic rule.
+    /// A `key: none` annotation for a key that no `defaults` block supplies.
     UnsetWithoutDefault,
-    /// A `none` anywhere but the top level of a per-definition annotation
-    /// entry — inside a list or map, or as a `defaults` entry's value.
-    ///
-    /// The grammar admits `none` wherever a metadata value sits and leaves the
-    /// scoping here, the way `_policy_value` parses open-endedly. Only an
-    /// annotation entry's whole value can mean "unset the file default":
-    /// nested inside a value there is no default to delete, and inside the
-    /// `defaults` block it would be unsetting the very entry it declares.
-    /// Fatal; points at the key for a `defaults` entry and at the `none`
-    /// itself when nested, because the defect sits on the inner value.
+    /// A `none` metadata value outside the top level of a per-definition
+    /// annotation (such as inside a list, map, or `defaults` block).
     UnsetOutsideAnnotation,
-    /// A second `group` declaration with an already-declared name.
-    ///
-    /// Its own code rather than [`Self::DuplicateDefinition`] because the
-    /// namespaces differ: `%` is its own space, shared with nothing `@`
-    /// resolves, so a group colliding with a fragment is legal and only a
-    /// group colliding with a group is a collision at all. Fatal, reported at
-    /// the second declaration and naming the first: keeping the last
-    /// declaration silently would let two predicates contest one name.
+    /// A duplicate `group` declaration in the `%` group namespace.
     DuplicateGroupDefinition,
-    /// A literal `groups:` entry naming a derived `group`.
-    ///
-    /// Derivation and restatement must not coexist: membership in a derived
-    /// group is a function of the declaration's predicate, and a literal entry
-    /// restating it would hold the same answer in two places — right until an
-    /// edit moves one and not the other, silently. Fatal, and points at the
-    /// `groups:` key that carried the entry, per the metadata-diagnostic rule.
+    /// A literal `groups:` entry that names a derived `group`.
     LiteralEntryForDerivedGroup,
     /// A `where` clause on a `fragment` definition.
-    ///
-    /// A fragment never emits, so its clause could act only through inclusion
-    /// — and inclusion-time capture renaming is its own design, deferred until
-    /// witnessed. The grammar parses the clause here to report a descriptive
-    /// diagnostic rather than an `ERROR` node.
     WhereOnFragment,
     /// A `where` operand naming no capture in the definition's materialized
     /// expression.
     WhereCaptureUndefined,
-    /// A `where` operand whose capture is not statically exactly one token
-    /// wide.
-    ///
-    /// An edge endpoint is one word: `dep.head` designates a single token, so
-    /// a multi-token operand has no head ordinal to compare against.
+    /// A `where` operand whose capture is not statically exactly one token wide.
     WhereCaptureNotSingleToken,
     /// Both operands of one `where` constraint naming the same capture.
-    ///
-    /// A basic UD tree contains no self-edge, so the constraint could never
-    /// hold and the pattern would silently never match.
     WhereSelfEdge,
     /// A `where` label set repeats a term.
     DuplicateRelationLabel,
-    /// A `where` label term that is not a well-formed relation label.
-    ///
-    /// Unreachable for a literal, which the grammar already constrains. The
-    /// producer is a `set` member: a set names arbitrary literals, so
-    /// `set S := {動詞}.` is legal and `-[@S]->` is not.
+    /// A `where` label term (typically from a `set`) that is not a valid
+    /// relation label.
     InvalidRelationLabel,
-    /// Two `where` constraints sharing a dependent capture with disjoint
+    /// Two `where` constraints on the same dependent capture with disjoint
     /// label sets.
-    ///
-    /// A token carries exactly one `dep.rel`, so disjoint sets on one
-    /// dependent can never both hold and the pattern would silently never
-    /// match — the `WhereSelfEdge` defect class. Sound but incomplete:
-    /// nested captures legally bind one token, so a shared
-    /// dependent whose sets *do* intersect stays legal.
     WhereContradictoryLabels,
     /// Positive and negative anonymous edge existence constraints on the same
-    /// head have overlapping label predicates.
-    ///
-    /// A complete dependency observation cannot both contain and omit the
-    /// same class of outgoing edge, so the conjunction would silently match
-    /// nothing.
+    /// head with overlapping label predicates.
     WhereContradictoryExistence,
-    /// Two `where` operands that no single match can bind together.
-    ///
-    /// A capture in an alternation branch binds only when that branch is
-    /// taken, so operands in different branches of a single-entry alternation
-    /// can never both be bound — and a clause is a conjunction, so the
-    /// definition silently never matches. The `WhereSelfEdge` defect class in
-    /// its third spelling.
-    ///
-    /// Single-entry alternation analysis: an alternation under a repetition
-    /// that can run twice is entered once per iteration, so two iterations
-    /// legally bind two branches' captures. Sound but incomplete: exclusion
-    /// arising from disjoint token predicates is a satisfiability question and
-    /// is not decided here.
+    /// Two `where` operands bound only in mutually exclusive branches of a
+    /// single-entry alternation.
     WhereExclusiveCaptures,
     /// An enhanced graph binding reuses a surface or graph binding name.
     EnhancedGraphBindingDuplicate,
@@ -309,8 +186,8 @@ pub enum DiagnosticCode {
     /// enhanced edges and `first` or `last` on basic paths.
     InvalidRelationModifier,
     LimitExceeded,
-    /// An attribute literal outside the label set its file's `labels:` entry
-    /// declares for that attribute.
+    /// An attribute literal outside the label set that the file's `labels:`
+    /// entry declares for that attribute.
     LabelOutsideDeclaredSet,
 }
 
@@ -504,7 +381,7 @@ impl RelatedDiagnosticLocation {
     }
 }
 
-/// Context needed to show a dependency repair in the reader's language.
+/// Context required to render a dependency repair in the caller's language.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EndpointRepair {
     BindOrTest { name: String },
@@ -698,7 +575,7 @@ impl FullWidthCharacter {
         })
     }
 
-    /// The note a syntax diagnostic attaches at this character.
+    /// The note that a syntax diagnostic attaches at this character.
     #[must_use]
     pub fn note(&self) -> String {
         let code = u32::from(self.found);

@@ -1,4 +1,4 @@
-//! The parts of orchestration that are decidable without running a campaign.
+//! Unit tests for campaign orchestration helpers.
 
 use std::io::Write as _;
 
@@ -18,9 +18,6 @@ fn write(path: &Path, contents: &str) {
 
 #[test]
 fn the_output_digest_ignores_exactly_the_run_variant_fields() {
-    // The failure this replaces: a hand-written `sed` restating the field
-    // list, wrong twice in one afternoon. The list belongs to the crate that
-    // owns the schema, and this pins that it is the list being applied.
     let dir = scratch("output-digest");
     let (first, second, third) = (
         dir.path().join("a.jsonl"),
@@ -51,14 +48,12 @@ fn the_output_digest_ignores_exactly_the_run_variant_fields() {
     assert_ne!(
         output_digest(&first).expect("digest"),
         output_digest(&third).expect("digest"),
-        "a different record count is exactly the difference parity must catch"
+        "different record counts must produce different digests"
     );
 }
 
 #[test]
 fn key_order_does_not_change_the_output_digest() {
-    // Re-encoding is what makes this true, and it is why the digest is not
-    // simply a hash of the bytes.
     let dir = scratch("key-order");
     let (first, second) = (dir.path().join("a.jsonl"), dir.path().join("b.jsonl"));
     write(&first, "{\"b\":[{\"d\":4,\"c\":3}],\"a\":1}\n");
@@ -70,9 +65,7 @@ fn key_order_does_not_change_the_output_digest() {
 }
 
 #[test]
-fn non_json_output_is_refused_rather_than_hashed_verbatim() {
-    // Hashing raw bytes would work — and would silently compare unnormalized
-    // output, which is the failure mode, not a fallback.
+fn non_json_output_is_rejected() {
     let dir = scratch("not-jsonl");
     let path = dir.path().join("out.tsv");
     write(&path, "a\tb\tc\n");
@@ -83,10 +76,7 @@ fn non_json_output_is_refused_rather_than_hashed_verbatim() {
 }
 
 #[test]
-fn the_exec_fingerprint_moves_when_an_input_is_edited_under_an_unchanged_argv() {
-    // The whole point. Argv carries paths, so an edited catalog leaves every
-    // command line identical; without the observed digests the manifest would
-    // prove nothing.
+fn the_exec_fingerprint_changes_when_an_input_is_edited_under_an_unchanged_argv() {
     let dir = scratch("fingerprint");
     let binary = dir.path().join("ling");
     let catalog = dir.path().join("patterns.lx");
@@ -178,7 +168,7 @@ fn a_declared_campaign_carries_the_suite_that_exists_now() {
     assert_eq!(
         mirrored.len(),
         source.len(),
-        "the mirror is the whole suite or it is a second thing to forget"
+        "campaign_catalogs must match catalog_campaign_descriptors"
     );
     for (mirror, descriptor) in mirrored.iter().zip(&source) {
         assert_eq!(mirror.path, descriptor.path);
@@ -223,8 +213,6 @@ fn a_calibration_over_a_prepared_corpus_seals_only_the_primary_mapping() {
     );
 }
 
-/// A manifest that is valid enough to carry a workload. Only the workload is
-/// read by the functions under test here.
 fn manifest_with(workload: Vec<crate::campaign::WorkloadInput>) -> Manifest {
     use crate::campaign::{Bound, BuildProfile, LadderRung, Metric, Tier};
     Manifest {
@@ -270,20 +258,12 @@ fn manifest_with(workload: Vec<crate::campaign::WorkloadInput>) -> Manifest {
         catalog_corpora: BTreeMap::new(),
         workers: None,
         output_capture: OutputCapture::File,
-        // Unsealed: this matches the campaign shape declared before command
-        // sealing, which `record` continues to accept.
         command_template: Vec::new(),
     }
 }
 
 #[test]
 fn the_shared_fingerprint_is_identical_across_arms_and_the_exec_one_is_not() {
-    // The hole this closes. `exec_fingerprint` covers the binary, so the two
-    // arms differ by construction and it can only ever be compared *within*
-    // one arm — leaving a one-pair screen with no cross-arm identity check at
-    // all. An input edited between A and B would have passed unnoticed, and
-    // output parity is not a substitute: different inputs can yield identical
-    // matches at very different cost.
     let dir = scratch("shared-fingerprint");
     let (arm_a, arm_b, catalog) = (
         dir.path().join("vs-a"),
@@ -326,7 +306,7 @@ fn the_shared_fingerprint_is_identical_across_arms_and_the_exec_one_is_not() {
         shared,
         shared_fingerprint(&for_arm(&arm_b, &argv, &env, &inputs), &machine(), &[])
             .expect("fingerprint"),
-        "everything but the binary is what both arms must have shared"
+        "shared_fingerprint must match across arms with identical inputs"
     );
 
     write(&catalog, "pattern a := [] [].");
@@ -334,12 +314,12 @@ fn the_shared_fingerprint_is_identical_across_arms_and_the_exec_one_is_not() {
         shared,
         shared_fingerprint(&for_arm(&arm_a, &argv, &env, &inputs), &machine(), &[])
             .expect("fingerprint"),
-        "an input edited between arms must move the one fingerprint that spans them"
+        "editing an input must change shared_fingerprint"
     );
 }
 
 #[test]
-fn a_declared_workload_that_moved_is_refused() {
+fn changed_declared_workload_is_rejected() {
     let dir = scratch("workload-moved");
     let corpus = dir.path().join("corpus.jsonl");
     write(&corpus, "{\"sentences\":[\"a\"]}\n");
@@ -356,11 +336,7 @@ fn a_declared_workload_that_moved_is_refused() {
 }
 
 #[test]
-fn a_prepared_artifact_that_cannot_be_read_is_refused_rather_than_assumed() {
-    // The identity is re-observed from the artifact's own manifest, never
-    // copied from the campaign. Accepting an unreadable artifact would make
-    // it the one input nothing checks, which is how a path came to stand in
-    // for an identity.
+fn unreadable_prepared_artifact_is_rejected() {
     let manifest = manifest_with(vec![crate::campaign::WorkloadInput {
         path: "no-such.lingcorpus".to_owned(),
         kind: crate::campaign::WorkloadKind::PreparedArtifact,
@@ -372,12 +348,7 @@ fn a_prepared_artifact_that_cannot_be_read_is_refused_rather_than_assumed() {
     ));
 }
 
-/// A readable artifact of the current generation, if this checkout has one.
-///
-/// The repository keeps published corpora at its root, and older generations
-/// sit beside current ones — V6 and earlier are unreadable by design and must
-/// be rebuilt. A checkout with none skips rather than fails, because these are
-/// large and are not fixtures.
+/// Opens the first readable `.lingcorpus` artifact at the repository root, if present.
 fn tracked_artifact() -> Option<(PathBuf, lingrep_corpus::CorpusArtifact)> {
     let root = lingrep_core::testing::catalogs::repository_root();
     let mut candidates: Vec<PathBuf> = std::fs::read_dir(root)
@@ -399,12 +370,6 @@ fn tracked_artifact() -> Option<(PathBuf, lingrep_corpus::CorpusArtifact)> {
 
 #[test]
 fn a_prepared_artifacts_identity_covers_more_than_its_document_inventory() {
-    // `ordered_inventory_digest` alone is not an identity for performance
-    // evidence: the same documents retokenized under a different dictionary
-    // change token count, attributes, predicates, matches and therefore work,
-    // while leaving that digest identical. The recorded identity has to carry
-    // the token and location component digests, the dictionary, and the token
-    // schema as well.
     let Some((artifact, opened)) = tracked_artifact() else {
         return;
     };
@@ -423,8 +388,6 @@ fn a_prepared_artifacts_identity_covers_more_than_its_document_inventory() {
         recorded.components.keys().collect::<Vec<_>>()
     );
 
-    // Each of these alone moves the aggregate, which is what makes it an
-    // identity rather than a label.
     let baseline = recorded.digest();
     for edit in [
         |identity: &mut lingrep_corpus::PreparedIdentity| {
@@ -451,11 +414,10 @@ fn a_prepared_artifacts_identity_covers_more_than_its_document_inventory() {
     assert_eq!(
         prepared_identity(&artifact).expect("identity"),
         baseline,
-        "what `record` observes is the same value"
+        "prepared_identity must match recorded_identity().digest()"
     );
 }
 
-/// A declaration valid enough for `declare`, sealing `template`.
 fn declaration(template: Vec<TemplateArg>, binary: &Path) -> Declaration {
     use crate::campaign::{Bound, BuildProfile, LadderRung, Metric, Tier};
     let primary = campaign_catalogs()
@@ -498,10 +460,6 @@ fn declaration(template: Vec<TemplateArg>, binary: &Path) -> Declaration {
     }
 }
 
-/// The seal exists so that two campaigns measuring different things cannot
-/// carry the same digest. Before the command was sealed they could, and did:
-/// one declaration with its target flags broken by a quoting bug and one with
-/// them working produced the same manifest digest.
 #[test]
 fn two_campaigns_measuring_different_commands_do_not_share_a_seal() {
     let dir = scratch("sealed-command-digest");
@@ -528,24 +486,19 @@ fn two_campaigns_measuring_different_commands_do_not_share_a_seal() {
     assert_ne!(
         digest("all"),
         digest("5"),
-        "the manifest digest must separate two campaigns that measure \
-         different commands"
+        "manifest digest must differ when command_template differs"
     );
 }
 
 #[test]
-fn a_campaign_that_seals_no_command_is_refused_at_declare() {
+fn declare_rejects_empty_command_template() {
     let dir = scratch("unsealed-command");
     let binary = dir.path().join("arm");
     write(&binary, "binary");
-    assert!(
-        matches!(
-            declare(declaration(Vec::new(), &binary)),
-            Err(OrchestrateError::CommandTemplateMissing)
-        ),
-        "requiring it here is what leaves only already-written campaigns \
-         without a sealed command"
-    );
+    assert!(matches!(
+        declare(declaration(Vec::new(), &binary)),
+        Err(OrchestrateError::CommandTemplateMissing)
+    ));
 }
 
 fn corpus_mapping(path: &str) -> BTreeMap<String, String> {
@@ -651,7 +604,7 @@ fn every_declared_prepared_workload_must_be_used_by_the_corpus_mapping() {
 }
 
 #[test]
-fn a_catalog_mapping_without_a_corpus_hole_is_refused() {
+fn declare_rejects_corpus_mapping_without_corpus_hole() {
     let dir = scratch("mapping-without-hole");
     let binary = dir.path().join("arm");
     write(&binary, "binary");
@@ -663,10 +616,8 @@ fn a_catalog_mapping_without_a_corpus_hole_is_refused() {
     ));
 }
 
-/// The subsequence check this replaced would have accepted the second argv:
-/// it contains every sealed argument, in order, and also contradicts one.
 #[test]
-fn a_run_whose_command_contradicts_the_seal_is_refused() {
+fn record_rejects_command_differing_from_sealed_template() {
     let dir = scratch("command-differs");
     let binary = dir.path().join("arm");
     write(&binary, "binary");
@@ -742,16 +693,12 @@ fn a_run_whose_command_contradicts_the_seal_is_refused() {
     );
     assert!(
         run(&sealed, 0).is_ok(),
-        "and the sealed command itself must still record, or the check is \
-         refusing everything"
+        "exact sealed argv must still record"
     );
 }
 
-/// Occupancy is `user / (wall x workers)`, so a run at a different pool width
-/// would be reported against the wrong denominator — and the two arms would
-/// not be comparable in the first place.
 #[test]
-fn a_run_at_a_pool_width_the_campaign_does_not_seal_is_refused() {
+fn record_rejects_mismatched_worker_count() {
     let dir = scratch("worker-count-differs");
     let binary = dir.path().join("arm");
     write(&binary, "binary");
@@ -853,13 +800,10 @@ fn occupancy_is_the_mean_ratio_against_the_sealed_pool() {
     campaign.manifest.workers = None;
     assert!(
         worker_normalized_cpu_occupancy(&campaign).is_empty(),
-        "without a sealed pool the quantity has no denominator, and guessing \
-         one is how it came to be called a bound",
+        "occupancy is empty when manifest.workers is None",
     );
 }
 
-/// The two digest paths must be one number, or a baseline recorded through a
-/// file cannot be compared with a run measured through a pipe.
 #[test]
 fn a_streamed_digest_equals_the_digest_of_the_same_bytes_on_disk() {
     let dir = scratch("stream-digest");
@@ -875,7 +819,6 @@ fn a_streamed_digest_equals_the_digest_of_the_same_bytes_on_disk() {
         stream_digest(&mut std::io::BufReader::new(text.as_bytes())).expect("the stream digests");
     assert_eq!(from_file, from_stream);
 
-    // And the run-variant fields are still what is being neutralized, on both.
     let varied = text.replace("\"one\"", "\"two\"").replace("1234", "999999");
     let other = dir.path().join("other.jsonl");
     write(&other, &varied);
@@ -886,8 +829,6 @@ fn a_streamed_digest_equals_the_digest_of_the_same_bytes_on_disk() {
     );
 }
 
-/// CRLF endings and an unterminated last line digest as their LF-terminated
-/// equivalent, and a non-JSON line is reported by its 1-based number.
 #[test]
 fn a_file_digest_splits_lines_on_lf_or_crlf_and_numbers_a_bad_line() {
     let dir = scratch("digest-lines");
@@ -915,9 +856,6 @@ fn a_file_digest_splits_lines_on_lf_or_crlf_and_numbers_a_bad_line() {
     ));
 }
 
-/// An early exit would deliver `EPIPE` to the process being measured and turn
-/// a correct run into a recorded failure, so the whole input is consumed even
-/// once the answer cannot be used.
 #[test]
 fn a_streamed_digest_consumes_its_whole_input_after_a_parse_failure() {
     struct Counting<'a> {
@@ -951,14 +889,12 @@ fn a_streamed_digest_consumes_its_whole_input_after_a_parse_failure() {
     assert_eq!(
         reads.get(),
         text.len(),
-        "every byte must be drained, or the measured process takes the signal",
+        "every byte must be drained to avoid EPIPE in the upstream writer",
     );
 }
 
-/// A truncated or empty digest means the hasher did not finish. Recording it
-/// would compare the run against nothing and call the arms equal.
 #[test]
-fn an_output_digest_that_is_not_one_is_refused() {
+fn malformed_output_digest_is_rejected() {
     let good = format!("blake3:{}", "a".repeat(64));
     assert_eq!(
         OutputIdentity::Digest(&good).resolve().expect("accepted"),

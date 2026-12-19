@@ -31,7 +31,6 @@ fn test_compiled_pattern_order_is_deterministic() {
     );
 }
 
-/// Builds a matcher and returns pattern names in authored order.
 fn build_matcher_and_get_patterns() -> Vec<String> {
     let patterns = [
         ("TEST1", "TEST1 := a b c."),

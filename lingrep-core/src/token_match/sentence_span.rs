@@ -1,8 +1,9 @@
 use serde::{Deserialize, Serialize};
 
-/// A sentence-local annotation covering the half-open token interval `start..end`.
-/// Its ID is its position in the sentence span table. A governor names another
-/// span of the same kind, while the head indexes a token inside this interval.
+/// Sentence-local annotation covering the half-open token interval `start..end`.
+///
+/// Its ID is its index in the sentence span table; `governor` indexes another
+/// span of the same `kind`, and `head` indexes a token within `start..end`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SentenceSpan {

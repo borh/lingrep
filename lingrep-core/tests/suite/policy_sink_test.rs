@@ -25,7 +25,6 @@ fn location() -> SentenceLocation {
     }
 }
 
-/// Records received matches and requested demand.
 #[derive(Default)]
 struct Recording {
     pushed: Vec<Vec<Match>>,
@@ -53,17 +52,6 @@ impl MatchSink for Recording {
     }
 }
 
-/// The anchor evaluator of a catalog that declares no anchor.
-///
-/// Every `PolicySink` constructor takes one, and the hand-built policies in
-/// this file carry `AnchorSetDigest::default()` — which is exactly this
-/// catalog's, an anchor-free one. What anchored admission *decides* is pinned
-/// in `policy_engine_test`; what is pinned here is the decoration.
-///
-/// The matcher is a `OnceLock` rather than a per-test local because
-/// `AnchorEvaluator` borrows it: a helper returning one needs a matcher that
-/// outlives every sink, and the alternative is naming a local at each call site
-/// purely to keep it alive.
 fn anchor_free() -> AnchorEvaluator<'static> {
     static MATCHER: OnceLock<CompiledCatalog> = OnceLock::new();
     MATCHER
@@ -78,13 +66,6 @@ fn anchor_free() -> AnchorEvaluator<'static> {
         .anchor_evaluator()
 }
 
-/// The decorated catalog: one renamed, sentence-final-admitted definition and
-/// one synthesized evidence emitter.
-///
-/// The bodies are arbitrary: every test here pushes hand-built records, so what
-/// the definitions match never runs. `carrier` exists only to give the `detach`
-/// a subject, which is what synthesizes `__policy__copula`; no pushed record
-/// carries its name, so that statement never fires.
 const DECORATED: &str = r#"
 fragment copula := [text=zzz].
 
@@ -123,10 +104,10 @@ fn the_inner_sink_sees_published_records_only() {
     let mut sink = PolicySink::new(Recording::default(), catalog(), anchor_free());
     let sentence = [token("a"), token("b"), token("c")];
     let matches = [
-        record("renamed", 0, 3),          // terminal-admitted, relabeled
-        record("renamed", 0, 2),          // ends early — dropped
-        record("__policy__copula", 2, 3), // evidence — never published
-        record("other", 1, 2),            // no policy — passes through
+        record("renamed", 0, 3),
+        record("renamed", 0, 2),
+        record("__policy__copula", 2, 3),
+        record("other", 1, 2),
     ];
 
     sink.push(&location(), &sentence, &matches)
@@ -135,7 +116,7 @@ fn the_inner_sink_sees_published_records_only() {
     assert_eq!(
         dropped_by_admit(&sink),
         1,
-        "the record ending one token short is refused by the `admit`"
+        "the record ending one token short must be rejected by `admit`"
     );
 
     let sink = sink.into_inner();
@@ -150,15 +131,11 @@ fn the_inner_sink_sees_published_records_only() {
 fn raw_mode_strips_synthetics_and_applies_nothing_else() {
     let mut sink = PolicySink::raw(Recording::default(), catalog(), anchor_free());
     let sentence = [token("a"), token("b"), token("c")];
-    let matches = [
-        record("renamed", 0, 2), // would fail `terminal` — kept in raw mode
-        record("__policy__copula", 2, 3),
-    ];
+    let matches = [record("renamed", 0, 2), record("__policy__copula", 2, 3)];
 
     sink.push(&location(), &sentence, &matches)
         .expect("push succeeds");
     assert!(sink.is_raw());
-    // Stripping a synthetic is not a suppression; nothing is counted.
     assert_eq!(sink.stats(), Default::default());
 
     let sink = sink.into_inner();
@@ -192,7 +169,6 @@ fn a_policy_free_catalog_publishes_the_canonical_stream_unchanged() {
     assert_eq!(sink.into_inner().pushed, vec![matches.to_vec()]);
 }
 
-/// Records the partitions it is handed whole.
 #[derive(Default)]
 struct PartitionRecording {
     partitions: Vec<Vec<Vec<Match>>>,
@@ -267,13 +243,9 @@ fn a_policy_free_catalog_hands_its_partition_to_the_inner_sink() {
     assert_eq!(sink.into_inner().partitions, vec![found]);
 }
 
-/// Records the derived fields exposed to an opting-in sink.
 #[derive(Default, Debug, PartialEq, Eq)]
 struct ReadingRecords {
-    /// One entry per record: published name, span, unit, key, tags.
     pushed: Vec<PublishedRecord>,
-    /// Set when the projecting default was taken instead — the two entry points
-    /// must be distinguishable, or a sink could silently receive neither.
     projected: Vec<Vec<Match>>,
 }
 
@@ -365,12 +337,6 @@ impl MatchSink for ReadingRecords {
     }
 }
 
-/// A catalog that derives the unit, key, and tags from one pattern, and the
-/// sentence it matches.
-///
-/// Compiled and matched for real rather than hand-built: `key:` projects off a
-/// capture, and a hand-built [`Match`] carries none, so a hand-built fixture
-/// would report every record unkeyed and pass a weaker test than it looks.
 fn deriving() -> (CatalogPolicy, Vec<TokenInfo>, Vec<Match>) {
     let source = r#"
 key: [$noun.lemma]
@@ -403,9 +369,6 @@ fn attributed(orth: &str, lemma: &str, pos: &str) -> TokenInfo {
 
 #[test]
 fn a_sink_that_reads_records_receives_what_policy_derived() {
-    // `apply_policy` discards derived fields, so before
-    // this entry point existed a transform could produce a unit that no
-    // publishing surface could reach — the executor's output was write-only.
     let (policy, sentence, matches) = deriving();
     let mut sink = PolicySink::new(ReadingRecords::default(), policy, anchor_free());
 
@@ -450,10 +413,6 @@ fn a_sink_that_reads_records_receives_what_policy_derived() {
 
 #[test]
 fn a_sink_that_reads_only_matches_sees_the_published_projection() {
-    // The default preserves sinks that consume only spans and names and
-    // keeps receiving the same stream. Pinning it is what makes adding the
-    // second entry point safe rather than a silent behavior change for every
-    // sink in the workspace.
     let (policy, sentence, matches) = deriving();
     let mut sink = PolicySink::new(Recording::default(), policy, anchor_free());
 
@@ -582,10 +541,6 @@ fn raw_mode_never_offers_records_because_it_derived_none() {
 
 #[test]
 fn terminal_is_measured_against_the_sentence_not_the_retained_tokens() {
-    // `sentence.len()` is the true token count even under a partial demand —
-    // the runner rejects a completion that changes it. This pins the reading
-    // the engine relies on: a record ending at token 3 of a 5-token sentence
-    // is not sentence-final, however few tokens were retained.
     let mut sink = PolicySink::new(Recording::default(), catalog(), anchor_free());
     let sentence = [token("a"), token("b"), token("c"), token("d"), token("e")];
     let matches = [record("renamed", 0, 3)];
@@ -596,10 +551,6 @@ fn terminal_is_measured_against_the_sentence_not_the_retained_tokens() {
     assert_eq!(sink.into_inner().pushed, vec![Vec::<Match>::new()]);
 }
 
-/// A location whose two ordinals differ, so a test can tell them apart.
-///
-/// [`location`] numbers both from zero, which makes every field agree and would
-/// let a label built from the wrong one pass.
 fn located(document_sentence_ordinal: u64) -> SentenceLocation {
     SentenceLocation {
         lookaround_divisions: None,
@@ -610,15 +561,6 @@ fn located(document_sentence_ordinal: u64) -> SentenceLocation {
     }
 }
 
-/// The sink stamps each traced record with its sentence.
-///
-/// `SentenceLocation` is an `execution` type and the engine is in `fsm`, which
-/// does not depend on it. The sink is the one place holding both, so it formats
-/// the label and the engine stays free of the layer above it — which means
-/// nothing below this seam can pin the format, and nothing above it can.
-///
-/// Two sentences, because the label is sink state: one that stamped only the
-/// first sentence, or stamped once and never again, publishes the same records.
 #[test]
 fn a_traced_record_carries_its_sentence_label() {
     let mut sink = PolicySink::new(Recording::default(), catalog(), anchor_free()).with_trace(64);
@@ -639,8 +581,7 @@ fn a_traced_record_carries_its_sentence_label() {
     assert_eq!(
         labels,
         vec!["policy-sink-test:7", "policy-sink-test:8"],
-        "`source_name:document_sentence_ordinal` locates a sentence in the file \
-         a researcher has open, which the corpus ordinal does not"
+        "traced label must use source_name:document_sentence_ordinal"
     );
 }
 
@@ -660,7 +601,7 @@ fn a_trace_on_a_raw_sink_collects_nothing() {
             .expect("a trace was installed")
             .records()
             .is_empty(),
-        "raw mode judged nothing, so it has nothing to explain"
+        "raw mode must emit no trace entries"
     );
     assert!(
         !sink.trace().expect("a trace was installed").truncated(),
@@ -668,17 +609,6 @@ fn a_trace_on_a_raw_sink_collects_nothing() {
     );
 }
 
-/// A catalog whose anchor strips a **fixed-width** two-token suffix.
-///
-/// Not `PUNCT_ANCHOR`, and the difference is what the sink test can detect.
-/// With `exclude: [upos=PUNCT]+`, evaluating the anchor over a sentence
-/// truncated by one token returns the *original* answer under both branches: if
-/// the punctuation run starts at `s < n-1` the truncated slice still ends in the
-/// same run, and if `s == n-1` the truncated slice has no punctuation suffix and
-/// falls back to `tokens.len() == n-1 == s`. A longer trailing run does not
-/// help — the greedy shape is the problem, not its length. A fixed-width
-/// `exclude` moves with the slice, so `[] []` over four tokens answers `2`
-/// whole and `1` truncated.
 const FIXED_WIDTH_ANCHOR: &str = r#"
 anchor: {name: "propositional_end", exclude: "LAST_TWO"}
 max_nesting: {depth: 0, witness: ["これは重要で|ある。"], divergence: ["これは重要である|（田中）。"]}
@@ -699,8 +629,6 @@ fn the_sink_admits_against_the_declared_anchor() {
     )
     .expect("the anchored catalog compiles")
     .matcher;
-    // Four tokens, of which the anchor strips the last two: the record ends at
-    // token 2, which is exactly the anchor and two short of the raw end.
     let sentence = crate::policy_helpers::tokens_with_orth_and_pos(&[
         ("研究", "NOUN"),
         ("という", "NOUN"),
@@ -726,7 +654,7 @@ fn the_sink_admits_against_the_declared_anchor() {
 }
 
 #[test]
-fn the_sink_refuses_positions_from_a_different_catalog() {
+fn the_sink_rejects_positions_from_a_different_catalog() {
     let punct = crate::policy_helpers::punct_anchor_matcher();
     let sym = crate::policy_helpers::sym_anchor_matcher();
     let sentence =
@@ -740,7 +668,7 @@ fn the_sink_refuses_positions_from_a_different_catalog() {
 
     let error = sink
         .push(&location(), &sentence, &matches)
-        .expect_err("mismatched positions are refused");
+        .expect_err("mismatched positions must be rejected");
 
     match error {
         ExecutionError::PolicyAnchor(inner) => {
@@ -751,7 +679,7 @@ fn the_sink_refuses_positions_from_a_different_catalog() {
     }
     assert!(
         sink.into_inner().pushed.is_empty(),
-        "nothing is published from a sentence the engine declined to judge"
+        "nothing must be published after an anchor error"
     );
 }
 

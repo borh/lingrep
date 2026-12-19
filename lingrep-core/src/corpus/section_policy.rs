@@ -1,7 +1,6 @@
 //! Section selection policy for the Markdown corpus dialect.
 //!
-//! Labels are opaque strings. The pandoc class vocabulary is open — corpora
-//! introduce their own classes — so nothing here enumerates class names.
+//! Labels are opaque strings because Pandoc class vocabularies are open.
 
 use std::collections::BTreeSet;
 

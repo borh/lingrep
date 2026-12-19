@@ -2,14 +2,13 @@
 //! Expression intersection: `E1 & E2` matches where both operands match the
 //! same span.
 
-use crate::support::refuses_with;
+use crate::support::rejects_with;
 use lingrep_core::fsm::{
     CompileError, CompileLimits, CompiledCatalog, DiagnosticCode, PatternSource, compile_catalog,
 };
 use lingrep_core::testing::token;
 use lingrep_core::token_match::{TokenAttributeIndex, TokenInfo};
 
-/// One token per character, so a test case reads as a string.
 fn tokens(word: &str) -> Vec<TokenInfo> {
     word.chars().map(|c| token(&c.to_string())).collect()
 }
@@ -33,7 +32,6 @@ fn compile_err(source: &str) -> CompileError {
     }
 }
 
-/// The set of spans the catalog's single pattern reports over `word`.
 fn spans(matcher: &CompiledCatalog, word: &str) -> Vec<(usize, usize)> {
     matcher
         .find_matches(&tokens(word))
@@ -42,11 +40,6 @@ fn spans(matcher: &CompiledCatalog, word: &str) -> Vec<(usize, usize)> {
         .collect()
 }
 
-/// Whether `body` accepts `word` in its entirety.
-///
-/// Anchored at both ends, because the question every test below asks is
-/// language membership, and an unanchored pattern answers the different
-/// question of whether some substring is a member.
 fn accepts(matcher: &CompiledCatalog, word: &str) -> bool {
     !matcher.find_matches(&tokens(word)).is_empty()
 }
@@ -55,17 +48,6 @@ fn anchored(body: &str) -> CompiledCatalog {
     compile(&format!("pattern p := ^ {body} $.\n"))
 }
 
-// ---------------------------------------------------------------------------
-// Precedence. Pinned on the typed program's behavior rather than on parse
-// trees — the grammar repository already pins the trees, and what this
-// repository has to guarantee is that the compiled meaning agrees with them.
-// ---------------------------------------------------------------------------
-
-/// `a b & c d` is `(a b) & (c d)`, not `a (b & c) d`.
-///
-/// The two readings are distinguishable: under the intended one the pattern
-/// matches a two-token span where both sequences agree, and under the other it
-/// would want four tokens.
 #[test]
 fn intersection_binds_looser_than_sequence() {
     let matcher = anchored("[text=a] [text=b] & [text=a] []");
@@ -81,7 +63,6 @@ fn intersection_binds_looser_than_sequence() {
     );
 }
 
-/// `a & b | c & d` is `(a & b) | (c & d)`.
 #[test]
 fn intersection_binds_tighter_than_alternation() {
     let matcher = anchored("[text=a] & [] | [text=c] & []");
@@ -95,7 +76,6 @@ fn intersection_binds_tighter_than_alternation() {
     );
 }
 
-/// A chain is one n-ary node, and every operand must agree.
 #[test]
 fn a_chain_of_intersections_requires_every_operand() {
     let matcher = anchored("[text in {a, b}] & [text in {b, c}] & [text in {b, d}]");
@@ -109,23 +89,18 @@ fn a_chain_of_intersections_requires_every_operand() {
     }
 }
 
-/// Parentheses put an intersection inside a sequence.
 #[test]
 fn a_parenthesized_intersection_composes_into_a_sequence() {
     let matcher = anchored("([text in {a, b}] & [text in {b, c}]) [text=z]");
 
     assert!(accepts(&matcher, "bz"));
     assert!(!accepts(&matcher, "az"));
-    assert!(!accepts(&matcher, "b"), "the sequence still needs its tail");
+    assert!(
+        !accepts(&matcher, "b"),
+        "the sequence requires its trailing token"
+    );
 }
 
-/// `&` inside `[…]` is attribute conjunction and does not become an
-/// intersection node.
-///
-/// The two spellings share a glyph, and this is what keeps that a consistency
-/// argument rather than an ambiguity: attribute conjunction is only reachable
-/// inside brackets, which have closed before an expression-level `&` can
-/// appear.
 #[test]
 fn attribute_conjunction_is_not_expression_intersection() {
     let matcher = anchored("[text=a & lemma=A] & [text=a]");
@@ -142,27 +117,18 @@ fn attribute_conjunction_is_not_expression_intersection() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Semantics.
-// ---------------------------------------------------------------------------
-
-/// The same span, not merely the same start or the same end.
-///
-/// The left operand accepts one or two tokens and the right accepts exactly
-/// two, so a start where both can begin still yields only the two-token span.
 #[test]
-fn operands_must_agree_on_the_whole_span() {
+fn operands_must_match_the_whole_span() {
     let matcher = anchored("[]{1,2} & [] []");
 
     assert!(
         !accepts(&matcher, "a"),
-        "the right operand needs two tokens"
+        "the right operand requires two tokens"
     );
     assert!(accepts(&matcher, "ab"));
     assert!(!accepts(&matcher, "abc"), "the left operand stops at two");
 }
 
-/// `A & A` is `A`: the idempotent law, checked against the operand alone.
 #[test]
 fn intersection_is_idempotent() {
     let doubled = compile("pattern p := [text in {a, b}]+ & [text in {a, b}]+.\n");
@@ -172,7 +138,7 @@ fn intersection_is_idempotent() {
         assert_eq!(
             spans(&doubled, word),
             spans(&single, word),
-            "`A & A` and `A` disagree on `{word}`"
+            "`A & A` and `A` differ on `{word}`"
         );
     }
 }
@@ -186,12 +152,11 @@ fn intersection_is_commutative() {
         assert_eq!(
             spans(&forward, word),
             spans(&reversed, word),
-            "`A & B` and `B & A` disagree on `{word}`"
+            "`A & B` and `B & A` differ on `{word}`"
         );
     }
 }
 
-/// `(A & B) & C` is `A & (B & C)`.
 #[test]
 fn intersection_is_associative() {
     let left = compile("pattern p := ([text in {a, b}]+ & []{2,3}) & [text in {b, c}]+.\n");
@@ -201,12 +166,11 @@ fn intersection_is_associative() {
         assert_eq!(
             spans(&left, word),
             spans(&right, word),
-            "the two groupings disagree on `{word}`"
+            "the two groupings differ on `{word}`"
         );
     }
 }
 
-/// A lookaround inside `&` is allowed, and is consulted by both operands.
 #[test]
 fn lookaround_composes_inside_an_intersection() {
     let matcher = compile("pattern p := ([text=a] followed_by([text=b])) & [].\n");
@@ -218,7 +182,6 @@ fn lookaround_composes_inside_an_intersection() {
     );
 }
 
-/// `&` composes beneath a quantifier.
 #[test]
 fn an_intersection_composes_beneath_a_quantifier() {
     let matcher = anchored("([text in {a, b}] & [text in {b, c}]){2}");
@@ -227,10 +190,6 @@ fn an_intersection_composes_beneath_a_quantifier() {
     assert!(!accepts(&matcher, "ab"));
 }
 
-/// `&` composes through a fragment reference.
-///
-/// The shape `patterns/argument-structure/double-wo.lx` needs: the intersection lives in a
-/// fragment, and the emitting pattern only references it.
 #[test]
 fn an_intersection_composes_through_a_fragment_reference() {
     let matcher = compile(
@@ -244,30 +203,12 @@ fn an_intersection_composes_through_a_fragment_reference() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// The design document's §2 witness.
-//
-// This is the sharpest available test, because a careful hand analysis of the
-// same equivalence produced a *wrong* rewrite on the first attempt, and the
-// two-token string `SB` is what caught it. The classes are forced by the
-// predicates `patterns/argument-structure/double-wo.lx` actually uses:
-//
-//   N — ordinary gap token:              in gap, in nbgap, not a boundary
-//   B — `orthBase=　 & unidic.pos1=空白`:   in gap, not in nbgap, IS a boundary
-//   S — `orthBase=　`, other pos1:   in gap, not in nbgap, not a boundary
-//
-// `S` is the whole difficulty: the shipped alternation requires every token
-// before the first boundary to be `nbgap`, which excludes `S`, while the
-// tempting rewrite only required them to be `gap`, which admits it.
-// ---------------------------------------------------------------------------
-
 const CLASSES: &str = "\
 fragment gap := [text in {N, B, S}].
 fragment nbgap := [text=N].
 fragment bnd := [text=B].
 ";
 
-/// The eight branches `patterns/argument-structure/double-wo.lx` ships, verbatim in shape.
 const SHIPPED: &str = "\
   @nbgap{0} @bnd @gap{0,7}
 | @nbgap{1} @bnd @gap{0,6}
@@ -282,7 +223,6 @@ const SHIPPED: &str = "\
 const CORRECTED: &str = "( @nbgap* @bnd @gap* ) & []{1,8}";
 const NAIVE: &str = "@gap{1,8} & ( []* @bnd []* )";
 
-/// Every string of length at most `MAX_LEN` over the three classes.
 const MAX_LEN: usize = 8;
 
 fn class_strings() -> Vec<String> {
@@ -307,11 +247,6 @@ fn anchored_with_classes(body: &str) -> CompiledCatalog {
     compile(&format!("{CLASSES}pattern p := ^ {body} $.\n"))
 }
 
-/// The corrected rewrite is *exactly* equivalent to the eight branches.
-///
-/// Exhaustive over the induced regular language, not sampled: the classes are
-/// a genuine partition of what the predicates can distinguish, so agreement on
-/// every string up to the length bound is agreement on the language.
 #[test]
 fn the_intersection_rewrite_is_exactly_the_eight_branch_expansion() {
     let shipped = anchored_with_classes(&format!("( {SHIPPED} )"));
@@ -329,12 +264,6 @@ fn the_intersection_rewrite_is_exactly_the_eight_branch_expansion() {
     );
 }
 
-/// The rewrite that looked right and was not.
-///
-/// Kept as a test rather than a comment because it is the evidence that the
-/// previous test is not vacuous: the same harness, one operand written the
-/// obvious way, and the languages differ. Were both rewrites to pass, the
-/// exhaustive check would be proving nothing.
 #[test]
 fn the_naive_rewrite_over_matches_and_sb_is_the_witness() {
     let shipped = anchored_with_classes(&format!("( {SHIPPED} )"));
@@ -354,18 +283,13 @@ fn the_naive_rewrite_over_matches_and_sb_is_the_witness() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Refusals.
-// ---------------------------------------------------------------------------
-
-/// Disjoint operand widths prove the intersection empty.
 #[test]
 fn an_intersection_of_disjoint_widths_is_a_compile_error() {
     let error = compile_err("pattern p := [] & [] [].\n");
     let text = error.to_string();
 
     assert!(
-        refuses_with(&error, DiagnosticCode::EmptyIntersection),
+        rejects_with(&error, DiagnosticCode::EmptyIntersection),
         "{text}"
     );
     assert!(
@@ -374,7 +298,6 @@ fn an_intersection_of_disjoint_widths_is_a_compile_error() {
     );
 }
 
-/// Sound but incomplete: overlapping widths prove nothing, so they compile.
 #[test]
 fn an_intersection_of_overlapping_widths_compiles() {
     let matcher = anchored("[]{1,3} & []{2,4}");
@@ -385,12 +308,6 @@ fn an_intersection_of_overlapping_widths_compiles() {
     assert!(!accepts(&matcher, "abcd"), "above the common interval");
 }
 
-/// Overlapping widths that share no string still compile.
-///
-/// The other half of "sound but incomplete", written down so the incompleteness
-/// is a recorded decision rather than an untested claim: these operands agree
-/// on width and share no token, and deciding that needs language emptiness,
-/// which is not a width question.
 #[test]
 fn widths_that_overlap_but_share_no_string_still_compile() {
     let matcher = anchored("[text=a] & [text=b]");
@@ -400,20 +317,19 @@ fn widths_that_overlap_but_share_no_string_still_compile() {
 }
 
 #[test]
-fn a_capture_inside_an_intersection_is_refused_on_either_side() {
+fn a_capture_inside_an_intersection_is_rejected_on_either_side() {
     for source in [
         "pattern p := (?<x> []) & [].\n",
         "pattern p := [] & (?<x> []).\n",
     ] {
         let error = compile_err(source);
         assert!(
-            refuses_with(&error, DiagnosticCode::CaptureInsideIntersection),
+            rejects_with(&error, DiagnosticCode::CaptureInsideIntersection),
             "{error}"
         );
     }
 }
 
-/// A capture outside the intersection is fine.
 #[test]
 fn a_capture_around_an_intersection_is_allowed() {
     let matcher = compile("pattern p := (?<x> [text in {a, b}] & [text in {b, c}]).\n");
@@ -428,30 +344,29 @@ fn a_capture_around_an_intersection_is_allowed() {
 }
 
 #[test]
-fn span_equality_inside_an_intersection_is_refused() {
+fn span_equality_inside_an_intersection_is_rejected() {
     let error = compile_err("pattern p := (?<x> []) ([] & same_as($x)).\n");
     assert!(
-        refuses_with(&error, DiagnosticCode::SpanEqualityInsideIntersection),
+        rejects_with(&error, DiagnosticCode::SpanEqualityInsideIntersection),
         "{error}"
     );
 }
 
 #[test]
-fn an_intersection_inside_a_lookaround_is_refused() {
+fn an_intersection_inside_a_lookaround_is_rejected() {
     let error = compile_err("pattern p := [] followed_by([] & []).\n");
     let text = error.to_string();
 
     assert!(
-        refuses_with(&error, DiagnosticCode::IntersectionInsideLookaround),
+        rejects_with(&error, DiagnosticCode::IntersectionInsideLookaround),
         "{text}"
     );
     assert!(
         text.contains("boundaries"),
-        "the message says why, not only that: {text}"
+        "the message must explain the boundary constraint: {text}"
     );
 }
 
-/// A guard is a token predicate, and an intersection is not one.
 #[test]
 fn an_intersection_is_not_a_transform_guard() {
     let text = compile_err(

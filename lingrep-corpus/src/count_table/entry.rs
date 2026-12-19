@@ -66,9 +66,11 @@ impl CountTable {
 }
 
 impl EntrySentences<'_> {
-    /// Select the sentences covering a page of occurrences in corpus order.
-    /// The second result counts occurrences to skip in the first sentence.
-    /// Supply the admitted documents in ascending sentence order.
+    /// Selects the sentences covering `page` of occurrences in corpus order.
+    ///
+    /// Returns the covering sentences and the number of leading occurrences to
+    /// skip in the first sentence. Callers must supply `documents` in ascending
+    /// sentence order.
     pub fn page(
         self,
         documents: impl IntoIterator<Item = DocumentOccurrences>,
@@ -200,7 +202,7 @@ mod tests {
     }
 
     #[test]
-    fn a_document_whose_sentences_disagree_with_its_count_is_an_error() {
+    fn page_returns_error_when_sentence_counts_differ_from_document_count() {
         let error = EntrySentences {
             sentences: &[1, 2],
             counts: &[1, 1],

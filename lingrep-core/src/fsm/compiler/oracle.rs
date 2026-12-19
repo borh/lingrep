@@ -1,4 +1,4 @@
-//! Independent test-only interpreter for validated bound lingrep patterns programs.
+//! Independent test-only interpreter for validated bound lingrep programs.
 
 mod measure;
 
@@ -236,8 +236,6 @@ fn execution_oracle_with_spans<T: TokenInfoTrait>(
             });
         }
     }
-    // A definition with a `where` constraint, a span annotation or an
-    // any-order group publishes every span selected above.
     let constrained = !definition.relations.is_empty()
         || !definition.enhanced_relations.is_empty()
         || !definition.node_constraints.is_empty()
@@ -245,9 +243,6 @@ fn execution_oracle_with_spans<T: TokenInfoTrait>(
     if constrained || execution_has_any_order(&definition.expr) {
         return matches;
     }
-    // Any other definition publishes a span unless another span selected
-    // above starts earlier and ends later. The test reads spans, so the
-    // records of one span are kept or removed together.
     let selected = matches
         .iter()
         .map(|matched| (matched.start, matched.end))
@@ -696,8 +691,7 @@ fn evaluate_execution_repeat<T: TokenInfoTrait>(
 }
 
 fn compare_oracle_paths(left: &OraclePath, right: &OraclePath) -> Ordering {
-    // Public selection prefers the longest accepted span. Ties use the
-    // authored decisions below instead of depending on iterator order.
+    // Select the longest accepted span; break ties by authored decision order rather than iterator order.
     right
         .position
         .cmp(&left.position)
@@ -812,10 +806,8 @@ pub(crate) fn oracle_matches<T: TokenInfoTrait>(
     tokens: &[T],
 ) -> Vec<Match> {
     let mut matches = Vec::new();
-    // The definitions that publish a span inside their own longer one: those
-    // with a `where` clause, a span annotation or an any-order group. This
-    // interpreter evaluates bodies and no constraint, so it states the spans
-    // of such a definition only when the constraint removes none.
+    // Definitions with `where`, span annotations, or `any_order` publish nested spans;
+    // this body-only oracle matches their spans only when those constraints filter nothing.
     let mut publishes_nested = BTreeSet::new();
 
     for definition in &program.definitions {
@@ -966,11 +958,6 @@ pub(crate) fn expression_ends<T: TokenInfoTrait>(
             .iter()
             .flat_map(|expression| expression_ends(program, expression, tokens, start))
             .collect(),
-        // The whole operator, at this level of description: `|` is the union of
-        // the operands' end sets and `&` is their intersection. That this reads
-        // as one word is the point of the set-of-ends formulation — it is what
-        // makes this an independent statement of the semantics rather than a
-        // transcription of the candidate-filtering evaluator.
         BoundExpr::Intersection { operands, .. } => operands
             .iter()
             .map(|operand| expression_ends(program, operand, tokens, start))
@@ -1002,7 +989,9 @@ pub(crate) fn expression_ends<T: TokenInfoTrait>(
                 .map_or_else(BTreeSet::new, |definition| {
                     expression_ends(
                         program,
-                        definition.expr().expect("lexicon references are refused"),
+                        definition
+                            .expr()
+                            .expect("lexicon references are rejected during binding"),
                         tokens,
                         start,
                     )
@@ -1100,8 +1089,6 @@ fn predicate_matches<T: TokenInfoTrait>(
             (AttrValueType::SetNotHasAny(excluded), AttributeValueRef::StringSet(actual)) => {
                 actual.iter().all(|value| !excluded.contains(value))
             }
-            // `~` and `!~` are the two kind-polymorphic operators: existential
-            // over a string set, direct over a scalar.
             (AttrValueType::Contains(needle), AttributeValueRef::StringSet(actual)) => {
                 actual.iter().any(|value| value.contains(needle.as_str()))
             }
@@ -1203,8 +1190,6 @@ mod tests {
         .expect("execution-oracle source must lower");
         let bound =
             super::super::bind::bind(parsed, &limits).expect("execution-oracle source must bind");
-        // No anchors: the oracle takes a bare source, with no catalog policy to
-        // declare one in.
         let assertions =
             super::super::assertion::compile_assertions(&bound, &limits, &BTreeMap::new())
                 .expect("execution-oracle assertions must compile");
@@ -1244,10 +1229,6 @@ mod tests {
 
     #[test]
     fn every_lookaround_direction_and_polarity_matches_the_bound_oracle() {
-        // The four lookaround combinations: two directions (preceded/followed)
-        // x two polarities (positive/negative), each guarding a consuming
-        // pattern. Proves all four actually execute against the oracle, so a
-        // generator regression that stops emitting one fails here.
         let tokens = [token("a"), token("x"), token("z")];
         for source in [
             "pattern p := !preceded_by([text=z]) [text=x] !followed_by([text=a]).",
@@ -1264,8 +1245,7 @@ mod tests {
     fn generated_lookaround_matches_bound_oracle(tc: hegel::TestCase) {
         use hegel::generators;
 
-        // Consuming, non-nullable inner expressions E (no captures / same_as
-        // inside lookaround per the lingrep patterns contract), so every draw compiles.
+        // Non-nullable inner expressions without captures or `same_as` so every draw compiles.
         let inner = tc.draw(generators::sampled_from(vec![
             "[text=a]",
             "[text=a] [text=b]",
@@ -1690,10 +1670,6 @@ mod tests {
     fn generated_predicate_and_boundary_matches_independent_oracle(tc: hegel::TestCase) {
         use hegel::generators;
 
-        // Predicate atom families the execution oracle scores (single, in-set,
-        // not-in-set, regex verified against the oracle at oracle.rs:885-887;
-        // &-conjunction via predicate_matches slice iteration at :477-486). All
-        // consuming, non-nullable, valid by construction.
         let atom = tc.draw(generators::integers::<u8>().min_value(0).max_value(4));
         let predicate = match atom {
             0 => "[text=a]".to_string(),
@@ -1702,7 +1678,6 @@ mod tests {
             3 => "[text~/^a+$/]".to_string(),
             _ => "[text in {a, b} & unidic.pos1=X]".to_string(),
         };
-        // Boundary framing: none, start-anchored, end-anchored, or both.
         let framing = tc.draw(generators::integers::<u8>().min_value(0).max_value(3));
         let source = match framing {
             0 => format!("pattern p := {predicate}."),
@@ -1711,8 +1686,6 @@ mod tests {
             _ => format!("pattern p := ^ {predicate} $."),
         };
 
-        // Tokens carry both orth and pos1 so the &-conjunction is meaningfully
-        // exercised (some (orth, pos1) pairs satisfy it, some do not).
         let symbols = tc.draw(
             generators::vecs(generators::integers::<u8>().min_value(0).max_value(5)).max_size(12),
         );
@@ -1776,13 +1749,7 @@ mod tests {
 
     fn nfa_matches(program: &BoundProgram, tokens: &[TokenInfo]) -> Vec<Match> {
         let limits = CompileLimits::default();
-        // General (non-specialized) lookaround must be compiled into an
-        // assertion catalog and installed on the matcher before NFA
-        // lowering; lower_to_nfa panics on a general Lookaround occurrence
-        // it cannot resolve. Programs without lookaround compile an empty
-        // catalog here, so this is a no-op for every prior nfa_matches use.
-        // No anchors: these are bound programs built directly, without the
-        // catalog policy an `anchor:` declaration is read into.
+        // Compile lookarounds before NFA lowering because `lower_to_nfa` panics on unresolved `Lookaround` occurrences.
         let assertions =
             super::super::assertion::compile_assertions(program, &limits, &BTreeMap::new())
                 .expect("bounded test program must compile assertions");
@@ -2156,7 +2123,7 @@ mod tests {
     }
 
     #[hegel::test(test_cases = 300, derandomize = true)]
-    fn oracle_and_nfa_agree_without_repetition(tc: hegel::TestCase) {
+    fn oracle_and_nfa_match_without_repetition(tc: hegel::TestCase) {
         use hegel::generators;
 
         let definition_count = tc.draw(generators::integers::<usize>().min_value(1).max_value(4));
@@ -2240,7 +2207,7 @@ mod tests {
     }
 
     #[hegel::test(test_cases = 300, derandomize = true)]
-    fn oracle_and_nfa_agree_with_repetition(tc: hegel::TestCase) {
+    fn oracle_and_nfa_match_with_repetition(tc: hegel::TestCase) {
         use hegel::generators;
 
         let repeated = tc.draw(generators::sampled_from(vec!["a", "b"]));
@@ -2293,15 +2260,6 @@ mod tests {
         assert_eq!(nfa_matches(&alternation, &tokens), union);
     }
 
-    /// Protocol check 6 for `&`: complete canonical `Match` values from the
-    /// production pipeline agree with the independent interpreter.
-    ///
-    /// The two implementations are independent. `program.rs` evaluates
-    /// operands left to right and retains
-    /// the first's candidates by position; `evaluate_execution` folds the
-    /// operands' end-position *sets* and filters afterwards. Same operator, two
-    /// formulations, and only one of them was written while looking at the
-    /// other.
     #[hegel::test(test_cases = 300, derandomize = true)]
     fn intersection_matches_the_intersection_of_its_operands(tc: hegel::TestCase) {
         use hegel::generators;
@@ -2312,19 +2270,14 @@ mod tests {
         let width = tc.draw(generators::integers::<usize>().min_value(1).max_value(4));
         tc.target(width as f64);
         let source = match shape {
-            // Widths that overlap without coinciding.
             0 => format!("pattern p := [text={left}]+ & []{{{width}}}."),
-            // The double-wo shape: unbounded segments met by a length bound.
             1 => format!(
                 "pattern p := ([text={left}]* [text={right}] [text in {{a, b}}]*) & []{{1,{width}}}."
             ),
-            // Nested beneath a quantifier.
             2 => format!("pattern p := ([text in {{a, b}}] & [text={right}]){{1,{width}}}."),
-            // An operand that is itself an alternation.
             3 => {
                 format!("pattern p := ([text={left}] | [text={left}] [text={right}]) & []{{1,2}}.")
             }
-            // Reached through a fragment, which is how a catalog writes it.
             _ => format!(
                 "fragment inner := [text in {{a, b}}]+ & []{{{width}}}.\npattern p := @inner."
             ),
@@ -2344,9 +2297,6 @@ mod tests {
         assert_execution_oracle(&source, &tokens);
     }
 
-    /// One body publishes the same spans whichever executor recognizes it:
-    /// alone and with a capture through the dense machine, with `& []+` or a
-    /// `measure` through the tree evaluator. Both oracles state that rule.
     #[hegel::test(test_cases = 500, derandomize = true)]
     fn a_body_publishes_the_same_spans_under_either_executor(tc: hegel::TestCase) {
         use hegel::generators;
@@ -2459,7 +2409,6 @@ mod tests {
         )
     }
 
-    /// The spans of `matches` in ascending order, one per record.
     fn spans_of(matches: &[Match]) -> Vec<(usize, usize)> {
         let mut spans = matches
             .iter()
@@ -2516,9 +2465,6 @@ mod tests {
         assert_execution_oracle("p := any_order((?<a> [text=q]), (?<b> [text=y])).", &tokens);
     }
 
-    /// A definition with a `where` clause publishes its longest passing match
-    /// from every start, nested or not, with or without an any-order group or
-    /// a `measure`.
     #[hegel::test(test_cases = 300, derandomize = true)]
     fn a_where_definition_publishes_the_longest_passing_match_from_every_start(
         tc: hegel::TestCase,
@@ -2561,8 +2507,6 @@ mod tests {
         }
     }
 
-    /// An any-order definition publishes the longest match of each
-    /// permutation from every start, nested or not.
     #[hegel::test(test_cases = 300, derandomize = true)]
     fn an_any_order_definition_publishes_every_start_s_permutations(tc: hegel::TestCase) {
         use hegel::generators;
@@ -2577,9 +2521,7 @@ mod tests {
         let symbols = tc
             .draw(generators::vecs(generators::sampled_from(vec!["a", "b", "c", "z"])).max_size(7));
         let tokens = symbols.iter().map(|value| token(value)).collect::<Vec<_>>();
-        // Spans, one per published permutation: which tokens an operand
-        // captures when several placements reach the same end is outside the
-        // publication rule.
+        // Compare spans only; tie-breaking among placements reaching the same end is outside the publication rule.
         let actual = compile_catalog(
             PatternSource::named("execution-oracle.lx", &source),
             CompileLimits::default(),
@@ -2659,17 +2601,12 @@ mod tests {
     }
 
     #[test]
-    fn any_token_predicate_agrees_between_matcher_and_oracle() {
-        // `predicate_matches` is `.all()` over an empty attribute slice, which
-        // is vacuously true -- the same answer `CompiledPredicate::Empty` gives
-        // the matcher. This pins that agreement instead of inferring it.
+    fn any_token_predicate_matches_between_matcher_and_oracle() {
         let program = bound_program("p := [] [].");
         let tokens = [token("a"), token("b"), token("c")];
 
         let expected = oracle_matches(&program, &tokens);
         assert_eq!(nfa_matches(&program, &tokens), expected);
-        // Pin the spans too. Parity alone is satisfied when BOTH sides return
-        // nothing, which is exactly the failure this test exists to catch.
         assert_eq!(
             expected
                 .iter()

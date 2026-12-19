@@ -91,7 +91,7 @@ fn same_as_resolves_by_names_exactly_as_predicates_do() {
 }
 
 #[test]
-fn same_as_still_rejects_unknown_attribute() {
+fn same_as_rejects_unknown_attribute() {
     let error = match compile_catalog(
         PatternSource::named(
             "same-as-projection.lx",
@@ -116,8 +116,6 @@ fn token(pairs: &[(TokenAttributeIndex, &str)]) -> TokenInfo {
 
 #[test]
 fn projection_compares_the_projected_attribute_not_orth() {
-    // Two spans equal on `pos1` but different on `orth` match under
-    // `by=unidic.pos1`; the same tokens do not match under the default projection.
     use TokenAttributeIndex::{Orth, Pos1};
     let tokens = [
         token(&[(Orth, "走り"), (Pos1, "動詞")]),
@@ -135,30 +133,24 @@ fn projection_compares_the_projected_attribute_not_orth() {
 
 #[test]
 fn a_missing_projected_attribute_on_either_side_fails() {
-    // Pins the `spans_equal` Option behavior: a missing attribute satisfies
-    // nothing, consistent with the language's three-valued stance.
     use TokenAttributeIndex::{Goshu, Orth};
     let matcher = matcher("pattern p := (?<u> []) same_as($u, by=unidic.goshu).");
 
-    // Missing on the referenced side.
     assert!(
         matcher
             .find_matches(&[token(&[(Orth, "a")]), token(&[(Orth, "b"), (Goshu, "和")])])
             .is_empty()
     );
-    // Missing on the compared side.
     assert!(
         matcher
             .find_matches(&[token(&[(Orth, "a"), (Goshu, "和")]), token(&[(Orth, "b")])])
             .is_empty()
     );
-    // Missing on both sides is still not equality.
     assert!(
         matcher
             .find_matches(&[token(&[(Orth, "a")]), token(&[(Orth, "b")])])
             .is_empty()
     );
-    // Present and equal on both sides matches.
     assert_eq!(
         matcher
             .find_matches(&[
@@ -172,8 +164,6 @@ fn a_missing_projected_attribute_on_either_side_fails() {
 
 #[test]
 fn a_projection_only_attribute_reaches_required_attributes() {
-    // `goshu` appears nowhere but the projection, so a cache-backed caller
-    // must learn about it from `required_attributes()` alone.
     let matcher = matcher("pattern p := (?<u> [unidic.pos1=動詞]) same_as($u, by=unidic.goshu).");
     assert_eq!(
         matcher

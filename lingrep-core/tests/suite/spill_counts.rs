@@ -391,15 +391,6 @@ fn partial_flush_key(index: usize) -> String {
 
 #[test]
 fn partial_flush_failure_snapshot_precedes_reservation_release() {
-    // Runs are zstd streams, so a two-record scenario charges nothing before
-    // failing: the encoder buffers both records and emits its whole frame in
-    // one write, which the budget rejects atomically. Pre-drop and post-drop
-    // usage would both read zero, leaving the assertion below nothing to
-    // catch.
-    //
-    // This workload is large enough that the encoder emits several blocks, so
-    // bytes are charged before a later block is rejected — which is the
-    // partial-flush state this test pins.
     let measurement_budget = Arc::new(TempBudget::new(u64::MAX));
     let mut measured = SortedRunCounts::with_policy(
         SpillPolicy {
@@ -479,7 +470,7 @@ fn taking_a_snapshot_does_not_flush_or_finalize() {
 }
 
 #[test]
-fn logical_budget_failure_is_currently_storage_full() {
+fn logical_budget_failure_returns_storage_full() {
     let budget = Arc::new(TempBudget::new(1));
     let error = budget.reserve(2).unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::StorageFull);
@@ -681,7 +672,6 @@ fn run_writer_charges_each_record_before_writing_it() {
     let snapshot = counts.snapshot();
     assert_eq!(snapshot.run_count(), 1);
     assert_eq!(snapshot.records_written_total(), 2);
-    // Charged bytes must equal the run's recorded size exactly.
     assert_eq!(budget.used_bytes(), snapshot.initial_run_bytes_written());
 }
 
@@ -721,7 +711,7 @@ fn merged_runs_preserve_lexical_order_and_fold_duplicates_across_levels() {
 }
 
 #[test]
-fn budgeted_writer_charges_before_writing_and_refuses_to_exceed_its_limit() {
+fn budgeted_writer_charges_before_writing_and_rejects_excess_writes() {
     let budget = Arc::new(TempBudget::new(8));
     let reservation = budget.reserve(0).unwrap();
     let mut writer = BudgetedWriter::new(Vec::new(), reservation);
@@ -731,7 +721,7 @@ fn budgeted_writer_charges_before_writing_and_refuses_to_exceed_its_limit() {
 
     let error = writer.write_all(b"9").unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::StorageFull);
-    assert_eq!(budget.used_bytes(), 8, "a refused write charges nothing");
+    assert_eq!(budget.used_bytes(), 8, "a rejected write charges nothing");
 
     let (bytes, _reservation) = writer.into_parts();
     assert_eq!(bytes, b"12345678", "no byte reached the sink unreserved");
@@ -749,7 +739,6 @@ fn persisted_runs_are_zstd_streams_and_cost_less_than_their_records() {
         budget.clone(),
     )
     .unwrap();
-    // Highly repetitive keys, matching the shape of projected n-gram keys.
     for index in 0..10_000u32 {
         counts
             .add(
@@ -761,8 +750,6 @@ fn persisted_runs_are_zstd_streams_and_cost_less_than_their_records() {
     counts.flush().unwrap();
 
     let snapshot = counts.snapshot();
-    // Each record is ~85 bytes uncompressed; 40 bytes each is a conservative
-    // floor that raw JSONL cannot meet but compressed runs clear easily.
     let raw_lower_bound = 10_000u64 * 40;
     assert!(
         snapshot.initial_run_bytes_written() < raw_lower_bound,
@@ -776,8 +763,6 @@ fn persisted_runs_are_zstd_streams_and_cost_less_than_their_records() {
         "charged bytes must equal stored bytes"
     );
 
-    // The run must decode: this is what proves it is a valid zstd stream,
-    // not merely a small file.
     let mut visited = 0usize;
     counts
         .visit_sorted::<io::Error>(|_key, count| {
@@ -791,9 +776,6 @@ fn persisted_runs_are_zstd_streams_and_cost_less_than_their_records() {
 
 #[test]
 fn budget_exhausted_during_the_frame_epilogue_still_reports_pre_drop_evidence() {
-    // A 32-key workload is far below zstd's block size, so essentially the
-    // whole compressed frame is emitted during `finish` rather than during
-    // `push`. That is what makes this test target the epilogue path.
     let measurement = Arc::new(TempBudget::new(u64::MAX));
     let mut measured = SortedRunCounts::<String>::with_policy(
         SpillPolicy {
@@ -834,9 +816,6 @@ fn budget_exhausted_during_the_frame_epilogue_still_reports_pre_drop_evidence() 
         .expect("flush failure carries a spill operation envelope");
     assert_eq!(envelope.operation(), SpillOperation::Flush);
 
-    // Load-bearing: the envelope must report PRE-drop usage. A weaker
-    // assertion such as `used_bytes() <= exact - 1` passes at zero, which is
-    // exactly the post-drop value this test exists to reject.
     let live_after_return = budget.used_bytes();
     assert_eq!(
         live_after_return, 0,
@@ -865,8 +844,6 @@ fn a_failed_compaction_does_not_record_a_completed_merge() {
 
 #[test]
 fn small_integer_keys_stay_correct_when_compression_does_not_shrink_them() {
-    // Small integer-key runs may be larger compressed than raw. Correctness,
-    // not size, is the requirement here.
     let budget = Arc::new(TempBudget::new(u64::MAX));
     let mut counts = SortedRunCounts::<u64>::with_policy(
         SpillPolicy {
@@ -892,11 +869,6 @@ fn small_integer_keys_stay_correct_when_compression_does_not_shrink_them() {
 
 #[test]
 fn pre_insert_and_post_insert_flush_produce_equal_runs() {
-    // `add` takes a cheaper path when no byte cap is in force: it inserts
-    // first and flushes after, where the general path flushes first. The two
-    // must agree on run boundaries, counts and order, so run the same keys
-    // through a key-capped policy and a byte-capped one whose byte cap is
-    // slack enough that only the key cap can ever fire.
     fn drain(mut counts: SortedRunCounts<String>) -> (Vec<(String, usize)>, u64) {
         let mut rows = Vec::new();
         counts
@@ -945,10 +917,6 @@ fn pre_insert_and_post_insert_flush_produce_equal_runs() {
 
 #[test]
 fn framed_records_round_trip_across_a_wide_merge() {
-    // Runs are framed as `[u32 length][MessagePack payload]`. Exercise both
-    // sides of the length prefix — payloads under and over the 127 bytes that
-    // change MessagePack's own string header width — through enough levels of
-    // compaction that most records are decoded and re-encoded more than once.
     let budget = Arc::new(TempBudget::new(1 << 30));
     let mut counts = SortedRunCounts::<String>::with_policy(
         SpillPolicy {
@@ -1016,7 +984,6 @@ fn unspilled_counts_visit_and_drain_without_creating_runs() {
         "no temp bytes touched"
     );
 
-    // The visit did not consume the buffer; the drain does, in the same order.
     let mut drain = counts.into_sorted_drain().unwrap();
     let mut drained = Vec::new();
     while let Some(entry) = drain.next_entry().unwrap() {
@@ -1027,7 +994,7 @@ fn unspilled_counts_visit_and_drain_without_creating_runs() {
 }
 
 #[test]
-fn drained_streams_agree_between_resident_and_spilled_buffers() {
+fn drained_streams_match_between_resident_and_spilled_buffers() {
     let entries: Vec<(String, usize)> = ["d", "a", "c", "a", "b", "d", "a"]
         .iter()
         .map(|key| ((*key).to_owned(), 1))

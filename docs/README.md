@@ -17,7 +17,7 @@ authoring reference.
 | [Markdown corpus dialect](markdown-corpus-dialect.md) | Markdown admission, section labels, and selection |
 | [TSV contracts](lingrep-tsv-contracts.md) | Generated current TSV field and ordering contracts |
 | [N-gram analysis](ngram-analysis.md) | One-to-five-token windows expressed with lingrep patterns |
-| [Gravity analysis](gravity-analysis.md) | SQL over LX summary counts and lexical gravity from summaries or matches |
+| [Gravity analysis](gravity-analysis.md) | SQL over summary counts and lexical gravity from summaries or matches |
 | [Paired treebank comparison](paired-treebank-comparison.md) | One query rewritten for UD and SUD, compared occurrence by occurrence |
 | [Progress reporting](progress-reporting-guide.md) | Human and machine progress behavior |
 
@@ -44,8 +44,8 @@ multiple-corpus setup.
 | [Performance guide](PERFORMANCE_GUIDE.md) | Applying the performance workflow to supported paths |
 | [Lint policy](lint-policy.md) | Workspace Clippy policy and its exceptions |
 
-Dictionary packages and their intended text domains are documented in
-[DICTIONARIES.md](../DICTIONARIES.md).
+UniDic dictionary packages, installation, inspection, and licenses are
+documented in [DICTIONARIES.md](../DICTIONARIES.md).
 
 ## Agent instructions
 

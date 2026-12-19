@@ -20,7 +20,7 @@ test is_aru := text in @spellings.
 set spellings := {ある, 有る}.
 ```
 
-A catalog contains declarations. References resolve across the whole
+A catalog contains declarations. A reference resolves across the whole
 catalog and may point forward. Duplicate names, undefined references,
 and cycles fail compilation.
 
@@ -57,7 +57,7 @@ and the nested `V2 N2`.
 
 An emitted span must consume a token. Every record for a selected span
 enters the [policy block](#policy-block). `--raw-matches` stops after
-span selection. [Lexicons](#lexicons) publish every member occurrence.
+span selection. A [lexicon](#lexicons) publishes every member occurrence.
 
 ## Reserved names
 
@@ -95,7 +95,7 @@ For missing attributes, both operators fail.
 Supply `--vectors` or `LINGREP_VECTORS_PATH`. A missing table or unusable
 query vector produces `WordVectorUnavailable`. An unreadable or malformed
 table produces `WordVectorTableUnreadable`. Separate the query word
-from `>=` with whitespace. Thresholds range from 0 to 1 with up to six
+from `>=` with whitespace. The threshold ranges from 0 to 1 with up to six
 decimal places. Similarity is rounded to six places before comparison.
 
 A text vector row has a value and finite components. Invalid magnitude
@@ -230,7 +230,7 @@ grouping. If a word has conflicting values for Lang, the scalar is
 absent and `miscset.lang` still exposes each value.
 
 `conllu.feats` and `conllu.misc` retain the original entries as sets,
-including bare MISC items. Sets preserve neither order nor duplicate
+including bare MISC items. These sets preserve neither order nor duplicate
 multiplicity. Use these keys for names exceeding the 255-byte LX key
 limit or for records without a recognized structure.
 
@@ -253,8 +253,8 @@ For Japanese `UnidicInfo`, the ten-column CSV layout provides
 `luw.reading` and `luw.lemma`, in order. Empty cells are absent.
 Packed long-unit rows with aligned semicolon-separated components use
 `suw.*` sets for the first eight columns, for example
-`[suw.lemma has 感]`. Ambiguous escaped components and mismatched
-component counts fall back to the original entry.
+`[suw.lemma has 感]`. When escaped components are ambiguous or component
+counts do not match, decoding falls back to the original entry.
 
 In short-unit treebanks, each component word can carry the same long-unit
 lemma. Use an annotated whole span to count the compound once.
@@ -313,8 +313,9 @@ bare-element spellings that fold.
 
 Vibrato and Sudachi retain full-width ASCII and preserve compatibility
 ideographs in dictionary surfaces that contain them. The published
-`text` still uses the match key. If an artifact reports
-`text_unfolded` or lacks `surface`, rebuild it from source.
+`text` still uses the match key. If a query reports `text_unfolded` for
+an artifact, or if the artifact lacks `surface`, rebuild the artifact
+from source.
 
 ### Unquoted values and escapes
 
@@ -336,15 +337,16 @@ members with the same NFC form are valid in a `surface` set and
 collide on a normalized reference. A `text` fold can merge distinct
 NFC spellings into one match key.
 
-Regex source is preserved. A non-NFC regex reports `RegexNotNfc`.
-Syntax uses ASCII punctuation. Syntax diagnostics show ASCII replacements
-for full-width punctuation and U+3000 in the error span.
+Regex source is preserved. The compiler reports `RegexNotNfc` for a
+non-NFC regex. Syntax uses ASCII punctuation. Syntax diagnostics show
+ASCII replacements for full-width punctuation and U+3000 in the error
+span.
 
 ## Operators and precedence
 
 Quantification binds more tightly than sequence, sequence more tightly than
 expression intersection, and intersection more tightly than alternation.
-Parentheses affect precedence only. A named group `(?<name> …)` is an observable
+Grouping parentheses affect precedence only. A named group `(?<name> …)` is an observable
 capture with a half-open span. A quantifier repeats its complete operand,
 including a group or a referenced definition.
 
@@ -360,7 +362,7 @@ name that inclusion with `@F::left` and refer to `$left::v`. Each instance
 name identifies one written inclusion and must be unique within the
 definition. A nested inclusion's captures stay private to its immediate
 caller. The same scope applies to `where`, `measure`, `interpret`, `key:`,
-`tags:` and `transform:` scope. For example, `$left::v.unidic.lemma`
+`tags:`, and `transform:`. For example, `$left::v.unidic.lemma`
 projects the named instance's capture. Match records retain their
 expansion paths such as `p/F#1/v`.
 
@@ -372,7 +374,7 @@ therefore requires every declaration of the shared capture to cover exactly
 one token. A name declared once may still be absent in another branch.
 
 If a capture completes more than once on the successful path, its binding
-is the last span it captured. An iteration that skips it leaves the previous
+is the last span that it captured. An iteration that skips it leaves the previous
 span available. The binding is absent if the capture never completes.
 `same_as` reads the current span at that point in the expression.
 `where`, the match record, and publication policy read the final span.
@@ -403,8 +405,8 @@ It runs before [span selection](#which-matches-a-definition-publishes).
 
 For example, on the tokens 猫 の 手, `a` selects `[0, 3)` and `b` selects
 `[0, 1)`. The intersection selects `[0, 1)` because both expressions accept
-that candidate. Joining the two definitions' output on equal spans would
-return no rows with `--raw-matches` alone. Add [`--candidates`](cli-usage-guide.md#inspect-candidate-spans-and-successful-matches) to export both spans of `a`.
+that candidate. With `--raw-matches` alone, a join of the two definitions'
+output on equal spans returns no rows. Add [`--candidates`](cli-usage-guide.md#inspect-candidate-spans-and-successful-matches) to export both spans of `a`.
 
 ```pattern
 a := 猫 | 猫 の 手.
@@ -440,7 +442,7 @@ inside a lookaround are invalid.
 The default window is one sentence. `within=document` allows neighboring
 sentences in the same document.
 `within=KIND` uses the same innermost division of that kind. A sentence
-without that division keeps its own scope. A scoped body needs a maximum
+without that division keeps its own scope. A scoped body requires a maximum
 width and cannot contain lookaround. Anchor exclusions also reject
 scoped lookaround, including through references. Anchors inside scoped
 bodies match boundaries between sentences.
@@ -450,8 +452,8 @@ Missing division kinds restrict the window to the current sentence.
 direct match stops at its limit. The browser and `explore` omit that
 warning. The sample preview treats lines as one document without
 divisions. Skipped sentences split the window. Retained sentences,
-including empty ones, count toward the tokenized byte budget. Exceeding
-the budget fails the query.
+including empty ones, count toward the tokenized byte budget. If retained
+sentences exceed the budget, the query fails.
 
 Nullable fragments are valid. An emitting pattern must consume a
 token, and a quantifier cannot repeat a nullable expression.
@@ -528,7 +530,7 @@ records `D`, `P`, `A`, and `I`. The arrow requires a governor link.
 An explicitly annotated root can still satisfy an operand's
 `dependency_type` predicate.
 
-Two edges in one path share the middle span. Separate clauses choose
+Two edges in one path share the middle span. Separate clauses match
 witnesses independently, so overlapping spans can satisfy separate
 constraints on one capture. Span-only clauses use the span layer
 without requiring token dependency attributes. When all sentences
@@ -570,11 +572,19 @@ object_argument := argument:[lemma=本]
 
 object_link := predicate:[lemma=読む]
   where relation(pas, $predicate.head -["ヲ" & argument_type=O as $case]-> argument:[]).
+
+book_object := predicate:[lemma=読む]
+  where relation(pas, $predicate.head -["ヲ"]-> argument:[lemma=本]).
+
+author_subject := predicate:[lemma=読む]
+  where relation(pas, $predicate.head -["ガ" & referent=著者]-> _).
 ```
 
 Use `& property=value` after the edge label to qualify the same edge.
-PAS and bridging support `argument_type`, `mode`, and `optional`.
-Coreference supports `mode`. Discourse supports `tag` and `explicit`.
+PAS and bridging support `argument_type`, `mode`, `optional`, and
+`referent`. Coreference supports `mode` and `referent`. Discourse
+supports `tag` and `explicit`. `referent` names an external endpoint
+such as `著者`, `読者` or `不特定:人`.
 Use `true` or `false` for `optional` and `explicit`. Missing properties
 fail the test.
 
@@ -585,6 +595,11 @@ can be in the same sentence, in another admitted sentence in the document,
 or an external referent such as `著者`. Unresolved references supply no
 witness. Coreference follows the explicit imported edge in its recorded
 direction.
+
+A token test on the other endpoint, as in `argument:[lemma=本]`, checks
+the head word of a span endpoint, wherever the endpoint's sentence is in
+the document. A span without a head word, and an external referent, fail
+any test other than `[]`.
 
 Use `_` to test whether an edge exists. Use `argument:[]` for one
 assignment per distinct endpoint, or add `as $case` for one per edge,
@@ -597,7 +612,7 @@ the match's surface remain in the anchor sentence.
 A relation constraint filters candidates before longest-match selection.
 Sentence scope and sentence exclusion lists apply to both ends of a link.
 Use a prepared corpus or pass the annotated CoNLL-U file to `ling matches`
-or `ling summarize`. For a file query, Lingrep builds and removes a
+or `ling summarize`. For a file query, lingrep builds and removes a
 temporary corpus with the same build limits as `ling corpus build`.
 [Import annotations from KNP or KWJA](cli-usage-guide.md#import-named-entities-and-clauses-from-kwja-or-knp).
 
@@ -615,7 +630,9 @@ other_mentions := mention:[lemma=太郎]
   where same_entity($mention.head, peer:[]).
 ```
 
-A named peer appears in `graph_bindings` as a document span endpoint.
+A token test on the peer, as in `peer:[lemma=彼]`, checks the head word
+of the other mention. A named peer appears in `graph_bindings` as a
+document span endpoint.
 The same scope and sentence exclusions apply to both mentions.
 `relation(coreference, ...)` queries explicit edges, including their
 direction and recorded mode.
@@ -673,7 +690,7 @@ adnominal clause can also pass that test. The catalog records a
 `gap_candidate` interpretation for review. A passive subject can be a
 patient, so the grammatical relation alone does not establish agency.
 
-Reusing `$argument` requires the same node. Comparing
+A repeated `$argument` requires the same node. The comparison
 `$s.lemma = $o.lemma` tests lexical equality and permits different words
 with different referents. Use an entity annotation to test coreference.
 A shared argument in [enhanced dependencies](../patterns/dependency-structure/enhanced-propagation.lx)
@@ -747,7 +764,7 @@ Each dependent word contributes at most one, including when it satisfies two
 branches of the token test. A root attachment contributes no dependent.
 A count is unknown when the sentence has no usable basic parse, or when an
 edge-compatible word satisfies no alternative of the test and lacks a scalar
-attribute the test reads: with `lemma` missing, `[lemma=本]` is undecided. A
+attribute that the test reads: with `lemma` missing, `[lemma=本]` is undecided. A
 word without a string-set attribute holds no member of it, so
 `[feat.Case has Nom]` is false there and the count stays known. An unknown
 count satisfies no range, including `{0}` and `{0,}`. Write a range directly
@@ -757,7 +774,7 @@ To group heads by the number of matching dependents, write
 `count(EDGE) as $n` and use the bare binding in `key:`. For example,
 `where count($v -[obj]-> []{1,}) as $n` requires at least one object.
 Without the range a verb with no objects still matches and binds zero.
-The older spelling `where $v -[obj]-> [] as $n` also binds a count.
+The alternative spelling `where $v -[obj]-> [] as $n` also binds a count.
 To bind the object itself, use `where $v -[obj]-> o:[]`.
 
 For a named count, each matching occurrence carries
@@ -805,7 +822,7 @@ subtypes only. Use `family(obl)` or `obl|obl:*` for the base and its subtypes.
 A dependent's `dep.rel` is the matched basic label. A head-only
 binding's `dep.rel` describes its own incoming relation.
 
-Exceeding the sentence graph budget fails the query with
+If evaluation exceeds the sentence graph budget, the query fails with
 `graph_assignment_limit`. Narrow predicates or order the binders to
 reduce enumeration.
 
@@ -849,7 +866,7 @@ candidates lost at matcher selection, and `summarize` has no raw mode.
 ### Order constraints between `where` nodes
 
 `$a < $b < $c` in a `where` clause requires each named node to precede the next
-in sentence order. Other words may intervene. This corresponds to `<<` in
+in sentence order. Other words may intervene. This operator corresponds to `<<` in
 [Grew](https://grew.fr/doc/request/), where `<` requires adjacency.
 For adjacent surface words in LX, write `a:[] b:[]` in the pattern
 body without a skip rule. Each operand of `<` must be a capture with a
@@ -874,14 +891,14 @@ Use `next_word($a, $b)` when `$b` must be the word immediately after
 `$a`. Both operands must resolve to one word. Punctuation and skipped
 words count as positions. An enhanced empty node cannot be an operand
 that satisfies the test. An empty node between two words leaves them
-adjacent. Surface captures alone need no dependency annotation.
+adjacent. Surface captures alone require no dependency annotation.
 
 ```pattern
 adjacent_objects := v:[upos=VERB]
   where $v -[obj]-> a:[], $v -[obj]-> b:[], next_word($a, $b).
 ```
 
-This returns one assignment for each consecutive pair of objects.
+This pattern returns one assignment for each consecutive pair of objects.
 Use `$a < $b` to allow intervening words.
 
 ### Comparing attributes of bound words
@@ -922,7 +939,7 @@ pattern argument_edge := d:[] where v:[upos=VERB] -[nsubj|obj]-> $d.
 basic dependent. Use one bracket with `|` for alternatives.
 `WhereContradictoryExistence` reports an exclusion that covers the
 required positive labels at a shared head. For a captured negative
-edge, both endpoints must coincide. Coverage respects subtype
+edge, both endpoints must coincide. Coverage accounts for subtype
 wildcards.
 
 `WhereExclusiveCaptures` reports operands that cannot coexist in a
@@ -1067,7 +1084,7 @@ Use `-[path(family(obj)+)]->` for one or more such edges.
 ## Occurrence measurements
 
 Place `measure` after the pattern body and any `where` clause. Each named
-value belongs to the occurrence the pattern selected. An empty selection
+value belongs to the occurrence that the pattern selected. An empty selection
 retains the occurrence. A graph pattern that emits several assignments
 still emits one record for each assignment. Fragments cannot emit measures.
 
@@ -1082,8 +1099,8 @@ verb := v:[upos=VERB]
 
 Suppose the verb is word 1 and its only nominal dependents are words 2
 and 4. The link lengths are 1 and 3, so the verb emits one record with
-`$n = 2` and `$distance = 2`. Adding `where $v -[*]-> d:[@nominal]`
-before `measure` emits two records, one for each `$d`. Each record still
+`$n = 2` and `$distance = 2`. With `where $v -[*]-> d:[@nominal]`
+before `measure`, the pattern emits two records, one for each `$d`. Each record still
 measures both links. Use an anonymous endpoint `[@nominal]` in the
 `where` clause to require a nominal dependent and keep one record per verb.
 
@@ -1112,8 +1129,8 @@ empty selection is zero; its mean and maximum have status `empty`. A missing
 layer or capture gives `unavailable`, as does a test that is undecided on a word
 under the rule for [dependent counts](#counting-direct-dependents). A partially
 annotated or inconsistent tree gives `invalid_tree`. These three non-`ok`
-statuses carry a `null` value. Using such a binding in `key:` leaves the record
-unkeyed; `ling summarize` reports how many records had no key.
+statuses carry a `null` value. If a `key:` references such a binding, the
+record is unkeyed; `ling summarize` reports how many records had no key.
 
 Use a [`where` count range](#counting-direct-dependents) to select heads by
 the number of qualifying links. Use `measure count($v -[L]-> [T])` to report
@@ -1169,9 +1186,9 @@ edges. Every edge must match LABELS. Intermediate nodes may be words or empty
 nodes. Several routes between the same endpoints contribute one assignment.
 A nonempty cycle can reach its starting node. Traversal counts against the
 sentence's graph-work limit. With `not`, supply bound or derived endpoints.
-The constraint holds only with complete DEPS and no qualifying route. Paths
-publish endpoint bindings only and accept no `first`, `last`, or `as $edge`
-modifier.
+The constraint holds only with complete DEPS and no qualifying route. Enhanced
+paths publish endpoint bindings only and accept no `first`, `last`, or
+`as $edge` modifier.
 
 Each assignment is one ordinary consuming `Match`, whose ordered `graph_bindings`
 participates in equality, deduplication, and canonical order. The vector is
@@ -1213,7 +1230,7 @@ One token produces one match with two readings. Each reading retains
 the distinct joint assignment, including a role occurrence for every successful
 completion of its capture on that reading. Each occurrence has a half-open
 token span. Missing roles contribute no
-occurrence or classification. Labels are strings, booleans, or signed
+occurrence or classification. Role labels are strings, booleans, or signed
 integers. The emitting definition declares the roles, including for
 captures inside references.
 
@@ -1221,12 +1238,12 @@ Ordinary match counts count the record once. Count the JSONL
 `interpretations` entries to count readings. Extraction supports token
 tests, captures, sequence, alternation, and repetition. A `where`
 clause filters each reading using its own captures and the published
-graph bindings. Exceeding the sentence budget fails the query before
-publishing that sentence.
+graph bindings. If extraction exceeds the sentence budget, the query fails
+before publishing that sentence.
 
 ## Metadata
 
-Annotations apply to the next definition, across comments and blank
+Metadata annotations apply to the next definition, across comments and blank
 lines. Place optional `defaults` and `schema` blocks before the first
 annotation or definition.
 
@@ -1249,7 +1266,7 @@ source: "corpus-study@2026"
 pattern ようである := よう [lemma=だ].
 ```
 
-Values have types `string`, `number`, `boolean`, `list`, and `map`.
+Metadata values have types `string`, `number`, `boolean`, `list`, and `map`.
 Quote strings. Use `KEY: none` to remove a file default and
 `override KEY: none` to remove an inherited bundle value. Use `none` only
 when the key has an inherited value. Inside a list or map, `none` is invalid.
@@ -1258,7 +1275,7 @@ A schema closes the descriptive key set. An empty schema allows only
 compiler-owned keys. Those keys also remain available in a nonempty
 schema and cannot be declared there. They are `output_name`, `groups`,
 `priority_order`, `key`, `skip`, `publish`, `transform`, `tags`,
-`render`, `dictionary`, `anchor`, `within_span`, `span_dependency`,
+`render`, `anchor`, `within_span`, `span_dependency`,
 and `max_nesting`. `examples` and `counterexamples` are declarable.
 A `pattern` or `fragment` prefix scopes `required` to that kind.
 Schema declarations validate annotations. They leave matching unchanged.
@@ -1305,7 +1322,7 @@ Declare a bundle before its first use in the same file. Bundle names have
 their own namespace and must be unique in the file. Start an annotation run
 with one or more `use @name` lines. For example, place `use @epistemic`
 and `use @you` on successive lines to inherit a layer and a family.
-Select each bundle only once. Bundles can share a key if their values agree.
+Select each bundle only once. Bundles can share a key if their values are equal.
 A conflict is an error at the later use, even with a local override.
 
 File defaults apply first, followed by bundle values
@@ -1317,7 +1334,7 @@ checks the effective metadata of each definition, including required keys after
 removal.
 
 Compiler-owned keys such as `key`, `skip`, and `output_name` must stay outside
-bundles. Applying a bundle to a fragment annotates that fragment alone.
+bundles. A bundle applied to a fragment annotates that fragment alone.
 
 ### `key:`
 
@@ -1432,7 +1449,7 @@ lexicon. Missing or empty `by` values break that projection's run and are
 reported by `coverage --json`; changing versioned `norm` can therefore change
 lexical results and catalog identity.
 
-Lexicons work with `matches`, `summarize`, `explore`, and JSON evidence.
+Inline lexicons work with `matches`, `summarize`, `explore`, and JSON evidence.
 `matches --tsv` rejects them because its fixed headerless row cannot carry the
 variable-length `matched_by` list; `summarize --tsv` carries terms and typed
 segment lists. `resolve` and `detach` may not
@@ -1456,8 +1473,8 @@ pattern noun := [upos=NOUN].
 |---|---|
 | `family` | Required. The analyzer engine, such as `"vibrato"`, `"sudachi"`, `"spacy"`, or `"stanza"`. |
 | `resource` | The dictionary or model, such as `"unidic-cwj"`. For Vibrato, use the dictionary name without its release suffix. |
-| `split` | the Sudachi split mode, `"A"`, `"B"`, or `"C"` |
-| `segmentation` | a list of `"input"` and `"analyzer"`, the `--segmentation` values the catalog admits |
+| `split` | The Sudachi split mode: `"A"`, `"B"`, or `"C"`. |
+| `segmentation` | A list of `"input"` and `"analyzer"`, naming the `--segmentation` values that the catalog admits. |
 
 Omit an optional field to admit any value for it. Specify each field at
 most once per entry. If no entry admits the loaded Vibrato dictionary, the CLI reports
@@ -1499,7 +1516,7 @@ CLI queries count observed values outside the sets and report
 `label_outside_declared_set` without changing exit status. A well-formed
 deep feature allows either the complete relation or its label to match
 the set. On an indexed prepared query, the counts cover the sentences
-the run reads.
+that the run reads.
 
 ## Policy block
 
@@ -1532,7 +1549,7 @@ and two-valued over presence, so a definition lacking the key or carrying a
 non-string value is a member of no form. `partition:`, by contrast, rejects a
 non-string value.
 
-Listing a derived group in a literal `groups:` list is a compile error
+A derived group in a literal `groups:` list is a compile error
 (`LiteralEntryForDerivedGroup`); a second declaration of one name is
 `DuplicateGroupDefinition`. Derivation considers emitting definitions only, so a
 derived group never contains a fragment; it can contain a lexicon whose metadata
@@ -1544,7 +1561,7 @@ predicate selects nothing still resolves and draws the empty-subject warning.
 
 ### Rank and partition
 
-Enums are bare, never quoted. `rank` must end `start, end, pattern`, which makes
+Policy enum values are bare, never quoted. `rank` must end `start, end, pattern`, which makes
 the order total.
 
 ```pattern
@@ -1578,7 +1595,7 @@ With `relation: before, evidence: current`, a `require` can add `until: stable`.
 The rule drops selected records whose adjacent predecessors are absent or
 also dropped by this rule, before the next policy statement runs.
 
-Declaring a block changes what a catalog publishes and never what it matches. A
+A `policy` block changes what a catalog publishes and never what it matches. A
 statement whose subject selects no publishable definition draws a warning, not an
 error, and has no effect.
 
@@ -1613,6 +1630,7 @@ for several `admit` rules sharing one anchor.
 
 ### Anchors
 
-A declared `anchor:` is measured against by an `admit`. The name `sentence_end` is
-reserved: it resolves to the sentence's raw token count without a declaration.
-Declaring it is an error.
+An `admit` statement measures against a declared `anchor:`. The name
+`sentence_end` is reserved: it resolves to the sentence's raw token count
+without a declaration, and a declaration named `sentence_end` is a compile
+error.

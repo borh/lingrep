@@ -1,12 +1,4 @@
-//! Tokenizer for the `--where` clause language.
-//!
-//! Every token carries its byte range so a diagnostic can point at the text
-//! the author wrote rather than at the clause as a whole.
-//!
-//! Byte offsets are resolved with [`str::get`] rather than by indexing: the
-//! workspace denies `clippy::string_slice`, and a clause is routinely
-//! non-ASCII — `subject_area = 社会学` is the motivating example, not an edge
-//! case.
+//! Lexer for `--where` scope clauses, recording each token's UTF-8 byte range.
 
 use std::ops::Range;
 
@@ -14,9 +6,6 @@ use std::ops::Range;
 pub(crate) enum Token {
     Identifier(String),
     Value(String),
-    /// `@section`. Structural facts live in their own namespace so a metadata
-    /// key spelled `section` — which comes from a corpus the researcher does
-    /// not control and cannot rename — stays reachable.
     Section,
     Within,
     NotWithin,
@@ -45,15 +34,14 @@ pub(crate) struct Lexed {
     pub(crate) span: Range<usize>,
 }
 
-/// A bare value or identifier ends at whitespace or at one of these.
 const DELIMITERS: &[char] = &['&', '|', '(', ')', '{', '}', ',', '=', '!', '<', '>', '"'];
 
 fn word_boundary(c: char) -> bool {
     c.is_whitespace() || DELIMITERS.contains(&c)
 }
 
-/// Writes a document field as one selector in a single-line scope clause.
-/// Empty names, quotes, line breaks and NUL cannot round-trip through the form.
+/// Formats a document metadata key as a `@document.<key>` selector, quoting it when it contains whitespace or delimiters.
+/// Returns `None` for empty keys or keys containing `"`, `\r`, `\n`, or `\0`.
 pub fn document_selector(key: &str) -> Option<String> {
     if key.is_empty() || key.contains(['"', '\r', '\n', '\0']) {
         return None;
@@ -121,9 +109,6 @@ pub(crate) fn lex(source: &str) -> Result<Vec<Lexed>, LexError> {
                         cursor += consumed;
                         continue;
                     }
-                    // `@` is not a delimiter: a bare word runs to the next
-                    // delimiter or whitespace, preserving `@section` whole
-                    // without splitting values such as `a@b`.
                     _ if word.starts_with('@') => {
                         if word.starts_with("@document.") || word.starts_with("@sentence.") {
                             (Token::Identifier(word.to_owned()), width)

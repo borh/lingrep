@@ -1,20 +1,12 @@
-//! The catalog-declared key schema.
+//! Catalog-declared metadata key schema.
 //!
-//! A `schema` block **closes** the descriptive key set for the catalog that
-//! declares it; a catalog with no block is unconstrained. Compiler-owned keys —
-//! [`POLICY_KEYS`](crate::fsm::policy::POLICY_KEYS) plus
-//! [`ANCHOR_KEY`](crate::fsm::policy::ANCHOR_KEY) and
-//! [`MAX_NESTING_KEY`](crate::fsm::policy::MAX_NESTING_KEY) — are admitted
-//! without declaration and are an error to
-//! declare, because the compiler already owns their schema and that is a
-//! stronger statement than a declared type. `examples` and `counterexamples`
-//! are **not** in that set: they are authored content read by the example
-//! verifier, so a catalog may type them.
-//!
-//! Requiredness is scoped by visibility because a flat `required` is unusable
-//! for mixed catalogs: `patterns/discourse/sentence-final-experimental.lx` carries
-//! `layer`, `category` and `examples` on all 81 of its patterns and on none of
-//! its 17 fragments.
+//! A `schema` block closes the descriptive key set for its catalog; a catalog
+//! without one is unconstrained. Compiler-owned keys
+//! ([`POLICY_KEYS`](crate::fsm::policy::POLICY_KEYS),
+//! [`ANCHOR_KEY`](crate::fsm::policy::ANCHOR_KEY), and
+//! [`MAX_NESTING_KEY`](crate::fsm::policy::MAX_NESTING_KEY)) are allowed
+//! without declaration and rejected if declared; `examples` and
+//! `counterexamples` may be declared. Requiredness is scoped by visibility.
 
 use compact_str::CompactString;
 use serde_json::Value;
@@ -77,19 +69,11 @@ pub(crate) struct SchemaEntry {
     pub(crate) span: SourceSpan,
 }
 
-/// Every declaration one catalog makes, and the refusals they imply.
+/// Schema declarations for a single catalog.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct CatalogSchema {
-    // Keyed by (key, visibility). One `SchemaEntry` per key cannot represent
-    //
-    //     pattern confidence: string
-    //     fragment confidence: number
-    //
-    // which the design permits: every definition still has exactly one
-    // applicable declaration, so the two do not overlap. What the design
-    // forbids is an *unprefixed* entry beside a prefixed one for the same key,
-    // and a duplicate of either — both of which this key admits and which
-    // `insert` rejects explicitly.
+    // Keyed by (key, visibility) so a key may be declared once per visibility;
+    // `insert` rejects overlap with an unprefixed entry.
     entries: HashMap<(CompactString, Option<DefinitionVisibility>), SchemaEntry>,
 }
 
@@ -104,17 +88,12 @@ pub(crate) struct SchemaViolation {
     pub(crate) message: String,
 }
 
-/// Whether the compiler, rather than the catalog, owns this key's schema.
-///
-/// An alias for [`compiler_owned_key`], which moved beside [`POLICY_KEYS`] when
-/// `lingrep-web`'s pattern browser needed the same question answered — a key the
-/// compiler owns is publication mechanics, and the browser's grouping heuristic
-/// has no way to tell that from research metadata on its own. Two copies of
-/// this predicate would let the two surfaces drift.
+/// Returns whether the compiler owns `key`'s schema rather than the catalog.
 pub(crate) use crate::fsm::policy::compiler_owned_key as compiler_owned;
 
 impl CatalogSchema {
-    /// Records one declaration, or says why it cannot be recorded.
+    /// Records a schema declaration, rejecting compiler-owned keys, non-string
+    /// `in` enumerations, and overlapping visibility declarations.
     pub(crate) fn insert(
         &mut self,
         key: CompactString,
@@ -139,9 +118,6 @@ impl CatalogSchema {
                 ),
             });
         }
-        // An unprefixed declaration and a prefixed one for the same key would
-        // both apply to the same definition, so which constrains it would
-        // depend on lookup order.
         let conflicts = self.entries.keys().any(|(name, visibility)| {
             *name == key && (visibility.is_none() || entry.visibility.is_none())
         }) || self.entries.contains_key(&(key.clone(), entry.visibility));
@@ -158,7 +134,6 @@ impl CatalogSchema {
         Ok(())
     }
 
-    /// What this catalog says about `key` on a definition of `visibility`.
     fn lookup(&self, key: &str, visibility: Option<DefinitionVisibility>) -> Declaration<'_> {
         if let Some(visibility) = visibility
             && let Some(entry) = self
@@ -170,12 +145,6 @@ impl CatalogSchema {
         if let Some(entry) = self.entries.get(&(CompactString::from(key), None)) {
             return Declaration::Applies(entry);
         }
-        // Declared, but for the other visibility. Distinguished from undeclared
-        // because the two need different messages: one is a typo, the other is
-        // a key on the wrong kind of definition. The visibility is carried out
-        // of the lookup rather than re-read from the entry, because only the
-        // two lookups above can tell the cases apart — an unprefixed entry has
-        // already matched by the time control reaches here.
         self.entries
             .iter()
             .find(|((name, _), _)| name.as_str() == key)
@@ -184,11 +153,10 @@ impl CatalogSchema {
     }
 }
 
-/// Checks every definition's effective metadata against the catalog's schema.
+/// Validates every definition's effective metadata against `schema`.
 ///
-/// Runs after materialization, because requiredness is a question about a
-/// definition's *effective* metadata — a key supplied by `defaults` satisfies a
-/// requirement exactly as one written on the definition does.
+/// Must run after defaults materialization so keys supplied by `defaults`
+/// satisfy `required` declarations.
 pub(crate) fn check_definitions(
     schema: &CatalogSchema,
     definitions: &[ParsedDefinition],
@@ -257,8 +225,7 @@ pub(crate) fn check_definitions(
                 continue;
             }
             violations.push(SchemaViolation {
-                // An absent key has no span of its own, so the diagnostic points
-                // at the requirement that was not met.
+                // Point at the schema requirement because an absent key has no annotation span.
                 span: declaration.span,
                 message: format!(
                     "this catalog requires `{key}`, and `{}` does not carry it",
@@ -272,31 +239,28 @@ pub(crate) fn check_definitions(
 
 #[cfg(test)]
 mod tests {
-    // Every span assertion below slices the fixture by a byte range the
-    // compiler reported. Test code is exempt from the panic deny-floor
-    // (docs/lint-policy.md), and a panic here is the test failing, which is
-    // what it is for.
+    // Slice test fixtures directly by compiler-reported byte ranges.
     #![allow(clippy::string_slice)]
 
     use super::super::PatternSource;
     use super::super::limits::CompileLimits;
     use super::super::lower::lower_document;
 
-    fn refuse(source: &str) -> String {
+    fn reject(source: &str) -> String {
         lower_document(
             &PatternSource::named("t.lx", source),
             &CompileLimits::default(),
         )
-        .expect_err("source is refused")
+        .expect_err("source is rejected")
         .to_string()
     }
 
-    fn refuse_range(source: &str) -> std::ops::Range<usize> {
+    fn reject_range(source: &str) -> std::ops::Range<usize> {
         lower_document(
             &PatternSource::named("t.lx", source),
             &CompileLimits::default(),
         )
-        .expect_err("source is refused")
+        .expect_err("source is rejected")
         .diagnostics
         .first()
         .expect("a diagnostic is present")
@@ -304,8 +268,8 @@ mod tests {
         .byte_range()
     }
 
-    fn refuse_at(source: &str) -> &str {
-        &source[refuse_range(source)]
+    fn reject_at(source: &str) -> &str {
+        &source[reject_range(source)]
     }
 
     fn accept(source: &str) {
@@ -317,19 +281,15 @@ mod tests {
     }
 
     #[test]
-    fn an_undeclared_key_is_refused_under_a_closed_schema() {
+    fn an_undeclared_key_is_rejected_under_a_closed_schema() {
         const SOURCE: &str = "schema\n  layer: string\nend\n\nlayr: \"S1\"\np := x.\n";
-        let message = refuse(SOURCE);
+        let message = reject(SOURCE);
         assert!(message.contains("`layr` is not declared"), "{message}");
-        assert_eq!(
-            refuse_at(SOURCE),
-            "layr",
-            "points at the key the author wrote"
-        );
+        assert_eq!(reject_at(SOURCE), "layr", "points at the undeclared key");
     }
 
     #[test]
-    fn a_compiler_owned_key_needs_no_declaration() {
+    fn a_compiler_owned_key_requires_no_declaration() {
         accept("schema\n  layer: string\nend\n\nlayer: \"S1\"\noutput_name: \"pub\"\np := x.\n");
     }
 
@@ -337,16 +297,12 @@ mod tests {
     fn declaring_a_compiler_owned_key_is_an_error() {
         for key in ["output_name", "anchor", "max_nesting"] {
             let source = format!("schema\n  {key}: string\nend\np := x.\n");
-            let message = refuse(&source);
+            let message = reject(&source);
             assert!(
                 message.contains("owned by the compiler"),
                 "{key}: {message}"
             );
-            assert_eq!(
-                refuse_at(&source),
-                key,
-                "points at the schema entry, which is the line to delete"
-            );
+            assert_eq!(reject_at(&source), key, "points at the schema entry");
         }
     }
 
@@ -357,13 +313,11 @@ mod tests {
     }
 
     #[test]
-    fn a_type_violation_is_refused_at_the_offending_key() {
+    fn a_type_violation_is_rejected_at_the_offending_key() {
         const SOURCE: &str = "schema\n  layer: string\nend\n\nlayer: 1\np := x.\n";
-        let message = refuse(SOURCE);
+        let message = reject(SOURCE);
         assert!(message.contains("declared `string`"), "{message}");
-        // The annotation, not the schema entry: the schema is right and the
-        // value is wrong.
-        let range = refuse_range(SOURCE);
+        let range = reject_range(SOURCE);
         assert_eq!(&SOURCE[range.clone()], "layer");
         assert!(
             range.start > SOURCE.find("\nend").expect("block ends"),
@@ -381,45 +335,42 @@ mod tests {
     #[test]
     fn a_map_declaration_rejects_a_non_map_value_at_the_key() {
         const SOURCE: &str = "schema\n  mining: map\nend\n\nmining: [1]\np := x.\n";
-        let message = refuse(SOURCE);
+        let message = reject(SOURCE);
         assert!(message.contains("declared `map`"), "{message}");
-        assert_eq!(refuse_at(SOURCE), "mining");
+        assert_eq!(reject_at(SOURCE), "mining");
     }
 
     #[test]
     fn an_unknown_metadata_type_is_named_at_the_type() {
         const SOURCE: &str = "schema\n  layer: strng\nend\np := x.\n";
-        let message = refuse(SOURCE);
+        let message = reject(SOURCE);
         assert!(
             message.contains("unknown metadata type `strng`"),
             "{message}"
         );
-        assert_eq!(refuse_at(SOURCE), "strng");
+        assert_eq!(reject_at(SOURCE), "strng");
     }
 
     #[test]
-    fn a_value_outside_a_declared_set_is_refused_at_the_offending_key() {
+    fn a_value_outside_a_declared_set_is_rejected_at_the_offending_key() {
         const SOURCE: &str = "schema\n  layer: string in {\"S1\"}\nend\n\nlayer: \"S9\"\np := x.\n";
-        let message = refuse(SOURCE);
+        let message = reject(SOURCE);
         assert!(message.contains("not one of"), "{message}");
-        assert_eq!(refuse_at(SOURCE), "layer");
+        assert_eq!(reject_at(SOURCE), "layer");
     }
 
     #[test]
     fn in_on_a_non_string_declaration_is_a_schema_error() {
-        let message = refuse("schema\n  depth: number in {\"1\"}\nend\np := x.\n");
+        let message = reject("schema\n  depth: number in {\"1\"}\nend\np := x.\n");
         assert!(message.contains("only a `string`"), "{message}");
     }
 
     #[test]
     fn a_missing_required_key_reports_the_schema_entry_span() {
         const SOURCE: &str = "schema\n  pattern layer: string required\nend\n\np := x.\n";
-        let message = refuse(SOURCE);
+        let message = reject(SOURCE);
         assert!(message.contains("requires `layer`"), "{message}");
-        // An absent key has no span, so the diagnostic points at the
-        // requirement. Asserted as a byte range, not as prose containing the
-        // word "schema" — a definition-span diagnostic could say that too.
-        let range = refuse_range(SOURCE);
+        let range = reject_range(SOURCE);
         assert_eq!(&SOURCE[range.clone()], "layer");
         assert!(
             range.start < SOURCE.find("\nend").expect("block ends"),
@@ -431,9 +382,9 @@ mod tests {
     fn a_visibility_mismatch_reports_the_offending_annotation() {
         const SOURCE: &str =
             "schema\n  pattern layer: string\nend\n\nlayer: \"S1\"\nfragment f := y.\n";
-        let message = refuse(SOURCE);
+        let message = reject(SOURCE);
         assert!(message.contains("declared for `pattern`"), "{message}");
-        let range = refuse_range(SOURCE);
+        let range = reject_range(SOURCE);
         assert_eq!(&SOURCE[range.clone()], "layer");
         assert!(
             range.start > SOURCE.find("\nend").expect("block ends"),
@@ -459,13 +410,13 @@ mod tests {
 
     #[test]
     fn an_unprefixed_entry_overlapping_a_prefixed_one_is_an_error() {
-        let message = refuse("schema\n  layer: string\n  pattern layer: string\nend\np := x.\n");
+        let message = reject("schema\n  layer: string\n  pattern layer: string\nend\np := x.\n");
         assert!(message.contains("exactly one declaration"), "{message}");
     }
 
     #[test]
     fn a_duplicate_schema_entry_is_an_error() {
-        let message = refuse("schema\n  layer: string\n  layer: string\nend\np := x.\n");
+        let message = reject("schema\n  layer: string\n  layer: string\nend\np := x.\n");
         assert!(message.contains("exactly one declaration"), "{message}");
     }
 
@@ -477,26 +428,24 @@ mod tests {
     #[test]
     fn an_empty_schema_closes_the_catalog_to_compiler_owned_keys() {
         accept("schema\nend\n\noutput_name: \"pub\"\np := x.\n");
-        let message = refuse("schema\nend\n\nlayer: \"S1\"\np := x.\n");
+        let message = reject("schema\nend\n\nlayer: \"S1\"\np := x.\n");
         assert!(message.contains("`layer` is not declared"), "{message}");
     }
 
     #[test]
     fn a_second_schema_block_is_an_error() {
-        let message = refuse("schema\n  a: string\nend\nschema\n  b: string\nend\np := x.\n");
+        let message = reject("schema\n  a: string\nend\nschema\n  b: string\nend\np := x.\n");
         assert!(message.contains("one `schema` block"), "{message}");
     }
 
     #[test]
     fn a_schema_block_after_a_definition_is_an_error() {
-        let message = refuse("p := x.\nschema\n  a: string\nend\n");
+        let message = reject("p := x.\nschema\n  a: string\nend\n");
         assert!(message.contains("must precede"), "{message}");
     }
 
     #[test]
     fn a_default_satisfies_a_requirement() {
-        // Requiredness is checked after materialization, so a key supplied by
-        // `defaults` counts exactly as one written on the definition.
         accept(
             "defaults\n  status: \"experimental\"\nend\n\
              schema\n  status: string required\nend\n\np := x.\n",

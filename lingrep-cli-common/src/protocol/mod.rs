@@ -390,7 +390,7 @@ pub fn validate_corpus_lifecycle(
         Ok(())
     } else {
         Err(ProtocolError::InvalidCorpusLifecycle {
-            message: "run and complete corpus descriptors disagree".into(),
+            message: "run and complete corpus descriptors do not match".into(),
         })
     }
 }

@@ -129,7 +129,7 @@ fn not_near_matches_present_values_outside_the_set() {
 }
 
 #[test]
-fn a_table_is_asked_once_for_the_distinct_tests_of_a_catalog() {
+fn vector_table_is_queried_once_for_distinct_tests_of_a_catalog() {
     let table = Table::new();
     compile_catalog_with_vectors(
         PatternSource::named(
@@ -145,7 +145,7 @@ fn a_table_is_asked_once_for_the_distinct_tests_of_a_catalog() {
     .unwrap();
     let asked = table.asked.borrow();
     let [queries] = asked.as_slice() else {
-        panic!("asked {} times", asked.len());
+        panic!("queried {} times", asked.len());
     };
     let thresholds: Vec<String> = queries
         .iter()
@@ -345,7 +345,6 @@ fn drift_compares_near_tests_by_the_values_they_resolve_to() {
     assert_eq!(code_of(&error), DiagnosticCode::WordVectorUnavailable);
 }
 
-/// Answers every query with the vocabulary spellings `ＮＨＫ` and `ｶﾞﾗｽ`.
 struct WideVocabulary;
 
 impl WordVectors for WideVocabulary {

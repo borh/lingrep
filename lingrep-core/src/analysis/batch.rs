@@ -5,7 +5,7 @@ use super::{
     TextUnit, TextUnitKind,
 };
 
-/// One exact source token and the ordered match words it covers.
+/// One source token and the ordered match words that it covers.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SurfaceToken {
     source_range: SourceRange,

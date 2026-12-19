@@ -15,21 +15,13 @@ pub mod matcher;
 pub mod metadata_projection;
 pub mod policy;
 mod policy_drops;
-/// Private: its only public surface is [`ProgramStats`] and
-/// [`OperationCounters`], re-exported below. `Candidate`, `Decision` and
-/// `ExecContext` are the engine's own vocabulary, and a caller holding one
-/// could assemble a state the seam never produces.
 mod policy_engine;
 pub mod policy_program;
-/// The per-record explanation trace: opt-in, capacity-bounded, and public
-/// so callers can inspect execution traces.
+/// Per-record policy execution traces.
 pub mod policy_trace;
 mod sentence_matcher;
 mod state_machine;
 pub mod types;
-
-// Matcher, builder, scheduler, and engine tests live beside the APIs they
-// exercise, not in a test module here.
 
 pub use binding::{
     BoundCatalog, BoundExecutionError, BoundExplanationError, SchemaBindError, ScopeWindow,

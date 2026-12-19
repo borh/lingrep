@@ -2,9 +2,10 @@
 
 use std::collections::HashMap;
 
-/// Document-metadata values numbered in the order they first occur over a
-/// sequence of documents, with each document's slots. Slot `values().len()`
-/// holds the documents without a value.
+/// Document-metadata values numbered in order of first occurrence across a
+/// sequence of documents, paired with each document's assigned slots.
+///
+/// Slot `values().len()` represents documents without a value.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ValueSlots {
     values: Vec<String>,
@@ -16,13 +17,15 @@ pub struct ValueSlots {
 pub struct TooManyValues;
 
 impl ValueSlots {
-    /// Numbers the values of `documents`, each document's values in document
-    /// order. A document's slots are ascending and distinct, and a document
-    /// that lists no value has the one slot after every value's.
+    /// Numbers distinct values across `documents` in document order.
+    ///
+    /// Each document's slot slice is sorted and deduplicated. A document with
+    /// no values receives the trailing sentinel slot `values().len()`.
     ///
     /// # Errors
     ///
-    /// More values than a `u32` slot can number.
+    /// Returns [`TooManyValues`] when the distinct value count plus the
+    /// sentinel slot exceeds `u32::MAX`.
     pub fn number(documents: impl IntoIterator<Item = Vec<String>>) -> Result<Self, TooManyValues> {
         let mut slot_of = HashMap::<String, u32>::new();
         let mut values = Vec::new();
@@ -56,13 +59,15 @@ impl ValueSlots {
         })
     }
 
-    /// The numbered values; a slot past the last indexes no value.
+    /// Returns the numbered values in slot order; `values().len()` is the
+    /// no-value sentinel slot.
     #[must_use]
     pub fn values(&self) -> &[String] {
         &self.values
     }
 
-    /// The value of `slot`, or `None` for the slot of documents without one.
+    /// Returns the value at `slot`, or `None` for the no-value sentinel slot
+    /// and any out-of-range index.
     #[must_use]
     pub fn value(&self, slot: usize) -> Option<&str> {
         self.values.get(slot).map(String::as_str)
@@ -73,15 +78,15 @@ impl ValueSlots {
         self.values.len() + 1
     }
 
-    /// The documents in numbering order.
+    /// Returns each document's assigned slots in numbering order.
     #[must_use]
     pub fn documents(&self) -> &[Box<[u32]>] {
         &self.documents
     }
 
-    /// Keeps the documents `select` returns, in its order: `Some(index)` is
-    /// the numbered document at `index`, and `None` a document without a
-    /// value.
+    /// Projects documents according to `select`: `Some(index)` selects the
+    /// numbered document at `index`, while `None` or an out-of-range index
+    /// maps to the no-value sentinel slot.
     #[must_use]
     pub fn select(&self, select: impl IntoIterator<Item = Option<usize>>) -> Self {
         let no_value: Box<[u32]> =
@@ -101,13 +106,12 @@ impl ValueSlots {
     }
 }
 
-/// Each table document's value slots, as [`crate::CountTable::value_counts`]
-/// sums them.
+/// Per-document value slots consumed by [`crate::CountTable::value_counts`].
 pub trait DocumentSlots {
     fn document_count(&self) -> usize;
     fn slot_count(&self) -> usize;
-    /// The slots of `document`, ascending and distinct; a document without a
-    /// value has the slot after every value's.
+    /// Returns ascending, deduplicated slots for `document`; a document without
+    /// a value has the sentinel slot `slot_count() - 1`.
     fn slots(&self, document: usize) -> &[u32];
 }
 

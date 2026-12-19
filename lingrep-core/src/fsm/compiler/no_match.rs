@@ -1,8 +1,8 @@
 //! Where one definition's best attempt on one sentence stopped.
 //!
 //! A second evaluator over the bound program, separate from the recognizers in
-//! `matcher`. It is run on request for a sentence the matcher did not match and
-//! reports the element that failed; it never produces matches.
+//! `matcher`. It is run on request for a sentence that the matcher did not
+//! match and reports the element that failed; it never produces matches.
 
 use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
@@ -66,9 +66,9 @@ pub enum StopReason {
 /// The attempt that consumed the most tokens before it failed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StoppedAttempt {
-    /// Token index the attempt started at.
+    /// Token index where the attempt started.
     pub start: usize,
-    /// Token index the failing element was tested at; equal to the sentence
+    /// Token index where the failing element was tested; equal to the sentence
     /// length when the sentence had ended.
     pub position: usize,
     /// The failing element. `None` for an anchor.
@@ -80,7 +80,7 @@ pub struct StoppedAttempt {
 pub enum NoMatchOutcome {
     /// No pattern definition has this name.
     UnknownDefinition,
-    /// The definition uses a construct this pass does not evaluate.
+    /// The definition uses a construct that this pass does not evaluate.
     Unsupported { construct: &'static str },
     /// The body matches these `(start, end)` spans. `has_where` is whether a
     /// `where` clause or span constraint could still reject them.
@@ -496,15 +496,15 @@ impl<S: TokenSequence + ?Sized> Run<'_, S> {
                 ends
             }
             Node::Intersection(nodes) => {
-                let mut agreed: Option<BTreeSet<usize>> = None;
+                let mut common: Option<BTreeSet<usize>> = None;
                 for node in nodes {
                     let ends = self.ends(node, start);
-                    agreed = Some(match agreed {
+                    common = Some(match common {
                         Some(held) => held.intersection(&ends).copied().collect(),
                         None => ends.as_ref().clone(),
                     });
                 }
-                agreed.unwrap_or_default()
+                common.unwrap_or_default()
             }
             Node::AnyOrder(nodes) => {
                 let remaining = (0..nodes.len()).collect::<Vec<_>>();
@@ -786,8 +786,8 @@ pub enum DefinitionOutcome {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DefinitionExplanation {
     pub outcome: DefinitionOutcome,
-    /// Start positions the explanation pass attempted; zero when the matcher
-    /// answered.
+    /// Start positions that the explanation pass attempted; zero when the
+    /// matcher produced candidates.
     pub starts_tried: usize,
     /// The explanation pass reached its step limit.
     pub truncated: bool,
@@ -819,7 +819,7 @@ impl super::CompileOutput {
 impl NoMatchExplainer {
     /// Why `definition` does or does not produce a published match on `tokens`.
     ///
-    /// `candidates` is what the matcher found for the sentence, and decides
+    /// `candidates` is what the matcher found for the sentence, and determines
     /// whether the definition matched and what policy published. For a
     /// definition without a candidate, [`Self::explain`] evaluates the body
     /// separately.
@@ -939,10 +939,10 @@ impl super::CompileOutput {
     /// one derivation of its body.
     ///
     /// `None` when the body has no derivation over that span, the explanation
-    /// pass reached its step limit, or the body uses a construct the pass does
-    /// not evaluate, which includes an any-order group. A body with several
-    /// derivations over the span reports one; it need not be the one whose
-    /// captures the matcher published.
+    /// pass reached its step limit, or the body uses a construct that the pass
+    /// does not evaluate (including an any-order group). A body with several
+    /// derivations over the span reports one, which may differ from the
+    /// derivation whose captures the matcher published.
     #[must_use]
     pub fn consumed_tokens<S: TokenSequence + ?Sized>(
         &self,

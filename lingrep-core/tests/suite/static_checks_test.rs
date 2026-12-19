@@ -64,9 +64,7 @@ fn satisfiable_and_undecided_tests_are_not_reported() {
         "[text in {x, y} & text!=x]",
         "[text~x & text~y]",
         "[text~x & text=xy]",
-        // A value that lacks the attribute satisfies both complements.
         "[!(text=x) & !(text~x)]",
-        // Regexes are not compared with each other.
         "[text~/a/ & text!~/a/]",
         "[text!=x & text~/^x$/]",
     ] {
@@ -136,7 +134,6 @@ fn witness_tokens(witness: &[WitnessToken]) -> Vec<TokenInfo> {
                     WitnessValue::Named(value) | WitnessValue::Unnamed(value) => {
                         info.set(index, value.clone());
                     }
-                    // The fixtures test scalar attributes only.
                     WitnessValue::Set(_) => {}
                 }
             }
@@ -145,7 +142,6 @@ fn witness_tokens(witness: &[WitnessToken]) -> Vec<TokenInfo> {
         .collect()
 }
 
-/// The definitions that publish the tokens `span` of `tokens`.
 fn publishing(output: &CompileOutput, tokens: &[TokenInfo], span: &Range<usize>) -> Vec<String> {
     output
         .matcher
@@ -156,7 +152,6 @@ fn publishing(output: &CompileOutput, tokens: &[TokenInfo], span: &Range<usize>)
         .collect()
 }
 
-/// The spans each of `left` and `right` publishes on `tokens`.
 fn published_spans(output: &CompileOutput, tokens: &[TokenInfo]) -> [BTreeSet<(usize, usize)>; 2] {
     let found = output.matcher.find_matches(tokens);
     ["left", "right"].map(|name| {
@@ -188,7 +183,6 @@ fn containment_by_form() {
         ("general", "specific", false),
         ("optional", "bounded", true),
         ("bounded", "optional", true),
-        // On `a b b` the starred body publishes three tokens.
         ("optional", "starred", false),
         ("starred", "optional", false),
         ("both", "pair", true),
@@ -242,8 +236,6 @@ fn a_distinguishing_sequence_is_a_shortest_one() {
 
 #[test]
 fn a_longer_match_from_the_same_start_is_a_difference() {
-    // Both match `a`; on `a b` only `long` publishes two tokens, so the one
-    // token `short` publishes there is not a span of `long`.
     const SOURCE: &str = "short := [text=a].\nlong := [text=a] [text=b]?.";
     assert!(matches!(
         containment(SOURCE, "long", "short"),
@@ -265,8 +257,6 @@ fn a_longer_match_from_the_same_start_is_a_difference() {
 
 #[test]
 fn a_longer_match_from_an_earlier_start_is_a_difference() {
-    // On `猫 の 手` `outer` publishes all three tokens and drops its own match
-    // of `の` nested inside them.
     const SOURCE: &str = "inner := [text=の].\nouter := [text=の] | [text=猫] [text=の] [text=手].";
     let verdict = containment(SOURCE, "inner", "outer");
     let Containment::Distinguished { tokens, span } = verdict else {
@@ -282,8 +272,6 @@ fn a_longer_match_from_an_earlier_start_is_a_difference() {
 
 #[test]
 fn a_nested_match_is_compared_under_one_rule_whatever_recognizes_the_definition() {
-    // `&` and `measure` select the tree evaluator, which drops a nested match
-    // as the dense machine does.
     const NESTING: &str = "[text=の] | [text=猫] [text=の] [text=手]";
     const MEASURE: &str = "measure count(match.words[text=の]) as $n";
     for (left, right, expected) in [
@@ -320,8 +308,6 @@ fn a_nested_match_is_compared_under_one_rule_whatever_recognizes_the_definition(
 
 #[test]
 fn a_definition_that_keeps_nested_matches_is_not_compared() {
-    // These forms publish a match inside their own longer match, which the
-    // comparison does not model.
     const SOURCE: &str = "plain := [text=a] [text=b].\n\
         relation := (?<h> [text=a]) (?<d> [text=b]) where $h -[obj]-> $d.\n\
         span := (?<h> [text=a]) [text=b] where span(chunk, $h).\n\
@@ -357,15 +343,12 @@ fn a_regex_test_leaves_containment_undecided_and_a_difference_found() {
         containment(SOURCE, "regex", "literal"),
         Containment::NotDecided { .. }
     ));
-    // `ab` is a named value, so the search evaluates the regex on it.
     assert!(matches!(
         containment(SOURCE, "literal", "same"),
         Containment::NotDecided { .. }
     ));
 }
 
-/// A pattern body drawn from `bytes`, over `text` in `{a, b}` and `lemma` in
-/// `{x}`.
 fn body(bytes: &mut impl Iterator<Item = u8>, depth: usize) -> String {
     const TESTS: [&str; 8] = [
         "[text=a]",
@@ -394,8 +377,6 @@ fn body(bytes: &mut impl Iterator<Item = u8>, depth: usize) -> String {
     }
 }
 
-/// The definition `name` of `body`, alone or with the clauses that publish
-/// several records for one span: a `measure`, an interpretation, or both.
 fn definition(name: &str, body: &str, clauses: u8) -> String {
     let measure = if clauses & 1 == 0 {
         ""
@@ -409,7 +390,6 @@ fn definition(name: &str, body: &str, clauses: u8) -> String {
     }
 }
 
-/// The tokens the generated bodies can tell apart.
 fn alphabet() -> Vec<TokenInfo> {
     let mut alphabet = Vec::new();
     for text in [Some("a"), Some("b"), Some("c"), None] {
@@ -427,7 +407,6 @@ fn alphabet() -> Vec<TokenInfo> {
     alphabet
 }
 
-/// Every sentence over `alphabet` of at most `length` tokens.
 fn sentences(alphabet: &[TokenInfo], length: usize) -> Vec<Vec<TokenInfo>> {
     let mut all = vec![Vec::new()];
     let mut longest = all.clone();
@@ -452,8 +431,6 @@ fn containment_verdict_matches_published_spans(tc: hegel::TestCase) {
     let bytes = tc.draw(hegel::generators::binary().max_size(96));
     let mut bytes = bytes.into_iter();
     let left = body(&mut bytes, 2);
-    // Independent bodies seldom differ only by a match from an earlier start,
-    // so a third of the cases give `right` one that surrounds `left`.
     let right = if bytes.next().unwrap_or(0).is_multiple_of(3) {
         format!(
             "({left}) | {} ({left}) {}",
@@ -480,8 +457,6 @@ fn containment_verdict_matches_published_spans(tc: hegel::TestCase) {
             assert_eq!(publishing, vec!["left"], "{source}\n{tokens:?} {span:?}");
         }
         Containment::Contained => {
-            // A match nested in a longer one from an earlier start needs three
-            // tokens; the drawn sentence is longer and not exhaustive.
             let alphabet = alphabet();
             let drawn = bytes
                 .map(|byte| alphabet[usize::from(byte) % alphabet.len()].clone())

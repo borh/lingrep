@@ -1,15 +1,5 @@
 #![allow(clippy::unwrap_used)]
-//! Characterization of the live prepared-corpus identity collision.
-//!
-//! Two reachable Sudachi flag spellings — `--sudachi-split` and the
-//! segmentation mode — change what a build *emits* while leaving the
-//! analysis identity, and therefore the canonical artifact path, unmoved.
-//! `resolve_destination` then hands back an artifact segmented differently
-//! from the one requested.
-//!
-//! The assertions here are written against the *fixed* behavior: analysis
-//! identity keys on the complete analyzer semantic identity, so two
-//! descriptors that differ semantically address two artifacts.
+//! Regression tests verifying that Sudachi split and segmentation modes produce distinct analysis identities and canonical artifact paths.
 
 use lingrep_core::analysis::{
     ExtractionProfile, NormalizationPolicy, SegmentationMode, SudachiConfig, SudachiEdition,
@@ -61,11 +51,10 @@ fn sudachi_split_modes_derive_distinct_analysis_identities() {
     let a = config(SudachiSplit::A, SegmentationMode::Input);
     let c = config(SudachiSplit::C, SegmentationMode::Input);
 
-    // The descriptor already distinguished these; only the address did not.
     assert_ne!(
         a.semantic_identity(),
         c.semantic_identity(),
-        "split reaches output_config_digest and always has"
+        "split mode must affect semantic_identity"
     );
     assert_ne!(
         identity(&a).as_bytes(),
@@ -104,8 +93,7 @@ fn distinct_identities_yield_distinct_canonical_paths() {
 }
 
 #[test]
-fn recorded_analyzer_record_distinguishes_what_the_address_now_distinguishes() {
-    // The manifest already stored the distinguishing fact; nothing read it.
+fn recorded_analyzer_record_distinguishes_split_modes() {
     let a = AnalyzerRecord::from_descriptor(
         config(SudachiSplit::A, SegmentationMode::Input).descriptor(),
     );
@@ -116,7 +104,7 @@ fn recorded_analyzer_record_distinguishes_what_the_address_now_distinguishes() {
 }
 
 #[test]
-fn token_schema_must_agree_with_the_descriptor_schema() {
+fn token_schema_must_match_the_descriptor_schema() {
     let config = config(SudachiSplit::C, SegmentationMode::Input);
     let inputs = inputs(&config);
     assert_eq!(
@@ -132,6 +120,6 @@ fn token_schema_must_agree_with_the_descriptor_schema() {
             TokenSchemaIdentity::from_bytes([9; 32]),
         )
         .is_err(),
-        "a token schema that disagrees with the descriptor cannot be constructed"
+        "a token schema that does not match the descriptor must be rejected"
     );
 }

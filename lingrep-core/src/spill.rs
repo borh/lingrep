@@ -267,19 +267,15 @@ pub struct SpillCodecError {
     operation: SpillCodecOperation,
     run_id: Option<u64>,
     run_level: Option<u32>,
-    /// Offset within the **decoded** record stream, not the compressed file.
-    /// Runs are stored as zstd streams; a compressed offset would not locate
-    /// a record.
+    /// Offset within the decoded record stream rather than the compressed file.
     byte_offset: Option<u64>,
     #[source]
     source: SpillCodecFailure,
 }
 
-/// What went wrong inside the run codec.
+/// Serialization or deserialization error from the MessagePack run codec.
 ///
-/// Runs are framed as `[u32 length][MessagePack record]`, so a corrupt run
-/// surfaces either as a malformed frame — which is an [`io::Error`] before
-/// `rmp_serde` is reached — or as a decode failure on the payload.
+/// Frame-length errors fail earlier as [`io::Error`] before `rmp_serde` runs.
 #[derive(Debug, thiserror::Error)]
 pub enum SpillCodecFailure {
     #[error(transparent)]
@@ -554,17 +550,10 @@ impl Drop for TempReservation {
     }
 }
 
-/// Charges a [`TempBudget`] for every byte before that byte reaches `inner`.
+/// Charges a [`TempBudget`] for every byte before writing it to `inner`.
 ///
-/// This is the single adapter that enforces the temporary-storage bound. The
-/// bound is only as strong as this type, so there must be exactly one of it:
-/// two implementations can drift, and the weaker one silently becomes the
-/// real limit.
-///
-/// Placing this writer *underneath* a compressing encoder is what lets a
-/// stream codec keep the reserve-before-write invariant. The encoder hands
-/// its compressed bytes here before they reach the file, so there is no
-/// window in which unreserved bytes exist on disk.
+/// Place this writer underneath any compressing encoder so compressed bytes
+/// are reserved before reaching disk.
 #[derive(Debug)]
 pub struct BudgetedWriter<W> {
     inner: W,
@@ -719,24 +708,18 @@ fn add_total_run_bytes(metrics: &mut SpillMetrics, bytes: u64) -> io::Result<()>
     Ok(())
 }
 
-/// A `finish` failure, carrying the budget snapshot taken *before* the run's
-/// reservation was released.
-///
-/// `RunWriter::finish` consumes the writer, so any early return drops the
-/// `TempReservation` and credits its bytes back to the budget. A caller that
-/// snapshotted afterwards would report post-drop usage for the failure. This
-/// type preserves the pre-drop evidence that [`SpillOperationError`] promises.
+/// Error from `RunWriter::finish` paired with the budget snapshot taken
+/// before the run's `TempReservation` drops.
 #[derive(Debug)]
 struct RunFinishFailure {
     source: io::Error,
     budget: TempBudgetSnapshot,
 }
 
-/// Reads one sorted run, carrying the identity needed to locate a decode
-/// failure. `byte_offset` is an offset within the **decoded** record stream,
-/// not the compressed file: a compressed offset would not locate a record.
+/// Reads one sorted run. `byte_offset` tracks the offset in the decoded
+/// record stream rather than the compressed file.
 ///
-/// No `Debug` derive: `zstd::stream::read::Decoder` does not implement it.
+/// `Debug` is omitted because `zstd::stream::read::Decoder` does not implement it.
 struct RunReader {
     reader: BufReader<zstd::stream::read::Decoder<'static, BufReader<File>>>,
     id: u64,
@@ -884,13 +867,9 @@ impl RunWriter {
         metrics: &mut SpillMetrics,
         level: u32,
     ) -> Result<RunFile, RunFinishFailure> {
-        // The frame epilogue is charged like any other byte, so this can fail
-        // with StorageFull after every record was already accepted.
-        //
-        // `Encoder::finish` is `try_finish().map_err(|(_, err)| err)` — it
-        // DISCARDS the encoder on error, dropping the BudgetedWriter and its
-        // reservation and crediting the budget before we can snapshot it.
-        // `try_finish` hands the encoder back, so the snapshot is pre-drop.
+        // Use `try_finish` rather than `finish` so the encoder and its
+        // `TempReservation` remain alive until `budget.snapshot()` runs;
+        // `finish` drops them on error before returning.
         let budgeted = match self.encoder.try_finish() {
             Ok(budgeted) => budgeted,
             Err((encoder, source)) => {
@@ -976,12 +955,10 @@ where
         self.counts.snapshot()
     }
 
-    /// The next record in sorted order, or `None` at the end of the stream.
+    /// Returns the next record in sorted order, or `None` at end of stream.
     ///
-    /// A drain over a container that never spilled has no reader: it pops the
-    /// resident buffer directly, in the same order, releasing each entry's
-    /// memory as it goes — which is what keeps the ordering phase's transient
-    /// footprint at one buffer rather than two.
+    /// When the container never spilled, entries are popped directly from the
+    /// resident `BTreeMap` so memory is released incrementally.
     pub fn next_entry(&mut self) -> io::Result<Option<(K, usize)>> {
         let Some(reader) = self.reader.as_mut() else {
             return Ok(self.counts.pending.pop_first());
@@ -1088,13 +1065,10 @@ where
         Ok(())
     }
 
-    /// [`Self::add`] for a policy bounded by key count alone.
+    /// Key-count-only path for [`Self::add`] when `max_pending_bytes == usize::MAX`.
     ///
-    /// The general path flushes *before* inserting a key that would exceed the
-    /// cap; this one flushes after. The runs are the same either way, because
-    /// the trailing check fires at exactly `max_pending_keys` and so the buffer
-    /// never grows past it — `pre_insert_and_post_insert_flush_produce_equal_runs`
-    /// pins that.
+    /// Flushes immediately upon reaching `max_pending_keys`, producing the same
+    /// run boundaries as the pre-insert check in [`Self::add`].
     fn add_key_bounded(&mut self, key: K, count: usize) -> io::Result<()> {
         let pending = self.pending.entry(key).or_insert(0);
         let current = *pending;
@@ -1189,9 +1163,6 @@ where
         &mut self,
         mut visitor: impl FnMut(&K, usize) -> Result<(), E>,
     ) -> Result<(), SpillVisitError<E>> {
-        // Nothing ever spilled: the resident buffer already is the sorted
-        // stream, and writing it out to read it straight back would round the
-        // records through the codec and the disk for nothing.
         if self.runs.is_empty() {
             for (key, count) in &self.pending {
                 visitor(key, *count).map_err(SpillVisitError::Visitor)?;
@@ -1245,16 +1216,9 @@ where
         Ok(())
     }
 
-    /// Converts into a pull-style consumer of the same stream
-    /// [`Self::visit_sorted`] would push.
-    ///
-    /// A caller merging several containers' streams needs one record in hand
-    /// per container, which a push visitor cannot give it. Draining compacts
-    /// to a single run exactly as a visit does, so the records and their
-    /// order are identical to a visit's.
+    /// Converts into a pull-style reader over the same sorted stream that
+    /// [`Self::visit_sorted`] visits, compacting spilled runs to a single run.
     pub fn into_sorted_drain(mut self) -> io::Result<SortedDrain<K>> {
-        // Nothing ever spilled: drain the resident buffer directly (see
-        // [`SortedDrain::next_entry`]), skipping the codec and the disk.
         if self.runs.is_empty() {
             return Ok(SortedDrain {
                 counts: self,
@@ -1281,17 +1245,11 @@ where
         })
     }
 
-    /// Estimates **uncompressed resident** bytes, for the pending-flush
-    /// threshold only.
+    /// Estimates uncompressed resident bytes for the pending-flush threshold.
     ///
-    /// This is unrelated to `initial_run_bytes_written` and
-    /// `total_run_bytes_written`, which count **compressed stored** bytes:
-    /// this one measures a key that is still resident, those measure records
-    /// already through the run codec and zstd. Do not compare them.
-    ///
-    /// Only a byte-capped policy calls this. [`Self::add`] takes a path that
-    /// skips it entirely when `max_pending_bytes` is `usize::MAX`, because an
-    /// uncapped policy cannot act on the answer.
+    /// Do not compare this estimate with `initial_run_bytes_written` or
+    /// `total_run_bytes_written`, which measure zstd-compressed bytes on disk.
+    /// Skipped by [`Self::add`] when `max_pending_bytes == usize::MAX`.
     fn estimate_pending_key_bytes(key: &K) -> io::Result<usize> {
         let mut size = EncodedSize(0);
         rmp_serde::encode::write(&mut size, key).map_err(|source| {
@@ -1619,11 +1577,6 @@ mod tests {
 
     #[test]
     fn estimation_and_record_encode_failures_have_typed_codec_operations() {
-        // `EstimateKey` is reachable only under a byte cap, because only a byte
-        // cap estimates. Under the key-bounded policy every production caller
-        // builds, the same unserializable key surfaces as `EncodeRecord` at the
-        // flush instead — later, but with the same typed operation and the same
-        // run identity a caller needs to locate it.
         let budget = Arc::new(TempBudget::new(1 << 20));
         let mut estimate = SortedRunCounts::with_policy(
             SpillPolicy {
@@ -1640,8 +1593,7 @@ mod tests {
             SpillCodecOperation::EstimateKey
         );
 
-        // Byte-capped: the estimate consumes the first serialization, so the
-        // second one — the flush encode — is the one that fails.
+        // Estimation consumes serialization 0, so serialization 1 fails during flush.
         let mut encode = SortedRunCounts::with_policy(
             SpillPolicy {
                 max_pending_bytes: 1 << 20,
@@ -1657,8 +1609,7 @@ mod tests {
             SpillCodecOperation::EncodeRecord
         );
 
-        // Key-bounded: no estimate, so the flush encode is the *first*
-        // serialization the key ever sees.
+        // Key-bounded policies skip estimation, so serialization 0 fails during flush.
         let mut uncapped = SortedRunCounts::with_policy(
             SpillPolicy {
                 max_pending_bytes: usize::MAX,
@@ -1702,16 +1653,8 @@ mod tests {
 
     #[test]
     fn failed_record_write_does_not_advance_completed_counters() {
-        // Retargeted twice. Originally this drove the deleted `write_record`
-        // free function through an injected always-failing writer. It now
-        // drives `RunWriter::push`, which owns the same ordering: the record
-        // counter advances only after `write_all` returns successfully.
-        //
-        // A single small record cannot fail under a stream codec — the
-        // encoder buffers it and no byte reaches the budget — so the failure
-        // is provoked directly when a block is emitted under a tight budget.
-        // The counter must then equal exactly the
-        // number of pushes that succeeded, never one more.
+        // zstd buffers small writes internally; push enough records under a
+        // 1 KiB budget to force a compressed block write that overflows it.
         let directory = TempDir::new().unwrap();
         let budget = Arc::new(TempBudget::new(1024));
         let mut writer = RunWriter::create(&directory, &budget).unwrap();

@@ -68,28 +68,14 @@ pub(super) fn compile_assertions_for<'a>(
         }
     }
 
-    // Anchor recognizers are interned here rather than minted as definitions,
-    // because an anchor is a position and never a record. Sharing the assertion
-    // catalog gives them compiled predicates, dependency rows for any nested
-    // lookaround, and — the reason this cannot be skipped — a place in the
-    // assertion contribution to `CompiledCatalog::from_parts`, which unions
-    // over *installed programs* alongside the recognition NFA, the capture plans
-    // and the span-equality plans. A fragment named only by an `anchor:`
-    // declaration is referenced by no pattern, so without this it reaches
-    // neither the NFA nor the projection, and its attributes would be absent
-    // from the cache at the moment the anchor is evaluated.
+    // Intern anchor recognizers in the assertion catalog rather than as emitter
+    // definitions so their required attributes are included in
+    // `CompiledCatalog::from_parts` even when no pattern references the exclude fragment.
     let mut anchor_programs = BTreeMap::new();
     for (anchor, exclude) in anchors {
         let definition = &bound.definitions[exclude.index()];
         let id = compiler.intern_program(
-            // Semantic, not an artifact of how the anchor pass happens to
-            // iterate: the exclude must match *forward* from a candidate
-            // boundary to the sentence end, since the anchor is the earliest `b`
-            // whose `b..len` the fragment recognizes. That is a `followed_by`
-            // fact by definition, independent of evaluator traversal. It also
-            // decides whether the
-            // exclude shares a program with a `followed_by` body or a
-            // `preceded_by` one.
+            // Match forward from the candidate boundary to sentence end (`b..len`).
             LookDirection::FollowedBy,
             None,
             None,
@@ -138,7 +124,6 @@ impl Compiler<'_> {
                 {
                     return Ok(());
                 }
-                // Walks the body itself, with `nested` true — see its doc.
                 let program = self.intern_program(
                     lookaround.direction,
                     lookaround.scope.as_ref(),
@@ -174,7 +159,7 @@ impl Compiler<'_> {
             BoundExpr::Definition { id, .. } => self.collect(
                 self.bound.definitions[id.index()]
                     .expr()
-                    .expect("lexicon references are refused"),
+                    .expect("lexicon references are rejected"),
                 nested,
             )?,
             BoundExpr::Token(_)
@@ -185,23 +170,12 @@ impl Compiler<'_> {
         Ok(())
     }
 
-    /// The program recognizing `body` in `direction`, compiling it if new.
+    /// Interns the program recognizing `body` in `direction`, keyed by
+    /// `(direction, scope, skip_reach, body)` (excluding `span`).
     ///
-    /// Keyed by `(direction, body)` rather than by span, so that two expressions
-    /// that mean the same thing share one program however they were written —
-    /// an anchor's `exclude` fragment and a lookaround body over that same
-    /// fragment intern to a single entry. `span` is the site to blame in a
-    /// limits diagnostic, and is excluded from the key.
-    ///
-    /// `body` is walked with `nested = true` first, and here rather than at each
-    /// call site. Anything interned *is* an assertion body, where the
-    /// specialized single-token `preceded_by` lowering is unavailable and a
-    /// lookaround has to be addressed by occurrence; a caller that skipped the
-    /// walk would leave [`AutomatonBuilder::compile`] looking up an occurrence
-    /// that was never created, aborting the process on a valid catalog. Holding
-    /// it here makes that unstatable rather than merely stated. It is idempotent
-    /// — `collect` returns early on an already-registered bound site — and it runs
-    /// before the key check because a cache hit must not be able to skip it.
+    /// Runs `collect(body, true)` before the cache lookup so nested lookarounds
+    /// inside `body` are always registered as occurrences before
+    /// [`AutomatonBuilder::compile`] runs.
     fn intern_program(
         &mut self,
         direction: LookDirection,
@@ -228,19 +202,8 @@ impl Compiler<'_> {
             Some(scope) => self.scoped_reach(scope, skip_reach, body, span)?,
         };
 
-        // A top-level alternation is the union of its branches, and a row is a
-        // set of boundaries, so `row(A | B) == row(A) | row(B)` in either
-        // direction: a body matches at a boundary exactly when some branch
-        // does. Interning each branch separately and unioning them is what
-        // makes that identity pay, because the key above is the *whole* body —
-        // five cumulative bodies `A`, `A | B`, ... `A | B | C | D | E` share no
-        // key and so swept the same branches fifteen times between them.
-        //
-        // Unconditional rather than conditioned on a branch already being
-        // interned. That test would be order-dependent — it holds for the
-        // catalog that motivated this and not for the same catalog written in
-        // the other order — and an order-dependent compilation is a worse thing
-        // to own than the one union it would save.
+        // Intern each branch of a top-level alternation separately and union
+        // their boundary rows so shared branches are evaluated once.
         if let BoundExpr::Alternation(children) = body
             && children.len() > 1
         {
@@ -279,27 +242,13 @@ impl Compiler<'_> {
         Ok(id)
     }
 
-    /// The program recognizing `children` unioned, in `direction`.
+    /// Interns each branch of `children` and builds a union program whose
+    /// `dependencies` and `union_members` list the branch programs.
     ///
-    /// Each branch is interned as a program of its own; the union reads their
-    /// rows rather than sweeping the sentence again. The members become this
-    /// program's dependencies, which is what makes `ensure` materialize every
-    /// one of them first.
-    ///
-    /// The synthesized occurrences are always [`LookPolarity::Positive`] and
-    /// are omitted from `occurrence_by_site`. Polarity stays on the
-    /// occurrence the author wrote: negating the union is `not (A or B)`, and
-    /// negating each member first would compute `(not A) or (not B)`.
-    ///
-    /// Note that the automaton built below is **not executed**. The matcher's
-    /// `evaluate` short-circuits on `union_members` and `or`s the members'
-    /// rows, so these two states, the `Fact` edge per member and the
-    /// occurrences behind them are the declarative statement of what the row
-    /// means rather than the path that computes it. The short circuit therefore
-    /// makes the synthesized polarity runtime-unobservable, but it must still
-    /// describe the same semantics. Building it also costs a `CompiledAssertionAutomaton`
-    /// per union that nothing sweeps; removing it would move the compiler-stats
-    /// fingerprint and the transition pin, so it is a change of its own.
+    /// Synthesized branch occurrences use [`LookPolarity::Positive`] so outer
+    /// negation applies once to the union (`not (A or B)`). The matcher
+    /// short-circuits on `union_members` and ORs branch rows directly rather
+    /// than executing the synthesized `Fact`-edge automaton.
     fn intern_union(
         &mut self,
         direction: LookDirection,
@@ -310,23 +259,19 @@ impl Compiler<'_> {
         children: &[BoundExpr],
         span: SourceSpan,
     ) -> Result<AssertionProgramId, CompileError> {
-        // The union is charged as a source node. Otherwise splitting an
-        // alternation body would lower a catalog's expansion work, and a source
-        // that exceeded the limits could begin to compile.
+        // Charge the union itself so splitting an alternation does not lower expansion work.
         self.charge_expansion(span)?;
 
         let mut members = BTreeSet::new();
         let mut facts = Vec::with_capacity(children.len());
         for child in children {
-            // Interned by the definition's *own* expression, not by the
-            // reference. `BoundExpr::Definition` carries the span of the site
-            // that wrote it and derives `PartialEq`, so `@A` here and `@A` one
-            // line down are unequal and would intern as two programs.
+            // Intern the referenced definition's expression rather than the `Definition`
+            // node, whose call-site span would prevent deduplication.
             let bound = self.bound;
             let body = match child {
                 BoundExpr::Definition { id, .. } => bound.definitions[id.index()]
                     .expr()
-                    .expect("lexicon references are refused"),
+                    .expect("lexicon references are rejected"),
                 other => other,
             };
             let program = self.intern_program(direction, scope, skip_reach, body, span)?;
@@ -361,10 +306,6 @@ impl Compiler<'_> {
 
         let dependencies: Box<[AssertionProgramId]> = members.into_iter().collect();
         let union_members = dependencies.clone();
-        // Empty by construction: `required_attributes` reads consume and
-        // previous-token edges, and a union has neither. Each branch charges
-        // its own, and `CompiledCatalog::from_parts` unions over installed
-        // programs — so nothing is lost by this one contributing none.
         let required_attributes = required_attributes(&automaton);
         self.charge_program(span, &dependencies, &required_attributes)?;
         let id = AssertionProgramId::new(self.programs.len());
@@ -626,11 +567,6 @@ impl AutomatonBuilder<'_, '_> {
                     .compiler
                     .occurrence_by_site
                     .get(&std::ptr::from_ref(lookaround))
-                    // Established by `Compiler::collect`, which registers an
-                    // occurrence for every lookaround reached with `nested`
-                    // true. Keep the two in step: when `collect` declined to
-                    // register the specialized single-token `preceded_by`, this
-                    // aborted the process on valid input instead of compiling.
                     .expect("nested lookaround is registered by collect(.., nested = true)");
                 let dependency = self.compiler.occurrences[occurrence.index()].program;
                 self.dependencies.insert(dependency);
@@ -666,7 +602,7 @@ impl AutomatonBuilder<'_, '_> {
             BoundExpr::Definition { id, .. } => self.compile(
                 self.compiler.bound.definitions[id.index()]
                     .expr()
-                    .expect("lexicon references are refused"),
+                    .expect("lexicon references are rejected"),
             )?,
             BoundExpr::Capture { span, .. } => {
                 return Err(self.compiler.diagnostic(

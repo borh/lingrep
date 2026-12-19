@@ -103,8 +103,7 @@ impl CharSpan {
         (spans.len() == word_count).then_some(spans)
     }
 
-    /// The span covering both operands, used to widen a token span to a
-    /// record or capture span.
+    /// Returns the smallest span covering both `self` and `other`.
     #[must_use]
     pub const fn join(self, other: Self) -> Self {
         Self {
@@ -133,16 +132,7 @@ pub trait TokenSequence {
 
     fn len(&self) -> usize;
 
-    /// This token's sentence-relative code-point span, when the source
-    /// supplies one.
-    ///
-    /// Defaulted to `None` so a sequence that cannot answer says so rather
-    /// than inventing a position. That is the whole contract: an offset that
-    /// is absent is recoverable by a consumer, and one that is wrong points
-    /// confidently at the wrong characters. Reconstructing offsets from token
-    /// lengths outside the engine is exactly the wrong answer this exists to
-    /// replace — it cannot see `SpaceAfter=No`, and it silently disagrees with
-    /// the sentence text wherever the two differ.
+    /// Returns the token's sentence-relative code-point span, or `None` when the source supplies no offsets.
     fn char_span(&self, _token: usize) -> Option<CharSpan> {
         None
     }

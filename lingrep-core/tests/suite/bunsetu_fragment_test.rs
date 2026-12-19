@@ -1,6 +1,5 @@
-//! The bunsetu definitions in the CLI guide's spaCy adapter section, read from
-//! the guide and run over GiNZA's `BunsetuBILabel` values for the sentence the
-//! guide describes.
+//! Tests for the bunsetu definitions embedded in `docs/cli-usage-guide.md` and
+//! for sentence span constraints.
 
 use crate::support::matched;
 use lingrep_core::fsm::{CompileLimits, PatternSource, compile_catalog};
@@ -10,7 +9,6 @@ use lingrep_core::token_match::{
 
 const GUIDE: &str = include_str!("../../../docs/cli-usage-guide.md");
 
-/// The fenced `pattern` block that defines `BUNSETU`.
 fn guide_catalog() -> String {
     let (_, block) = GUIDE
         .split_once("```pattern\nfragment BUNSETU")
@@ -65,7 +63,9 @@ fn the_guide_bunsetu_definitions_match_ginza_bunsetu_labels() {
         let tokens =
             BoundTokenSentence::from_projected_values(bound.projection(), sentence.len(), values)
                 .expect("the values follow the projection");
-        bound.find_matches(&tokens).expect("schemas agree")
+        bound
+            .find_matches(&tokens)
+            .expect("projection matches schema")
     };
 
     // 猫が|庭で|寝ている。 as `ginza -f conllu` labels it.
@@ -276,9 +276,6 @@ fn span_annotations_filter_candidates_before_longest_selection() {
     );
 }
 
-/// Matches `source` over 200 tokens under a right-branching chain as deep as
-/// the sentence, like a long treebank sentence: span `i` covers `[i, 200)`, is
-/// governed by span `i - 1`, and carries `features(i)`.
 fn match_deep_chain(
     source: &str,
     features: impl Fn(usize) -> Vec<String>,
@@ -324,7 +321,6 @@ fn match_deep_chain(
 
 #[test]
 fn span_path_work_per_candidate_scales_with_spans_satisfying_its_metadata() {
-    // Every token pair is a candidate; only spans 149 and 150 carry metadata.
     let matches = match_deep_chain(
         r#"edge := (?<g> []) []* (?<d> [])
              where span(phrase, $g.inside[feature="g"] -> $d.inside[feature="d"])."#,

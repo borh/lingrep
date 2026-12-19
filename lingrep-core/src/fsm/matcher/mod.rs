@@ -29,7 +29,6 @@ pub(crate) mod spawn_dispatch;
 /// Non-cryptographic hashing for numeric matcher keys and fixed catalog indexes.
 pub(crate) type FastBuild = std::hash::BuildHasherDefault<rustc_hash::FxHasher>;
 
-// Re-export public API
 pub use contract::{canonical_matches, canonicalize_matches};
 
 #[cfg(feature = "bench-instrumentation")]
@@ -51,23 +50,9 @@ pub use spawn_candidate_metrics::{
     SpawnCandidateShapeEffect, SpawnPredicateShapeMetric, SpawnSafeAtomMetric,
 };
 
-// Re-export the pool-release hook for external use if needed
 pub use pool::clear_pools;
 
-/// A catalog declaring one anchor, whose `exclude` strips a trailing
-/// punctuation run.
-///
-/// Shared by the `assertion` and `compiled` test modules, which vary it in
-/// opposite directions: one guards the `exclude` with a lookaround, the other
-/// adds one to the pattern.
-///
-/// Duplicates the integration suite's `policy_helpers::PUNCT_ANCHOR` because
-/// [`assertion::AssertionSession`] and [`assertion::AssertionProgramId`] are
-/// `pub(crate)` and tests using this cannot live in the integration suite.
-/// The `max_nesting:` claim is mandatory for declared anchors, so the fixture
-/// must carry one.
-/// The claim itself is executed by the suite's copy, in `anchor_claim_test`;
-/// nothing here has a dictionary.
+/// Test catalog declaring a `propositional_end` anchor that excludes trailing punctuation.
 #[cfg(test)]
 pub(crate) const PUNCT_ANCHOR: &str = concat!(
     "anchor: {name: \"propositional_end\", exclude: \"TRAILING_APPARATUS\"}\n",
@@ -80,12 +65,7 @@ pub(crate) const PUNCT_ANCHOR: &str = concat!(
     "end\n",
 );
 
-/// The compiled matcher for a test catalog expected to compile.
-///
-/// `name` is the source label a diagnostic quotes. It is a parameter rather
-/// than a constant because this helper is shared: labelling every catalog
-/// `anchor.lx` was honest while this was one module's inline fixture builder,
-/// and would misattribute the moment a test here compiled anything else.
+/// Compiles a test catalog under source label `name`, panicking on compile errors.
 #[cfg(test)]
 pub(crate) fn compile_for_test(name: &str, source: &str) -> CompiledCatalog {
     crate::fsm::compile_catalog(

@@ -1,4 +1,4 @@
-//! `@section` predicates: parsing, refusals, and the two-pass evaluator.
+//! `@section` predicates: parsing, validation errors, and two-pass evaluation.
 
 use std::collections::BTreeSet;
 
@@ -47,52 +47,48 @@ fn a_metadata_only_clause_names_no_sections() {
 }
 
 #[test]
-fn ordered_and_containment_operators_are_refused_on_section() {
+fn ordered_and_containment_operators_are_rejected_on_section() {
     for source in [
         "@section > methods",
         "@section <= methods",
         "@section contains methods",
         "@section not contains methods",
     ] {
-        let error = ScopeClause::parse(source).expect_err("expected a refusal");
+        let error = ScopeClause::parse(source).expect_err("expected a parse error");
         assert!(
             error.message.contains("`=`, `!=`, `in` or `not in`"),
-            "message did not name the available operators: {}",
+            "message did not list the available operators: {}",
             error.message
         );
     }
 }
 
 #[test]
-fn an_unknown_structural_fact_names_the_known_ones() {
-    let error = ScopeClause::parse("@paragraph_initial = true").expect_err("expected a refusal");
+fn an_unknown_structural_fact_lists_the_known_ones() {
+    let error =
+        ScopeClause::parse("@paragraph_initial = true").expect_err("expected a parse error");
     assert!(
         error.message.contains("@section"),
-        "message did not name the known facts: {}",
+        "message did not list the known facts: {}",
         error.message
     );
     assert_eq!(error.byte_range, 0.."@paragraph_initial".len());
 }
 
-/// The sigil exists so a metadata key spelled `section` stays reachable. This
-/// is the property the whole spelling decision was made for.
 #[test]
 fn a_metadata_key_named_section_is_still_queryable() {
     let clause = ScopeClause::parse("@document.section = methods").expect("clause parses");
     assert!(!clause.names_sections());
 }
 
-/// A quoted `"@section"` is a value, not the sigil.
 #[test]
 fn a_quoted_at_section_is_an_ordinary_value() {
     let clause = ScopeClause::parse(r#"@document.topic = "@section""#).expect("clause parses");
     assert!(!clause.names_sections());
 }
 
-/// The property the whole two-pass split exists for: a clause naming no
-/// sections is *always* decided, so it never reaches per-sentence evaluation.
 #[test]
-fn a_metadata_only_clause_is_always_decided() {
+fn a_metadata_only_clause_resolves_at_document_pass() {
     let clause = ScopeClause::parse("@document.year >= 2010").expect("parses");
     assert_eq!(
         clause.evaluate_document(&metadata(serde_json::json!({"year": "2013"}))),
@@ -117,10 +113,8 @@ fn a_section_clause_defers_to_sentences() {
     );
 }
 
-/// A conjunction whose metadata half is already false is decided without
-/// looking at a single label — the document skip survives section scope.
 #[test]
-fn a_false_metadata_conjunct_decides_a_section_clause() {
+fn a_false_metadata_conjunct_resolves_a_section_clause() {
     let clause = ScopeClause::parse("@document.year >= 2010 & @section = methods").expect("parses");
     assert_eq!(
         clause.evaluate_document(&metadata(serde_json::json!({"year": "2005"}))),
@@ -132,9 +126,8 @@ fn a_false_metadata_conjunct_decides_a_section_clause() {
     );
 }
 
-/// A missing field decides a conjunction too, and keeps its own reason.
 #[test]
-fn a_missing_field_decides_a_section_conjunction_and_keeps_its_reason() {
+fn a_missing_field_resolves_a_section_conjunction_with_missing_field_reason() {
     let clause = ScopeClause::parse("@document.year >= 2010 & @section = methods").expect("parses");
     assert_eq!(
         clause.evaluate_document(&metadata(serde_json::json!({"title": "no year"}))),
@@ -142,10 +135,8 @@ fn a_missing_field_decides_a_section_conjunction_and_keeps_its_reason() {
     );
 }
 
-/// A disjunction whose metadata half is true is decided *admitted*, so its
-/// sentences are never evaluated.
 #[test]
-fn a_true_metadata_disjunct_decides_a_section_clause() {
+fn a_true_metadata_disjunct_admits_a_section_clause() {
     let clause =
         ScopeClause::parse("(@document.year >= 2010 | @section = methods)").expect("parses");
     assert_eq!(
@@ -185,9 +176,6 @@ fn section_membership_evaluates_against_active_labels() {
     }
 }
 
-/// A section predicate is two-valued: it can only ever produce `Predicate`.
-/// The other two reasons are properties of a metadata *value*, and a label set
-/// is neither absent nor ill-shaped.
 #[test]
 fn a_failing_section_predicate_reports_predicate_and_nothing_else() {
     let clause = ScopeClause::parse("@section in {methods}").expect("parses");
@@ -202,9 +190,6 @@ fn a_failing_section_predicate_reports_predicate_and_nothing_else() {
     );
 }
 
-/// Reason precedence stays order-independent once section leaves are in the
-/// tree: the reported reason is the first *unmet* leaf in source order, and a
-/// section leaf is never unmet, so it cannot displace a metadata reason.
 #[test]
 fn a_section_leaf_never_displaces_a_metadata_reason() {
     let both = metadata(serde_json::json!({"pages": "47-56"}));
@@ -289,8 +274,6 @@ fn a_section_clause_selects_sentences_within_one_document() {
     assert_eq!(counts.sentences.excluded_shape_mismatch, 0);
 }
 
-/// Direct-input ordinals compact, so a section-excluded sentence leaves no gap,
-/// matching metadata-based exclusion.
 #[test]
 fn section_exclusion_compacts_direct_ordinals() {
     let events = document(
@@ -311,8 +294,6 @@ fn section_exclusion_compacts_direct_ordinals() {
     assert_eq!(ordinals, vec![0, 1]);
 }
 
-/// The document grain and the sentence grain can diverge, and the
-/// report records both counts independently without reconciling them.
 #[test]
 fn a_document_can_be_admitted_with_no_admitted_sentences() {
     let events = document("2013", &[("猫が鳥", &["references"])]);
@@ -324,8 +305,6 @@ fn a_document_can_be_admitted_with_no_admitted_sentences() {
     assert_eq!(counts.sentences.excluded_by_predicate, 1);
 }
 
-/// The metadata half still decides whole documents, so a section clause does
-/// not force per-sentence work on documents the metadata already excluded.
 #[test]
 fn a_metadata_excluded_document_keeps_its_own_reason_under_a_section_clause() {
     let events = document("2005", &[("猫が鳥", &["methods"])]);

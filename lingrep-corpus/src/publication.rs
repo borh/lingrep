@@ -254,13 +254,7 @@ pub(crate) fn reclaim_orphaned_staging(parent: &Path, name: &str) {
     }
 }
 
-/// Whether the process that a staging name without a lock file records is not
-/// running on this host.
-///
-/// A build holds its lock file for as long as its staging directory exists, so
-/// a directory without one belongs to no running build of this format. The
-/// process check covers a build by a release before 0.8.0, which wrote no lock
-/// file, on this host.
+// Pre-0.8.0 builds wrote staging directories without a lock file; probe their recorded PID.
 #[cfg(unix)]
 fn unlocked_owner_is_gone(suffix: &str) -> bool {
     use rustix::io::Errno;
@@ -279,8 +273,8 @@ fn unlocked_owner_is_gone(_suffix: &str) -> bool {
     false
 }
 
-/// Returns an exclusive lock on the file at `lock_path` if it records
-/// `host` and still names the same file. The returned file holds the lock.
+/// Acquires an exclusive lock on `lock_path` if it still points to the opened
+/// file and contains `host`.
 fn lock_if_abandoned(lock_path: &Path, host: &[u8]) -> Option<File> {
     let mut file =
         crate::artifact::open_regular(File::options().read(true).write(true), lock_path).ok()?;
@@ -300,10 +294,10 @@ fn lock_if_abandoned(lock_path: &Path, host: &[u8]) -> Option<File> {
 pub enum StagingStatus {
     /// A process holds the lock file's exclusive lock.
     Live,
-    /// The build that created it has stopped: the lock file records this
-    /// host and its lock is free, or there is no lock file and the process the
-    /// staging name records is not running on this host. The next build of
-    /// the same name on this host removes it.
+    /// The build that created the staging directory has stopped: either the
+    /// lock file records this host and its lock is free, or no lock file exists
+    /// and the PID encoded in the staging name is not running on this host. The
+    /// next build of the same name on this host removes it.
     Abandoned,
     /// Neither: the lock file records another or no host name, or it is
     /// missing and the recorded process is running or cannot be probed.
@@ -313,7 +307,7 @@ pub enum StagingStatus {
 /// A staging directory or lock file left beside a destination.
 #[derive(Clone, Debug)]
 pub struct StagingLeftover {
-    /// The file name the staging directory would have been published under.
+    /// Target file name under which the staging directory would be published.
     pub published_name: String,
     pub staging: Option<PathBuf>,
     pub lock: Option<PathBuf>,
@@ -476,8 +470,6 @@ impl StagingDirectory {
         Ok(bytes)
     }
 
-    /// Creates a new, uniquely named staging directory under `parent` for `name`,
-    /// retrying with a monotonic sequence counter if a candidate name already exists.
     pub(crate) fn create(parent: &Path, name: &str) -> io::Result<Self> {
         reclaim_orphaned_staging(parent, name);
         for _ in 0..1024 {
@@ -670,9 +662,6 @@ mod tests {
 
     fn build_config() -> BuildConfig {
         BuildConfig {
-            // The fixture descriptor carries this build's own storage schema:
-            // publication validates by opening what it wrote, and an artifact
-            // recording a featurization no build produces cannot open.
             analysis: AnalysisInputs::new(
                 ReaderIdentity::from_bytes([1; 32]),
                 AdmissionIdentity::from_bytes([2; 32]),
@@ -771,7 +760,6 @@ mod tests {
             .unwrap();
     }
 
-    /// Paths under `directory` that this process holds as a file descriptor or a mapping.
     #[cfg(target_os = "linux")]
     fn held_paths_under(directory: &Path) -> Vec<PathBuf> {
         let mut held = std::fs::read_dir("/proc/self/fd")
@@ -806,9 +794,9 @@ mod tests {
 
         fn rename_noreplace(&self, from: &Path, to: &Path) -> std::io::Result<()> {
             let held = held_paths_under(from);
-            let refuse = !held.is_empty();
+            let reject = !held.is_empty();
             *self.held_at_rename.lock().unwrap() = Some(held);
-            if refuse {
+            if reject {
                 return Err(std::io::Error::from_raw_os_error(libc::EACCES));
             }
             crate::fs_capability::rename_noreplace(from, to)
@@ -896,8 +884,6 @@ mod tests {
 
     #[tokio::test]
     async fn an_unsupported_errno_from_the_rename_is_reported_as_unsupported_publication() {
-        // Driven by the production set so a platform that adds an errno — macOS
-        // adds ENOTSUP — is covered without restating the list.
         for &errno in UNSUPPORTED_RENAME_ERRNOS {
             let directory = tempfile::tempdir().unwrap();
             let destination = directory.path().join("science.lingcorpus");
@@ -928,7 +914,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_failed_rename_names_the_staging_directory_and_the_destination() {
+    async fn a_failed_rename_reports_the_staging_directory_and_the_destination() {
         let directory = tempfile::tempdir().unwrap();
         let destination = directory.path().join("science.lingcorpus");
         let mut completed = complete_staging(&destination);
@@ -949,7 +935,6 @@ mod tests {
         assert!(!destination.exists());
     }
 
-    /// The errno of `error` or of the I/O error it names a path for.
     fn os_error(error: &std::io::Error) -> Option<i32> {
         error.raw_os_error().or_else(|| {
             std::error::Error::source(error)?
@@ -958,7 +943,6 @@ mod tests {
         })
     }
 
-    /// Publication operations whose no-replace rename runs through the seam with `faults`.
     struct FaultedOps(Faults);
 
     impl PublicationOps for FaultedOps {
@@ -1099,8 +1083,6 @@ mod tests {
         (staging, lock)
     }
 
-    /// A staging directory without a lock file, named for a process that has
-    /// exited.
     fn unlocked_leftover_of_an_exited_process(parent: &Path) -> PathBuf {
         let mut child = std::process::Command::new(std::env::current_exe().unwrap())
             .arg("--list")
@@ -1155,8 +1137,6 @@ mod tests {
             .unwrap();
     }
 
-    /// The leftover report classifies with the reclaim's own criteria and
-    /// removes nothing.
     #[tokio::test]
     async fn staging_leftovers_classify_each_lock_without_removing_anything() {
         let directory = tempfile::tempdir().unwrap();

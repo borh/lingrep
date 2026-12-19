@@ -50,8 +50,8 @@ language reference.
   prepared artifact. Add `--cache` to build and reuse one.
 - Human-readable output is the default. Use `--json` or a command's supported
   `--tsv` mode for versioned machine output.
-- Omitting a corpus root is an error; pass `-` explicitly for stdin.
-- Queries using `--corpus` with a prepared `.lingcorpus` artifact reject
+- A missing corpus root is an error; pass `-` explicitly for stdin.
+- A query that passes `--corpus` with a prepared `.lingcorpus` artifact rejects
   `--dict-path`, because the artifact already contains analyzed tokens.
 
 Use `ling contracts` to inspect stable machine-output contracts and

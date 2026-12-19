@@ -22,9 +22,7 @@ struct ConlluEvents<R> {
     sentences: super::conllu::Reader<R>,
     projection: crate::token_match::BoundProjection,
     source_name: String,
-    /// Structural events queued ahead of the next reader pull. A `# newdoc`
-    /// boundary closes one document and opens another, which is five events
-    /// for one decoded sentence, so the surplus waits here.
+    /// Structural events queued ahead of the next reader pull.
     pending: VecDeque<CorpusEvent>,
     document_open: bool,
     finished: bool,
@@ -69,9 +67,7 @@ impl<R: BufRead> Iterator for ConlluEvents<R> {
                         }
                     };
                     if !self.document_open {
-                        // The first document opens whether or not the file
-                        // marks it; a leading `# newdoc id` names it rather
-                        // than preceding an empty document.
+                        // A leading `# newdoc id` names the first document rather than opening an empty one before it.
                         let start =
                             self.document_start(newdoc.as_ref().and_then(|b| b.id.as_deref()));
                         self.pending.push_back(start);
@@ -105,8 +101,7 @@ impl<R: BufRead> Iterator for ConlluEvents<R> {
                     if self.document_open {
                         self.document_open = false;
                     } else {
-                        // An empty stream yields one empty document rather
-                        // than no events at all.
+                        // Emit one empty document for an empty stream.
                         self.pending.push_back(self.document_start(None));
                         self.pending.push_back(CorpusEvent::DivisionObservation { kind: "paragraph".into(), observation: super::DivisionObservation::Unavailable { reason: "CoNLL-U paragraph boundaries are not observed by this reader; within-sentence boundaries are unsupported".into() } });
                     }
@@ -487,11 +482,6 @@ where
         InputFormat::Markdown(config) => Box::new(super::markdown_dialect::read_markdown_events(
             reader,
             config,
-            // `None` means the caller has no interest in the labels this stream
-            // observed — a throwaway sink the caller cannot read. The reader
-            // still writes into one so its diagnostics path is uniform; the
-            // caller simply never looks. `Some` is a shared sink the caller
-            // retains a clone of so it survives consuming the iterator.
             diagnostics.unwrap_or_default(),
             source_name,
         )),
@@ -522,7 +512,7 @@ mod tests {
     }
 
     #[test]
-    fn authored_structure_refuses_invalid_identity_parent_and_sentence_ranges() {
+    fn authored_structure_rejects_invalid_identity_parent_and_sentence_ranges() {
         let division = serde_json::json!({"id":"a","kind":"part","start":0,"end":1});
         for divisions in [
             serde_json::json!([division, division]),
@@ -688,9 +678,6 @@ mod tests {
         );
         let events = conllu_events(&input);
 
-        // doc-1 (one sentence), then an unnamed document (two sentences); a
-        // leading newdoc names the first document rather than preceding an
-        // empty one.
         let starts = events
             .iter()
             .filter_map(|event| match event {

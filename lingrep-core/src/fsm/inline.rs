@@ -5,23 +5,16 @@ use tree_sitter_lingrep::LANGUAGE;
 
 use crate::fsm::compiler::source_text::parser_text;
 
-/// Normalize an inline `--pattern` value into a complete lingrep patterns document.
+/// Normalizes an inline `--pattern` value into a complete lingrep patterns document.
 ///
-/// Classification is delegated to the tree-sitter grammar (the single source
-/// of truth). The grammar represents BOTH normal and `fragment` forms as a
-/// single `pattern_definition` node kind (a fragment has a `definition_kind`
-/// child whose text is `"fragment"`); there is no `fragment_definition` kind.
-///
-/// The ORIGINAL input is parsed (not a trimmed copy) so that a valid document
-/// is returned byte-for-byte unchanged (trailing newlines survive). When a
-/// definition-terminator `.` is missing, it is inserted BEFORE trailing
-/// whitespace so the original suffix (newline, comment) survives.
+/// If `input` parses as a top-level definition (normal or `fragment`), returns
+/// `input` unchanged, or inserts a missing `.` terminator before trailing
+/// whitespace so the original suffix survives. Otherwise trims surrounding
+/// whitespace and wraps the body as `inline := <body>.`.
 pub fn normalize_inline_pattern(input: &str) -> String {
     let parser_source = parser_text(input);
     let mut parser = Parser::new();
     let Ok(()) = parser.set_language(&LANGUAGE.into()) else {
-        // Grammar load failure: fall back to the body form so callers still get
-        // a compileable (if wrong) input rather than a panic.
         return wrap_body(input.trim());
     };
     let tree = match parser.parse(parser_source.as_ref(), None) {
@@ -33,8 +26,6 @@ pub fn normalize_inline_pattern(input: &str) -> String {
         if has_missing_dot(tree.root_node()) {
             insert_terminator_before_trailing_ws(input)
         } else {
-            // Valid document: return the ORIGINAL input unchanged so trailing
-            // newlines/whitespace survive (a trimmed copy would drop them).
             input.to_string()
         }
     } else {
@@ -42,14 +33,9 @@ pub fn normalize_inline_pattern(input: &str) -> String {
     }
 }
 
-/// Insert a `.` before trailing whitespace, preserving the original suffix
-/// (newlines, trailing spaces, trailing comments). Operates on the trimmed
-/// end to stay UTF-8-safe at char boundaries.
 fn insert_terminator_before_trailing_ws(input: &str) -> String {
     let end = input.trim_end().len();
     let mut out = String::with_capacity(input.len() + 1);
-    // `trim_end().len()` is the byte length of `input` with trailing whitespace
-    // chars removed, which ends on a char boundary.
     #[expect(
         clippy::string_slice,
         reason = "`trim_end().len()` ends a whole trimmed str, a char boundary"
@@ -59,7 +45,6 @@ fn insert_terminator_before_trailing_ws(input: &str) -> String {
     if !out.ends_with('.') {
         out.push('.');
     }
-    // Same `trim_end().len()` char boundary as `head` above.
     #[expect(
         clippy::string_slice,
         reason = "same `trim_end().len()` char boundary as `head` above"
@@ -79,13 +64,8 @@ fn wrap_body(trimmed: &str) -> String {
     out
 }
 
-/// A document contains a `pattern_definition` as a direct child of
-/// `source_file`. NOTE: both normal and `fragment` forms are
-/// `pattern_definition` (a fragment carries a `definition_kind` child whose
-/// text is `"fragment"`); there is no `fragment_definition` kind, so match
-/// `pattern_definition` only. The metadata block that once nested definitions
-/// under a `begin`…`end` region is gone, and `source_file` is the grammar's
-/// only producer of `pattern_definition`, so a direct-child scan is complete.
+// `tree-sitter-lingrep` emits `pattern_definition` directly under `source_file`
+// for both normal and `fragment` definitions.
 fn has_definition_child(root: Node) -> bool {
     let mut cursor = root.walk();
     root.children(&mut cursor)
@@ -122,9 +102,6 @@ mod normalize_tests {
 
     #[test]
     fn bare_body_with_trailing_newline_is_trimmed_to_body() {
-        // The body branch trims surrounding whitespace before wrapping, so a
-        // trailing newline on a body is dropped (documents preserve it; bodies
-        // do not).
         assert_eq!(
             normalize_inline_pattern("[text=を]\n"),
             "inline := [text=を]."
@@ -141,7 +118,6 @@ mod normalize_tests {
 
     #[test]
     fn full_definition_passes_through_byte_for_byte() {
-        // Valid document: ORIGINAL input returned unchanged (not trimmed).
         assert_eq!(
             normalize_inline_pattern("p := [text=を]."),
             "p := [text=を]."
@@ -150,7 +126,6 @@ mod normalize_tests {
 
     #[test]
     fn full_definition_preserves_trailing_newline() {
-        // Regression: rev 2 trimmed this and dropped the trailing \n.
         assert_eq!(
             normalize_inline_pattern("p := [text=を].\n"),
             "p := [text=を].\n"
@@ -167,7 +142,6 @@ mod normalize_tests {
 
     #[test]
     fn full_definition_missing_terminator_inserts_dot_before_trailing_newline() {
-        // Insertion BEFORE trailing whitespace; newline survives after `.`.
         assert_eq!(
             normalize_inline_pattern("p := [text=を]\n"),
             "p := [text=を].\n"
@@ -176,7 +150,6 @@ mod normalize_tests {
 
     #[test]
     fn fragment_leading_document_is_not_wrapped() {
-        // Real catalog shape (patterns/discourse/sentence-final-expressions.lx:9). Must NOT become `inline := fragment …`.
         let src = "fragment 動詞終止形 := [upos in {VERB, AUX}]+.";
         assert_eq!(normalize_inline_pattern(src), src);
     }
@@ -204,8 +177,6 @@ mod normalize_tests {
 
     #[test]
     fn one_character_definition_name_is_a_document() {
-        // Regression: a hand-rolled `saw_ident` detector skipped the first char
-        // before setting its flag, missing single-char identifiers.
         assert_eq!(
             normalize_inline_pattern("a := [upos=VERB]."),
             "a := [upos=VERB]."
@@ -230,8 +201,6 @@ mod normalize_tests {
 
     #[test]
     fn regex_body_with_an_operator_is_a_body() {
-        // A body containing an attribute operator and `/` but no definition
-        // header. Classification is structural, so the operator is irrelevant.
         assert_eq!(
             normalize_inline_pattern("[text~/^(a)$/]"),
             "inline := [text~/^(a)$/].",
@@ -254,8 +223,6 @@ mod normalize_tests {
 
     #[test]
     fn surrounding_whitespace_trimmed_for_body_only() {
-        // Body branch trims (it constructs `inline := <trimmed>.`); only the
-        // body form trims — documents above preserve surrounding whitespace.
         assert_eq!(
             normalize_inline_pattern("  [text=を]  \n"),
             "inline := [text=を]."

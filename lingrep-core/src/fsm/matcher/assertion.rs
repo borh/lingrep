@@ -116,13 +116,8 @@ pub(crate) struct AssertionProgram {
     pub(crate) automaton: AssertionAutomaton,
     pub(crate) dependencies: Box<[AssertionProgramId]>,
     pub(crate) required_attributes: Box<[AttributeKey]>,
-    /// The programs this one is the union of, when it is one.
-    ///
-    /// Non-empty exactly for a program compiled from a top-level alternation.
-    /// A row is a set of boundaries and alternation is union, so the answer is
-    /// the bitwise `or` of the members' rows and no walk over the sentence can
-    /// tell us anything the members have not already recorded. Empty means the
-    /// automaton is swept, which is every other program.
+    /// Non-empty for top-level alternations, whose boundary row is the bitwise
+    /// union of its members' rows; empty for automaton-swept programs.
     pub(crate) union_members: Box<[AssertionProgramId]>,
 }
 
@@ -259,25 +254,11 @@ struct CompiledConsumeGroup {
     direct_targets: Option<u32>,
 }
 
-/// Consume edges grouped by predicate, for one walk direction.
+/// Consume edges grouped by interned predicate for one walk direction.
 ///
-/// [`AssertionSession::consume`] runs at every token of every sentence, and a
-/// flat edge list made it ask the predicate memo once per *edge* there. The
-/// catalog interns predicates, so a lookaround body that repeats a token test —
-/// which is what a bounded gap compiles to, and why `double-wo`'s largest
-/// program carries sixty consume edges — repeats a `PredicateId` too. Grouping
-/// asks once per distinct predicate instead.
-///
-/// `sources` is `groups.len() * words` and holds, per group, the set of states
-/// its edges leave. A group whose sources are all dead at this boundary is
-/// skipped on a word-wise intersection, so the predicate is never consulted:
-/// the frequent case for a lexically specific test is that nothing is live to
-/// use it.
-///
-/// Two indexes rather than one plus a swap, because a reverse pass walks these
-/// edges backwards and deciding per edge which end is the source — the
-/// `if reversed { (edge.to, edge.from) }` this replaces — is exactly the
-/// per-edge work being removed.
+/// `sources` stores one `words`-wide bitset of source states per group so
+/// [`AssertionSession::consume`] skips predicates whose source states are all
+/// inactive at the current boundary.
 #[derive(Clone, Debug)]
 struct CompiledConsumeIndex {
     groups: Box<[CompiledConsumeGroup]>,
@@ -291,9 +272,6 @@ impl CompiledConsumeIndex {
     const DIRECT_TARGET_MIN_EDGES: usize = 5;
 
     fn build(states: usize, edges: &[CompiledAssertionEdge], reversed: bool) -> Self {
-        // Grouped in order of first appearance, by linear search: an assertion
-        // body carries a handful of distinct predicates, and first-appearance
-        // order keeps the compiled index a readable image of the source.
         let mut grouped: Vec<(PredicateId, Vec<CompiledConsumeEdge>)> = Vec::new();
         for edge in edges {
             let CompiledAssertionEdgeKind::Consume(predicate) = edge.kind else {
@@ -581,13 +559,6 @@ struct BoundaryBits {
 }
 
 impl BoundaryBits {
-    /// Boundaries per word.
-    ///
-    /// One symbol for all four uses. `new` divides by it, `set` and `get`
-    /// address with it, and `first_set` multiplies by it to turn a word index
-    /// back into a boundary — so a literal `64` in any one of them is a silent
-    /// disagreement with the allocation, which nothing about the type would
-    /// report.
     const BITS: usize = u64::BITS as usize;
 
     fn new(len: usize) -> Self {
@@ -606,10 +577,7 @@ impl BoundaryBits {
         index < self.len && self.words[index / Self::BITS] & (1_u64 << (index % Self::BITS)) != 0
     }
 
-    /// Sets every boundary `other` sets.
-    ///
-    /// Both rows are allocated from the same sentence length, so the word
-    /// counts agree and `zip` drops nothing.
+    /// Sets every boundary that `other` sets; both rows must have the same length.
     fn union_with(&mut self, other: &Self) {
         debug_assert_eq!(self.len, other.len);
         for (word, source) in self.words.iter_mut().zip(&other.words) {
@@ -620,7 +588,7 @@ impl BoundaryBits {
     /// The lowest set boundary, or `None` when none is set.
     ///
     /// Scanning whole words is safe because [`Self::set`] asserts `index < len`,
-    /// so no bit above `len` is ever set and none can be reported.
+    /// so no bit above `len` is ever set.
     fn first_set(&self) -> Option<usize> {
         self.words.iter().enumerate().find_map(|(word, bits)| {
             (*bits != 0).then(|| {
@@ -631,44 +599,18 @@ impl BoundaryBits {
     }
 }
 
-/// Where a reverse pass admits the automaton's accepting state.
+/// Where a reverse pass seeds the automaton's accepting state.
 ///
-/// [`ReverseSeed::EveryBoundary`] asks "does this match *starting* here, ending
-/// anywhere", which is what `followed_by` means. [`ReverseSeed::SentenceEndOnly`]
-/// asks "does this match starting here and ending at the sentence end", which is
-/// what a derived anchor means: the earliest `b` whose `b..n` the `exclude`
-/// fragment recognizes.
+/// [`ReverseSeed::EveryBoundary`] accepts matches ending at any boundary
+/// (`followed_by`). [`ReverseSeed::SentenceEndOnly`] accepts only matches ending
+/// at the sentence end (derived anchors).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ReverseSeed {
     EveryBoundary,
     SentenceEndOnly,
 }
 
-/// The set of automaton states a pass has reached at one boundary: dense to
-/// test, sparse to walk.
-///
-/// A pass touches its frontier at every boundary of every sentence, and the
-/// automata compiled here are small while the set live at any one boundary is
-/// smaller still. A plain `Vec<bool>` made both hot loops cost the automaton's
-/// *size* at each position — [`AssertionSession::close`] seeded its worklist by
-/// scanning every slot, and [`AssertionSession::consume`] cleared every slot and
-/// then inspected every consume edge to find the ones leaving a live state.
-///
-/// So the bool array stays, because `close` needs an O(1) "already reached?"
-/// and the passes read `start` and `accept` by index, and an explicit list of
-/// the live states is kept beside it so every *walk* is over that set instead.
-///
-/// A bitset, because every operation a pass performs on the frontier is a set
-/// operation over an automaton small enough to hold in a few words: emptying it
-/// is a `fill(0)` of at most three words for the largest program any tracked
-/// catalog compiles, and asking whether a predicate's sources are live at all is
-/// a word-wise intersection instead of a walk.
-///
-/// A bool array made both hot loops cost the automaton's *size* at each
-/// position, since [`AssertionSession::close`] seeded its worklist by scanning
-/// every slot and [`AssertionSession::consume`] cleared every slot and then
-/// inspected every consume edge. Neither cost survives here: the seed reads set
-/// bits, and the clear is one store per word.
+/// Bitset of active automaton states at one boundary.
 #[derive(Debug, Default)]
 struct Frontier {
     words: Vec<u64>,
@@ -677,7 +619,6 @@ struct Frontier {
 impl Frontier {
     const BITS: usize = u64::BITS as usize;
 
-    /// Empties the frontier and sizes it for `states`.
     fn reset(&mut self, states: usize) {
         let words = states.div_ceil(Self::BITS);
         if self.words.len() == words {
@@ -698,10 +639,7 @@ impl Frontier {
         self.words[state / Self::BITS] |= 1_u64 << (state % Self::BITS);
     }
 
-    /// Whether any state in `other` is live.
-    ///
-    /// `other` is one group's source mask and is built with the same word count,
-    /// so `zip` never truncates a live word away.
+    /// Returns whether any state in `other` is active; `other` must have the same word count.
     #[inline]
     fn intersects(&self, other: &[u64]) -> bool {
         debug_assert_eq!(self.words.len(), other.len());
@@ -839,12 +777,9 @@ pub(crate) struct AssertionSession<'catalog, 'tokens, S: TokenSequence + ?Sized>
     sentence_marks: Option<(Vec<bool>, Vec<bool>)>,
     rows: Vec<Option<BoundaryBits>>,
     work: Vec<usize>,
-    /// Pooled pass buffers.
-    ///
-    /// Checked out with [`std::mem::take`] and returned at the end of the pass.
-    /// That is sound only because no pass nests inside another: `ensure`
-    /// materializes every dependency row *before* calling `evaluate`, so a
-    /// `Fact` edge in `close` reads `self.rows` and never re-enters a pass.
+    /// Pooled pass buffers, checked out with [`std::mem::take`] and returned
+    /// after each pass. Passes never nest because `ensure` materializes
+    /// dependency rows before calling `evaluate`.
     frontier: Frontier,
     next_frontier: Frontier,
     /// Whether this top-level session returns its scratch buffers to
@@ -925,48 +860,19 @@ impl<'catalog, 'tokens, S: TokenSequence + ?Sized> AssertionSession<'catalog, 't
         }
     }
 
-    /// The earliest boundary from which `id` matches exactly to the sentence
-    /// end, or `None` when it matches no suffix.
+    /// Returns the earliest boundary from which `id` matches to the sentence
+    /// end, or `None` when no suffix matches.
     ///
-    /// One [`ReverseSeed::SentenceEndOnly`] pass, read for its lowest set
-    /// boundary. The seed is the whole difference from `followed_by`, and it is
-    /// a named argument rather than a copied loop precisely because the wrong
-    /// seed is invisible in the answer for most inputs: passing
-    /// [`ReverseSeed::EveryBoundary`] here fails only the two
-    /// `suffix_start_ignores_…` tests below, and the other six still pass.
-    ///
-    /// Suffix results are not memoized into `self.rows`. That table holds one
-    /// row per program answering `evaluate`, and a program
-    /// is shared by body: an anchor's `exclude` and a `followed_by` over the same
-    /// fragment intern to one id. Writing a suffix answer there would hand
-    /// `holds` a row meaning something else.
-    ///
-    /// Dependencies are materialized first, because [`Self::close`] reads
-    /// `self.rows[occurrence.program]` for every `Fact` edge and requires a row
-    /// to be there — the `debug_assert!` in its `Fact` arm is what a test build
-    /// trips first when they are not. An anchor's `exclude` has a dependency
-    /// whenever a lookaround appears inside it.
+    /// Materializes `id`'s dependencies first and does not write into
+    /// `self.rows`, which stores `EveryBoundary` (`followed_by`) rows for
+    /// programs that an anchor's `exclude` may share.
     pub(crate) fn suffix_start(&mut self, id: AssertionProgramId) -> Option<usize> {
         self.ensure_dependencies(id);
-
-        // Not a claim about how this pass runs — a claim about what was
-        // interned. `compile_assertions` interns every anchor `exclude` as
-        // `FollowedBy`, because "matches forward from `b` to the end" is a
-        // `followed_by` fact, and the direction is part of the interning key.
-        //
-        // `assert!`, not `debug_assert!`: it runs once per anchor per sentence
-        // rather than per edge per convergence iteration, so it is unmeasurable
-        // beside the pass, and what it buys is that a release build panics
-        // instead of publishing a position computed from the wrong automaton.
         assert_eq!(
             self.catalog.programs[id.index()].direction,
             LookDirection::FollowedBy,
             "an anchor exclude is interned as a followed_by program"
         );
-        // `self.catalog` is a `&'catalog CompiledAssertionCatalog`, so reading it
-        // out yields a `'catalog` borrow rather than one of `self` — which is
-        // why this `&mut self` method can hold `automaton` across `&self` calls.
-        // Do not "fix" a borrow error here by taking `&mut self` in the pass.
         match &self.catalog.programs[id.index()].body {
             CompiledAssertionBody::Automaton(automaton) => self
                 .reverse_pass(automaton, ReverseSeed::SentenceEndOnly)
@@ -979,7 +885,7 @@ impl<'catalog, 'tokens, S: TokenSequence + ?Sized> AssertionSession<'catalog, 't
         }
     }
 
-    /// Materializes every row `id`'s automaton reads through a `Fact` edge.
+    /// Materializes every row that `id`'s automaton reads through a `Fact` edge.
     fn ensure_dependencies(&mut self, id: AssertionProgramId) {
         for dependency in self.catalog.programs[id.index()]
             .dependencies
@@ -1006,11 +912,6 @@ impl<'catalog, 'tokens, S: TokenSequence + ?Sized> AssertionSession<'catalog, 't
     fn evaluate(&mut self, id: AssertionProgramId) -> BoundaryBits {
         let program = &self.catalog.programs[id.index()];
 
-        // A union is read, not walked. `ensure` has already materialized every
-        // member — they are this program's dependencies — so the answer is
-        // their rows `or`ed together, and sweeping the sentence again to
-        // rediscover it would be the whole cost of a pass for none of the
-        // information.
         let automaton = match &program.body {
             CompiledAssertionBody::Union(members) => {
                 let mut row = BoundaryBits::new(self.tokens.len() + 1);
@@ -1127,15 +1028,8 @@ impl<'catalog, 'tokens, S: TokenSequence + ?Sized> AssertionSession<'catalog, 't
         }
     }
 
-    /// Walks the sentence right-to-left, recording every boundary the automaton
-    /// can start at.
-    ///
-    /// The sole reverse walk. `followed_by` and a derived anchor differ in
-    /// exactly one thing — where `accept` is seeded — so that difference is the
-    /// argument and everything else is shared. Two copies of this loop would let
-    /// a fix to the `close`/`consume` ordering, the `boundary > 0` guard, or the
-    /// instrumentation land in one and miss the other with no compiler or test
-    /// signal, since both copies compile and most inputs agree.
+    /// Walks the sentence right-to-left and marks every boundary from which the
+    /// automaton can reach a seeded accepting state.
     fn reverse_pass(
         &mut self,
         automaton: &CompiledAssertionAutomaton,
@@ -1468,11 +1362,6 @@ mod tests {
         token
     }
 
-    /// Compiles [`PUNCT_ANCHOR`] over `tags` and hands the session to `body`.
-    ///
-    /// A closure fixture rather than a constructor: an [`AssertionSession`]
-    /// borrows the compiled catalog, the predicate session and the tokens, all
-    /// three of which are locals here, so it cannot be returned.
     fn with_punct_session(
         tags: &[&str],
         body: impl FnOnce(&mut AssertionSession<'_, '_, Vec<TokenInfo>>, AssertionProgramId),
@@ -1480,7 +1369,6 @@ mod tests {
         with_anchor_session(PUNCT_ANCHOR, tags, body);
     }
 
-    /// [`with_punct_session`], for a catalog other than [`PUNCT_ANCHOR`].
     fn with_anchor_session(
         source: &str,
         tags: &[&str],
@@ -1532,10 +1420,6 @@ mod tests {
         assert!(!frontier.intersects(&[0, 0]));
     }
 
-    /// The invariant the consume loop's cost rests on: a body that repeats a
-    /// token test interns one predicate, so it asks the memo once per token
-    /// rather than once per edge. Losing the grouping is invisible in output —
-    /// `find_matches` is unchanged either way — and this is what would report it.
     #[test]
     fn a_repeated_token_test_compiles_to_one_consume_group() {
         let matcher = compile_for_test(
@@ -1568,8 +1452,6 @@ mod tests {
 
     #[test]
     fn suffix_start_finds_the_earliest_boundary_reaching_the_sentence_end() {
-        // Boundaries 1 and 2 both reach the end; the earliest is the longest
-        // apparatus run, which is the anchor.
         with_punct_session(&["NOUN", "PUNCT", "PUNCT"], |session, program| {
             assert_eq!(session.suffix_start(program), Some(1));
         });
@@ -1582,12 +1464,6 @@ mod tests {
         });
     }
 
-    /// The degenerate sentence, where the seed boundary and boundary 0 coincide.
-    ///
-    /// The one input exercising that arithmetic edge: the loop body runs once,
-    /// and `if boundary > 0` is the only thing standing between it and an
-    /// underflowing `consume`. The caller maps `None` to `tokens.len()`, which
-    /// is also 0 here.
     #[test]
     fn suffix_start_is_none_for_an_empty_sentence() {
         with_punct_session(&[], |session, program| {
@@ -1595,14 +1471,6 @@ mod tests {
         });
     }
 
-    /// The seed choice, stated as behaviour.
-    ///
-    /// [`ReverseSeed::EveryBoundary`] — what `evaluate`'s `FollowedBy` arm
-    /// passes — asks "does the program match *starting* here", and the leading
-    /// `PUNCT` does. [`ReverseSeed::SentenceEndOnly`] asks "does it match
-    /// starting here and *ending at the end*", and nothing does. One of the two
-    /// tests the wrong seed fails; see also
-    /// [`suffix_start_ignores_an_earlier_run_that_stops_short`].
     #[test]
     fn suffix_start_ignores_a_match_that_does_not_end_at_the_sentence_end() {
         with_punct_session(&["PUNCT", "NOUN"], |session, program| {
@@ -1610,13 +1478,6 @@ mod tests {
         });
     }
 
-    /// The same property where both readings return a position.
-    ///
-    /// [`suffix_start_ignores_a_match_that_does_not_end_at_the_sentence_end`]
-    /// separates the two readings by `Some`/`None`, which a pass that never
-    /// reached the end at all would also satisfy. Here a suffix match exists
-    /// at index 2, and [`ReverseSeed::EveryBoundary`] reports 0 instead — so
-    /// the assertion pins the seed rather than the emptiness.
     #[test]
     fn suffix_start_ignores_an_earlier_run_that_stops_short() {
         with_punct_session(&["PUNCT", "NOUN", "PUNCT"], |session, program| {
@@ -1624,18 +1485,6 @@ mod tests {
         });
     }
 
-    /// An `exclude` containing a lookaround, whose row `suffix_start` must
-    /// materialize before its own pass reads it.
-    ///
-    /// `preceded_by` is part of the supported anchor-refinement shape, so this
-    /// is not merely a corner case; it
-    /// is the only one that reaches `suffix_start`'s dependency loop and
-    /// `close`'s `Fact` arm at all.
-    ///
-    /// The guard makes the answer differ from [`PUNCT_ANCHOR`]'s, so the test
-    /// cannot pass by ignoring it: over `NOUN PUNCT PUNCT` the bare
-    /// `[upos=PUNCT]+` anchors at 1, while requiring a preceding `PUNCT` rules
-    /// that boundary out and leaves 2.
     #[test]
     fn suffix_start_materializes_a_lookaround_its_exclude_depends_on() {
         let guarded = PUNCT_ANCHOR.replace(
@@ -1654,15 +1503,6 @@ mod tests {
         });
     }
 
-    /// A boundary in the second bit word, which no other case reaches.
-    ///
-    /// [`BoundaryBits::first_set`] scans words and adds `word * BITS`. Every
-    /// other test's answer lands in word 0 — including the 201-token one, whose
-    /// answer is 1 — so the multiplier is unexercised by them. It is not a
-    /// corner: for a contiguous run of qualifying boundaries the first set bit
-    /// *is* the answer, so every sentence anchoring past token 64 depends on it,
-    /// and a wrong multiplier is a silent off-by-N on exactly the long sentences
-    /// a derived anchor exists to serve.
     #[test]
     fn suffix_start_reports_a_boundary_beyond_the_first_bit_word() {
         let mut tags = vec!["NOUN"; 70];
@@ -1672,12 +1512,6 @@ mod tests {
         });
     }
 
-    /// Exactness at length: no window, so an apparatus run longer than any
-    /// plausible cap still resolves to the true earliest boundary.
-    ///
-    /// This is the test a rejected 64-token scan window would have failed — it
-    /// would have reported 137 rather than 1. This guards against an
-    /// engine-authored maximum: greediness belongs to the authored expression.
     #[test]
     fn suffix_start_is_exact_beyond_any_plausible_window() {
         let mut tags = vec!["NOUN"];
@@ -1687,23 +1521,9 @@ mod tests {
         });
     }
 
-    /// Frontier work grows linearly in sentence length for a fixed automaton.
-    ///
-    /// Counted, not timed: a timing test cannot establish a complexity claim.
-    /// This varies `n` for one recognizer, so it establishes scaling **in
-    /// sentence length** and claims nothing about scaling in the automaton.
-    ///
-    /// All-`PUNCT` under [`PUNCT_ANCHOR`] is the adversarial shape:
-    /// `[upos=PUNCT]+` reaches the sentence end from every boundary. Under the
-    /// rejected per-start `Program` scan this was quadratic, so a quadratic
-    /// regression would show here as a ratio near 16 rather than 4.
     #[cfg(feature = "bench-instrumentation")]
     #[test]
     fn instrumentation_anchor_frontier_work_is_linear_in_sentence_length() {
-        /// The compiled `[upos=PUNCT]+` closure has two seed-boundary edges and
-        /// three reachable closure edges per consumed token. Asserted rather
-        /// than merely divided out: the ratio below is blind to a constant
-        /// factor regression.
         const SEED_EDGES: u64 = 2;
         const EDGES_PER_TOKEN: u64 = 3;
 
@@ -1720,11 +1540,6 @@ mod tests {
         );
     }
 
-    /// Edge inspections performed by one anchor pass over `len` PUNCT tokens.
-    ///
-    /// No counter reset: [`with_punct_session`] compiles a fresh catalog and
-    /// builds a fresh session per call, so the counters start at zero and this
-    /// one `suffix_start` is all they see.
     #[cfg(feature = "bench-instrumentation")]
     fn anchor_edge_work(len: usize) -> u64 {
         let tags = vec!["PUNCT"; len];
@@ -1838,12 +1653,6 @@ mod tests {
         assert!(metrics.state_visits > 0);
     }
 
-    /// Closure follows only closure-capable edges leaving newly active states.
-    ///
-    /// For `ab_star` over `a b`, boundary 0 has no reachable closure edge,
-    /// boundary 1 follows `1 -> 3`, and boundary 2 follows `2 -> 1 -> 3`:
-    /// exactly three inspections. Rescanning all four automaton edges until
-    /// convergence performs 24 inspections on the same row.
     #[cfg(feature = "bench-instrumentation")]
     #[test]
     fn instrumentation_closure_inspects_only_edges_reachable_from_new_frontier_states() {
@@ -1857,8 +1666,6 @@ mod tests {
         assert_eq!(session.metrics().edge_inspections, 3);
     }
 
-    /// A static epsilon diamond activates each reachable state once instead of
-    /// revisiting the convergent edge at every boundary.
     #[cfg(feature = "bench-instrumentation")]
     #[test]
     fn instrumentation_epsilon_only_closure_activates_each_reachable_state_once() {
@@ -1913,8 +1720,6 @@ mod tests {
         assert_eq!(session.metrics().edge_inspections, 3);
     }
 
-    /// Transitive closure is an optimization, not permission to turn the
-    /// compiler's linear state/transition budgets into quadratic storage.
     #[test]
     fn large_epsilon_closure_falls_back_to_the_bounded_worklist() {
         let states = 514;
@@ -1940,9 +1745,6 @@ mod tests {
         assert!(compiled.reverse_closure.epsilon_transitive.is_none());
     }
 
-    /// The derived closure cache is bounded across the whole catalog, not once
-    /// per assertion program. Otherwise many individually-small programs can
-    /// bypass the compiler's aggregate generated-byte trust limit.
     #[test]
     fn epsilon_closure_storage_is_bounded_across_the_catalog() {
         const PROGRAMS: usize = 17;
@@ -2001,8 +1803,6 @@ mod tests {
         }));
     }
 
-    /// Consume follows the dense consume-edge list without inspecting closure
-    /// edges. `ab_star` has two consume edges and consumes two input tokens.
     #[cfg(feature = "bench-instrumentation")]
     #[test]
     fn instrumentation_consume_inspects_only_consume_edges() {
@@ -2016,8 +1816,6 @@ mod tests {
         assert_eq!(session.metrics.consume_edge_inspections.get(), 2);
     }
 
-    /// The decision probe distinguishes static epsilon work from dynamic
-    /// boundary/fact work and from the frontier scan that seeds each closure.
     #[cfg(feature = "bench-instrumentation")]
     #[test]
     fn instrumentation_closure_metrics_attribute_edge_kinds_and_frontier_seed_scans() {

@@ -787,10 +787,9 @@ pub fn vectors_binding(
     }
 }
 
-/// `value` spelled as an unquoted pattern literal: every character that is
-/// not a letter, a digit or `_` becomes a `\uXXXX` escape. `None` for an
-/// empty value and when such a character lies outside the range the
-/// four-digit escape reaches.
+/// Formats `value` as an unquoted pattern literal, escaping characters other
+/// than alphanumerics and `_` as `\uXXXX`. Returns `None` if `value` is empty
+/// or contains a character above `U+FFFF` that requires escaping.
 #[must_use]
 pub fn pattern_literal(value: &str) -> Option<String> {
     use std::fmt::Write as _;

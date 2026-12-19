@@ -19,17 +19,11 @@ use std::collections::HashMap;
 #[cfg(feature = "bench-instrumentation")]
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Compile-time image of the state-0 epsilon/assertion closure.
+/// Compile-time image of the state-0 epsilon and assertion closure.
 ///
-/// The executor injects a fresh match attempt at every token position. Doing
-/// that by re-walking the epsilon closure of state 0 made injection cost
-/// O(closure size) per position, with most injected states failing their first
-/// predicate. This table computes that closure once: per position the
-/// executor evaluates the (deduplicated) assertion conditions and each entry
-/// state's consuming predicates, and materializes only the entry states that
-/// can actually make progress. States on the closure with no consuming
-/// transition are never materialized; they cannot affect any observable
-/// output (they emit nothing and produce no successors).
+/// At each token position, the executor evaluates the deduplicated pre-consume
+/// assertions and entry predicates and materializes only entry states that have
+/// a consuming transition.
 #[derive(Clone, Default)]
 pub(crate) enum SpawnTable {
     /// No consuming entry states are reachable from state 0 (e.g. an empty
@@ -38,9 +32,8 @@ pub(crate) enum SpawnTable {
     Empty,
     /// Built closure prefilter with at least one consuming entry state.
     Active(ActiveSpawnTable),
-    /// Construction exceeded its bounds. The executor then uses per-position
-    /// epsilon closure, preserving matching semantics at higher cost; the
-    /// fallback is logged when the table is built.
+    /// Construction exceeded its bounds; the executor falls back to
+    /// per-position epsilon closure.
     Declined(SpawnDecline),
 }
 
@@ -506,9 +499,6 @@ impl ConditionState {
     }
 }
 
-/// Shared by the dispatched and undispatched paths so the two cannot drift.
-///
-/// `inline(always)` rather than `inline`: extracting this body from
 #[inline(always)]
 #[allow(clippy::too_many_arguments)]
 fn inject_group<const DISPATCHED: bool, S: TokenSequence + ?Sized, F, T>(
@@ -631,7 +621,6 @@ pub(crate) fn inject_active_spawns<S: TokenSequence + ?Sized, F, T>(
     let dispatch = table.dispatch.as_ref();
 
     match dispatch {
-        // No index: every group is a candidate, exactly as before.
         None => {
             for group in &table.predicate_groups {
                 inject_group::<false, _, _, _>(
@@ -648,9 +637,8 @@ pub(crate) fn inject_active_spawns<S: TokenSequence + ?Sized, F, T>(
                 );
             }
         }
-        // Indexed: consider only the groups whose canonical finite-positive
-        // atom accepts this token. Ascending bit order is the table's own
-        // group order, so `next_states` sees the identical insertion sequence.
+        // Ascending bit order matches the table's group order, preserving
+        // insertion order into `next_states`.
         Some(dispatch) => {
             let words = dispatch.words();
             let candidates = scratch.spawn_candidates(words);
@@ -850,9 +838,6 @@ tail := [unidic.pos1=VERB] $.
         source
     }
 
-    /// The spawn table must be observationally identical to per-position
-    /// epsilon-closure injection on
-    /// every stream, complete `Match` values included.
     #[test]
     fn spawn_table_is_equivalent_to_closure_injection() {
         let (dense, predicates) = dense_for(DIFFERENTIAL_PATTERN);
@@ -861,10 +846,10 @@ tail := [unidic.pos1=VERB] $.
             .active_for_test()
             .expect("differential pattern builds an active spawn table");
         let unconditional = derived_unconditional_group_count(&dense.spawn_table);
-        assert!(unconditional > 0, "fixture needs an unconditional group");
+        assert!(unconditional > 0, "fixture requires an unconditional group");
         assert!(
             unconditional < active.predicate_groups.len(),
-            "fixture needs a conditional group"
+            "fixture requires a conditional group"
         );
         let fallback = with_forced_fallback(&dense);
 
@@ -932,9 +917,6 @@ tail := [unidic.pos1=VERB] $.
         assert!(total_entries > 100, "vacuous transition differential");
     }
 
-    /// `^`-anchored entries carry a SentenceStart condition: they spawn at
-    /// position 0 and nowhere else, and `preceded_by` entries spawn only
-    /// where the previous token satisfies the predicate.
     #[test]
     fn spawn_table_records_assertion_conditions() {
         let (dense, _) = dense_for(DIFFERENTIAL_PATTERN);
@@ -957,8 +939,6 @@ tail := [unidic.pos1=VERB] $.
             "expected a PreviousToken condition: {:?}",
             table.conditions
         );
-        // Entries are deterministic and every entry owns a consuming
-        // transition; pure pass-through closure states are excluded.
         assert!(
             table
                 .entries
@@ -974,8 +954,6 @@ tail := [unidic.pos1=VERB] $.
         );
     }
 
-    /// More distinct pre-consume assertions than a condition mask can hold
-    /// forces the fallback, which must still match correctly.
     #[test]
     fn oversized_condition_sets_fall_back_to_closure_injection() {
         let mut transitions: HashMap<usize, Vec<(TransitionLabel, usize)>> = HashMap::new();

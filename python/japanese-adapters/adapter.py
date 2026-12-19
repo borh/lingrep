@@ -8,7 +8,7 @@ import signal
 import subprocess
 import sys
 from contextlib import ExitStack, contextmanager, suppress
-from itertools import count
+from itertools import count, groupby
 from pathlib import Path
 
 PROTOCOL = Path(__file__).resolve().parents[1] / "adapter-protocol" / "src"
@@ -736,36 +736,27 @@ def aligned_knp_records(records, original_text):
     yield from document
 
 
-def knp_documents(source, sentence_type):
-    """Group consecutive KNP records by the document ID rhoknp derives from S-ID.
+def knp_documents(records):
+    """Group S-IDs with rhoknp's KWDLC, WAC and general conventions."""
+    current = None
 
-    A record without a document ID stays in the current document.
-    """
-    doc_id, records = None, []
-    for record in source:
-        probe = sentence_type()
-        if record[3] is not None:
-            probe.comment = f"# S-ID:{record[3]}"
-        if records and probe.doc_id and probe.doc_id != doc_id:
-            yield doc_id, records
-            records = []
-        if probe.doc_id:
-            doc_id = probe.doc_id
-        records.append(record)
-    if records:
-        yield doc_id, records
+    def document_id(record):
+        nonlocal current
+        sid = record[3] or ""
+        for pattern in (
+            r"(w\d{6}-\d{10})(?:-\d+){1,2}",
+            r"(wiki\d{8})(?:-\d{2}){1,2}",
+            r"([a-zA-Z\d_-]*?)-?\d*",
+        ):
+            if match := re.fullmatch(pattern, sid):
+                current = match[1] or current
+                break
+        return current
 
-
-def import_document_relations(source, document_type, sentence_type):
-    used_ids = set()
-    generated_ids = (f"lingrep-anonymous-{ordinal}" for ordinal in count(1))
-    for doc_id, document in knp_documents(source, sentence_type):
-        write_document_relations(
-            doc_id, document, document_type, used_ids, generated_ids
-        )
+    return groupby(records, document_id)
 
 
-def write_document_relations(doc_id, source, document_type, used_ids, generated_ids):
+def write_document_relations(newdoc, source, document_type, used_ids, generated_ids):
     from relation_import import document_relations
 
     records, frames = [], []
@@ -798,11 +789,12 @@ def write_document_relations(doc_id, source, document_type, used_ids, generated_
         spans.extend(annotation_spans(sentence, words, sent_id, spans))
         annotations.append((sent_id, spans))
     edges, memberships = document_relations(document, annotations)
-    newdoc = f"# newdoc id = {conllu_token(doc_id)}\n".encode() if doc_id else b""
     for (words, spans, _), (sent_id, _) in zip(records, annotations, strict=True):
         sys.stdout.buffer.write(
             newdoc
-            + conllu_sentence(words, spans, sent_id, edges[sent_id], memberships[sent_id])
+            + conllu_sentence(
+                words, spans, sent_id, edges[sent_id], memberships[sent_id]
+            )
         )
         newdoc = b""
 
@@ -825,14 +817,23 @@ def import_knp(args):
         records = imported_knp_records(source)
         if args.original_text is not None:
             records = aligned_knp_records(records, args.original_text)
-        if args.semantic_relations:
-            import_document_relations(records, Document, Sentence)
-            return
-        for lines, words, spans, sent_id in records:
-            if args.semantic_spans and words:
-                sentence = Sentence.from_knp(rhoknp_frame(lines))
-                spans.extend(annotation_spans(sentence, words, sent_id, spans))
-            sys.stdout.buffer.write(conllu_sentence(words, spans, sent_id))
+        used_ids = set()
+        generated_ids = (f"lingrep-anonymous-{ordinal}" for ordinal in count(1))
+        for doc_id, document in knp_documents(records):
+            newdoc = (
+                f"# newdoc id = {conllu_token(doc_id)}\n".encode() if doc_id else b""
+            )
+            if args.semantic_relations:
+                write_document_relations(
+                    newdoc, document, Document, used_ids, generated_ids
+                )
+                continue
+            for lines, words, spans, sent_id in document:
+                if args.semantic_spans and words:
+                    sentence = Sentence.from_knp(rhoknp_frame(lines))
+                    spans.extend(annotation_spans(sentence, words, sent_id, spans))
+                sys.stdout.buffer.write(newdoc + conllu_sentence(words, spans, sent_id))
+                newdoc = b""
 
 
 def import_npcmj(args):

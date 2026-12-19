@@ -26,8 +26,8 @@ replacement and contain no instances of the replaced node. For `key:`
 changes, check authored order through lowering, matching, spill/merge
 aggregation, JSONL, TSV, and editor tooling. At compilation, test empty or
 duplicate projections, unknown attributes and components, maps in place of
-field lists, and invalid match or capture widths. A missing runtime field
-drops the whole key and increments `records_unkeyed`.
+field lists, and invalid match or capture widths. When a runtime field is
+missing, the whole key is dropped and `records_unkeyed` is incremented.
 
 ### Kani prepared-corpus proofs
 
@@ -62,8 +62,8 @@ remove those artifacts, including recent builds. Hard links
 can make the reported size larger than the space reclaimed.
 
 For matcher changes, compare complete ordered matches against an independent
-expectation. Two paths can agree on an empty result. Use a table for a finite
-set of cases and generate sequences when order or repetition matters.
+expectation. Two paths can return identical empty results. Use a table for a
+finite set of cases and generate sequences when order or repetition matters.
 See [development environment](development-environment.md) for browser setup.
 
 Reproduce the web test file limit with
@@ -86,12 +86,12 @@ Run individual local checks with
 `scripts/cargo-test-selected.py -p CRATE --test suite -- --ignored --exact NAME`
 (use `--lib` for library tests).
 
-- Reader parity needs the [Markdown inputs below](#ooc-execution-validation).
+- Reader parity requires the [Markdown inputs below](#ooc-execution-validation).
   Orthography comparison uses `LINGREP_REAL_WORLD_CORPUS_PATH` and the shell
   dictionary. Question search uses `LINGREP_QUESTION_TEST_CORPUS` pointing to a
   prepared Soranoha author corpus.
-- Proxy streaming needs `LINGREP_CADDY_BINARY`. Installed analyzer checks need
-  `LINGREP_ADAPTER_WHEELS`, `LINGREP_SPACY_ADAPTER_PYTHON` or
+- Proxy streaming requires `LINGREP_CADDY_BINARY`. Installed analyzer checks
+  require `LINGREP_ADAPTER_WHEELS`, `LINGREP_SPACY_ADAPTER_PYTHON`, or
   `LINGREP_STANZA_ADAPTER_PYTHON` depending on the test, plus model access.
 - Run capacity, RSS and provenance measurements separately. Avoid a blanket
   `--ignored` run because `durability::regenerate_fixtures` writes fixtures.
@@ -111,14 +111,15 @@ submit one search and that late updates from canceled searches leave
 the final run, its scope, and its counts intact.
 
 Use `--runs COUNT` for multiple independent browser runs with different action
-orders. In that mode, each run gets a numbered trace in the output directory.
+orders. In that mode, the runner writes a numbered trace for each run in the
+output directory.
 
 Use `--superseded` to hold a cancellation response until a newer scope is
 active. The trace must show that the intermediate search was never sent.
 
 Use `--recovery` to test retry after a malformed stream update and
 discard a stale inspection after a new search. The scenario also checks
-that **Keep** preserves an open match until **Show latest** is selected.
+that "Keep" preserves an open match until "Show latest" is selected.
 
 Use `scripts/run_question_bombadil.sh --reproduce TRACE` in the same
 shell to replay a trace at the path reported by the runner. Use the same
@@ -244,7 +245,7 @@ arguments, exit status, and streams. Add integration tests to an existing
   small fixtures. In-process settings are process-wide and require an isolated
   test binary. Child processes read their `LINGREP_TEST_*` variables only in
   builds with the `testing` feature.
-- Keep matcher snapshots under the compiler or integration suite that owns them.
+- Keep matcher snapshots under the corresponding compiler or integration suite.
   After a reviewed change to a catalog or to the matcher, `just repin-catalogs`
   regenerates every per-catalog snapshot; review the result with `git diff`.
 

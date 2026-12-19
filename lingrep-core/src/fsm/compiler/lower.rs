@@ -41,15 +41,10 @@ pub(super) fn lower_document(
 
 pub(super) struct LoweredProgram {
     pub(super) program: ParsedProgram,
-    /// Every count except the NFA ones, which compilation adds.
+    /// Lowering counts; NFA counts are added during compilation.
     pub(super) stats: CompilerStats,
     pub(super) bundle_copy_bytes: usize,
-    /// Non-fatal diagnostics raised while reading the syntax tree.
-    ///
-    /// Carried out beside the program rather than raised through `Result`,
-    /// because a warning by definition does not stop the lowering that found
-    /// it. Each one is already a resolved [`Diagnostic`] holding this
-    /// document's own label, line and column.
+    /// Resolved non-fatal diagnostics emitted while lowering this document.
     pub(super) warnings: Vec<Diagnostic>,
 }
 
@@ -109,9 +104,6 @@ fn lower_document_in(
         return Err(source_byte_limit_error(source.text.len()));
     }
 
-    // The source-byte budget includes both lingrep patterns text and its UTF-8 diagnostic
-    // label. Admission is checked above before the compiler owns either the
-    // label or its line index.
     let sources = SourceRegistry::single(source.name, source.text)
         .map_err(|_| source_registry_error(source.text.len()))?;
     let source_label = sources.source_label(SourceId::new(0));
@@ -120,10 +112,6 @@ fn lower_document_in(
     parser
         .set_language(&LANGUAGE.into())
         .map_err(|error| CompileError::new_with_source_label(Arc::clone(&source_label), error))?;
-    // The pinned grammar's metadata token wins over `begin\r` when fed CRLF.
-    // Replacing only the CR byte with LF gives the parser an equivalent,
-    // same-length view while keeping every node offset aligned to the caller's
-    // original source.
     let parser_text = parser_text(source.text);
     let tree = parser.parse(parser_text.as_ref(), None).ok_or_else(|| {
         CompileError::new_with_source_label(
@@ -298,9 +286,8 @@ struct AnnotationBundle {
 #[derive(Default)]
 struct DocumentDraft {
     definitions: Vec<ParsedDefinition>,
-    /// The annotation run accumulated since the last definition. A run binds to
-    /// the definition that follows it, so it is drained on a definition and
-    /// must be empty at end of document.
+    /// Annotations preceding the next definition; drained at each definition
+    /// and required empty at end of document.
     run: Vec<(CompactString, LoweredEntry)>,
     interpretation: Option<super::model::ParsedInterpretation>,
     defaults: Option<HashMap<CompactString, LoweredEntry>>,
@@ -318,20 +305,13 @@ struct DocumentDraft {
     saw_definition: bool,
 }
 
-/// A rule the draft can reach without knowing how to render it.
-struct DraftRefusal {
+struct DraftError {
     code: DiagnosticCode,
     span: SourceSpan,
     message: String,
 }
 
 impl DocumentDraft {
-    /// Whether a header block may still arrive.
-    ///
-    /// `defaults`, `schema` and an `analyzer` declaration are inherited by the
-    /// definitions that follow, so they must arrive before the first annotation
-    /// or definition. A `policy` block is exempt and says why at its arm: it
-    /// declares nothing a later definition inherits.
     fn headers_allowed(&self) -> bool {
         !self.saw_definition
             && self.run.is_empty()
@@ -344,13 +324,13 @@ impl DocumentDraft {
         key: CompactString,
         entry: LoweredEntry,
         explicit_override: bool,
-    ) -> Result<(), DraftRefusal> {
+    ) -> Result<(), DraftError> {
         if self
             .run
             .iter()
             .any(|(existing, _)| existing.as_str() == key.as_str())
         {
-            return Err(DraftRefusal {
+            return Err(DraftError {
                 code: DiagnosticCode::Syntax,
                 span: entry.span(),
                 message: "duplicate metadata key".to_owned(),
@@ -358,7 +338,7 @@ impl DocumentDraft {
         }
         let inherited = self.bundle_entries.get(&key);
         if explicit_override && inherited.is_none() {
-            return Err(DraftRefusal {
+            return Err(DraftError {
                 code: DiagnosticCode::Syntax,
                 span: entry.span(),
                 message: format!("the bundle selection does not supply `{key}`"),
@@ -368,7 +348,7 @@ impl DocumentDraft {
             && !explicit_override
             && !matches!(&entry, LoweredEntry::MetadataSet(local) if local.value == shared.value)
         {
-            return Err(DraftRefusal {
+            return Err(DraftError {
                 code: DiagnosticCode::BundleOverrideRequired,
                 span: entry.span(),
                 message: format!(
@@ -382,7 +362,7 @@ impl DocumentDraft {
                 .as_ref()
                 .is_some_and(|entries| entries.contains_key(&key));
             if !has_default && inherited.is_none() {
-                return Err(DraftRefusal {
+                return Err(DraftError {
                     code: DiagnosticCode::UnsetWithoutDefault,
                     span: *span,
                     message: format!(
@@ -395,19 +375,14 @@ impl DocumentDraft {
         Ok(())
     }
 
-    /// Returns a `Syntax` error for a metadata run that no definition can absorb.
-    ///
-    /// Reached both before a catalog-value declaration (`set`, `test`, `group`
-    /// take no metadata, so a run must not drift past them to the next
-    /// definition) and at end of document.
-    fn dangling_run(&self) -> Option<DraftRefusal> {
+    fn dangling_run(&self) -> Option<DraftError> {
         if let Some(recipe) = &self.interpretation {
             let span = recipe
                 .classify_by
                 .as_ref()
                 .map(|(_, s)| *s)
                 .or_else(|| recipe.captures.values().next().map(|r| r.span))?;
-            return Some(DraftRefusal {
+            return Some(DraftError {
                 code: DiagnosticCode::Syntax,
                 span,
                 message: "interpretation annotates no pattern".into(),
@@ -418,16 +393,15 @@ impl DocumentDraft {
             .first()
             .map(|(_, span)| *span)
             .or_else(|| self.run.first().map(|(_, entry)| entry.span()))?;
-        Some(DraftRefusal {
+        Some(DraftError {
             code: DiagnosticCode::Syntax,
             span,
             message: "metadata annotates no definition".to_owned(),
         })
     }
 
-    /// Removes the `within_span` and `span_dependency` entries a fragment or
-    /// lexicon took from `defaults`. An entry written on the definition stays,
-    /// and materialization rejects it.
+    /// Removes `within_span` and `span_dependency` entries inherited from `defaults`;
+    /// explicit entries remain for materialization to reject.
     fn drop_inherited_span_constraints(&self, metadata: &mut Metadata) {
         for key in ["within_span", "span_dependency"] {
             let Some(LoweredEntry::MetadataSet(default)) =
@@ -495,8 +469,6 @@ impl DocumentDraft {
         (Arc::new(metadata), key, skip)
     }
 
-    /// The catalog this document declares, plus the source registry the
-    /// document's spans are relative to.
     fn into_program(self, sources: SourceRegistry) -> ParsedProgram {
         ParsedProgram {
             has_literal_bindings: false,
@@ -551,7 +523,7 @@ impl<'a, 'src> Lowerer<'a, 'src> {
             match child.kind() {
                 "comment" => {}
                 "bundle_block" => {
-                    self.refuse_dangling_run(&draft)?;
+                    self.reject_dangling_run(&draft)?;
                     let name = required_field(
                         self.source,
                         &self.source_label,
@@ -669,7 +641,7 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                     let (key, entry) = self.lower_entry(node)?;
                     draft
                         .admit_annotation(key, entry, explicit_override)
-                        .map_err(|refusal| self.refuse_draft(refusal))?;
+                        .map_err(|error| self.draft_error(error))?;
                 }
                 "interpret_entry" | "classify_entry" => {
                     self.lower_interpretation_entry(
@@ -712,14 +684,8 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                     draft.schema = Some(self.lower_schema_block(child)?);
                 }
                 "policy_block" => {
-                    // Uniqueness is per **accumulated catalog**, not per file,
-                    // so a second block in one document is caught here and a
-                    // second block across two documents is caught at
-                    // `DefinitionAccumulator::build`. Placement is
-                    // unconstrained: unlike `defaults` and
-                    // `schema`, a policy block declares nothing that a later
-                    // definition could inherit, so there is nothing for a
-                    // placement rule to protect.
+                    // Cross-document duplicate `policy` blocks are rejected in `merge`; placement
+                    // is unconstrained because `policy` is not inherited by definitions.
                     if draft.policy.is_some() {
                         return Err(self.error(
                             child,
@@ -776,15 +742,15 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                     draft.labels = self.lower_labels_entry(child)?;
                 }
                 "set_definition" => {
-                    self.refuse_dangling_run(&draft)?;
+                    self.reject_dangling_run(&draft)?;
                     draft.sets.push(self.lower_set_definition(child)?);
                 }
                 "test_definition" => {
-                    self.refuse_dangling_run(&draft)?;
+                    self.reject_dangling_run(&draft)?;
                     draft.tests.push(self.lower_test_definition(child)?);
                 }
                 "group_definition" => {
-                    self.refuse_dangling_run(&draft)?;
+                    self.reject_dangling_run(&draft)?;
                     draft.groups.push(self.lower_group_definition(child)?);
                 }
                 "pattern_definition" | "lexicon_definition" => {
@@ -828,12 +794,8 @@ impl<'a, 'src> Lowerer<'a, 'src> {
             self.warnings.extend(warnings);
         }
 
-        self.refuse_dangling_run(&draft)?;
+        self.reject_dangling_run(&draft)?;
 
-        // Checked last, over every definition's *effective* metadata:
-        // requiredness cannot be answered while a definition is still being
-        // built, because a `defaults` key satisfies it exactly as an annotation
-        // does.
         if let Some(schema) = &draft.schema {
             let violations = schema::check_definitions(schema, &draft.definitions);
             if let Some(first) = violations.first() {
@@ -1192,10 +1154,7 @@ impl<'a, 'src> Lowerer<'a, 'src> {
         })
     }
 
-    /// Lowers a `schema` block into the catalog's declarations.
-    ///
-    /// An empty block is legal and meaningful: it closes the catalog to
-    /// compiler-owned keys alone.
+    /// An empty `schema` block restricts the catalog to compiler-owned keys.
     fn lower_schema_block(&mut self, block: Node<'_>) -> Result<CatalogSchema, CompileError> {
         self.check_recovery_node(block)?;
         let mut schema = CatalogSchema::default();
@@ -1298,12 +1257,6 @@ impl<'a, 'src> Lowerer<'a, 'src> {
         ))
     }
 
-    /// Lowers a block's `metadata_entry` children into one keyed map.
-    ///
-    /// Rejects a repeated key at the later of the two, which is the one the
-    /// author added. Rejects an `Unset` outright: a `defaults` entry declares
-    /// the very value a per-definition `none` deletes, so an unset here has
-    /// nothing it could mean.
     fn lower_entry_block(
         &mut self,
         block: Node<'_>,
@@ -1370,12 +1323,7 @@ impl<'a, 'src> Lowerer<'a, 'src> {
         Ok(entries)
     }
 
-    /// Lowers one `metadata_entry` to its key, typed value, and the key's span.
-    ///
-    /// Charges the entry's source bytes exactly once, here, where the author
-    /// wrote them. Materializing a default into many definitions copies the
-    /// *value*, not the source, so it must not charge again — see
-    /// `charges_a_defaults_entry_source_bytes_once`.
+    /// Lowers one `metadata_entry` and charges its authored source bytes once.
     fn lower_metadata_entry(
         &mut self,
         node: Node<'_>,
@@ -1724,9 +1672,6 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                     if child.kind() == "comment" {
                         continue;
                     }
-                    // A map key is an identifier or a capture reference; the
-                    // JSON key is the node's text either way, so `$head` stays
-                    // `$head` and `key:`'s component spelling is unchanged.
                     let key_node = child.child_by_field_name("key").ok_or_else(|| {
                         self.error(child, DiagnosticCode::Syntax, "map entry has no key")
                     })?;
@@ -1765,12 +1710,6 @@ impl<'a, 'src> Lowerer<'a, 'src> {
         }
     }
 
-    /// The decoded contents of a `metadata_string` token.
-    ///
-    /// Handed to `serde_json`, which already implements JSON string semantics
-    /// exactly. The grammar's token and JSON's string grammar agree, so
-    /// hand-rolling escape handling here would only be a second, divergent
-    /// implementation of one specification.
     fn metadata_string_text(&self, node: Node<'_>) -> Result<String, CompileError> {
         serde_json::from_str::<String>(self.text(node)?).map_err(|error| {
             self.error(
@@ -1795,10 +1734,6 @@ impl<'a, 'src> Lowerer<'a, 'src> {
         })
     }
 
-    /// Reports at an entry's `key` field rather than at the whole entry.
-    ///
-    /// A duplicate is a fact about the key, and the author fixes it by deleting
-    /// or renaming that key — not the value beside it.
     fn error_at_key(
         &self,
         entry: Node<'_>,
@@ -1825,14 +1760,13 @@ impl<'a, 'src> Lowerer<'a, 'src> {
         )
     }
 
-    fn refuse_draft(&self, refusal: DraftRefusal) -> CompileError {
-        self.error_at_span(refusal.span, refusal.code, refusal.message)
+    fn draft_error(&self, error: DraftError) -> CompileError {
+        self.error_at_span(error.span, error.code, error.message)
     }
 
-    /// Fails with the `dangling_run` error if the draft holds such a run.
-    fn refuse_dangling_run(&self, draft: &DocumentDraft) -> Result<(), CompileError> {
+    fn reject_dangling_run(&self, draft: &DocumentDraft) -> Result<(), CompileError> {
         match draft.dangling_run() {
-            Some(refusal) => Err(self.refuse_draft(refusal)),
+            Some(error) => Err(self.draft_error(error)),
             None => Ok(()),
         }
     }
@@ -1852,8 +1786,6 @@ impl<'a, 'src> Lowerer<'a, 'src> {
         )?;
         self.check_recovery_node(members_node)?;
 
-        // `commaSep1` makes an empty `{}` a parse error, so emptiness needs no
-        // check of its own here.
         let mut members = Vec::new();
         let mut exact_members = Vec::new();
         let mut normalized_literals = Vec::new();
@@ -1867,7 +1799,6 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                     "unknown set member",
                 ));
             }
-            // As `surface` reads it, then as every other attribute does.
             let exact = self.decode_literal_value(value_node, false)?;
             let literal = self.nfc_literal(value_node, exact.clone());
             normalized_literals.extend(self.literal_warnings(&format!("definition `{name}`")));
@@ -1891,14 +1822,6 @@ impl<'a, 'src> Lowerer<'a, 'src> {
         })
     }
 
-    /// Lowers `test NAME := <test>.` into a catalog-scoped predicate.
-    ///
-    /// The body goes through [`Self::lower_test`], the same function a `[…]`
-    /// uses, which is what makes a named test mean exactly what writing it
-    /// inline would have meant. Depth starts at 1 rather than at the depth of
-    /// some enclosing expression: a declaration has no enclosing expression,
-    /// and the nesting a reference contributes is bounded at resolution by the
-    /// distribution budget instead.
     fn lower_test_definition(&mut self, node: Node<'_>) -> Result<ParsedTestDecl, CompileError> {
         self.check_recovery_node(node)?;
         let name_node =
@@ -1924,12 +1847,6 @@ impl<'a, 'src> Lowerer<'a, 'src> {
         })
     }
 
-    /// Lowers `group NAME := key <op> value(s).` into a catalog-scoped
-    /// membership predicate.
-    ///
-    /// Values are `metadata_string`s: the predicate reads metadata, and
-    /// strings there are always quoted, so they decode through the same
-    /// function an annotation value uses.
     fn lower_group_definition(&mut self, node: Node<'_>) -> Result<ParsedGroupDecl, CompileError> {
         self.check_recovery_node(node)?;
         let name_node =
@@ -1967,8 +1884,6 @@ impl<'a, 'src> Lowerer<'a, 'src> {
             }
         };
 
-        // `commaSep1` makes an empty `{}` a parse error, and the scalar forms
-        // carry exactly one value, so emptiness needs no check of its own.
         let mut values: Vec<String> = Vec::new();
         let mut seen = HashSet::new();
         let mut cursor = body.walk();
@@ -1981,9 +1896,6 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                 ));
             }
             let value = self.metadata_string_text(value_node)?;
-            // Rejected rather than deduplicated, exactly as a `set` member is:
-            // the author meant one of them, and the compiler does not guess
-            // which.
             if !seen.insert(value.clone()) {
                 return Err(self.error(
                     value_node,
@@ -2235,8 +2147,6 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                             };
                             self.error_at_span(span, DiagnosticCode::SkipUnsupported, message)
                         })?;
-                // The rewritten expression replaces the authored one in the
-                // counts.
                 let (nodes, depth) = extent(&expr);
                 self.stats.expression_nodes = before_expr
                     .expression_nodes
@@ -2597,7 +2507,7 @@ impl<'a, 'src> Lowerer<'a, 'src> {
     }
 
     fn lower_document_link(
-        &self,
+        &mut self,
         node: Node<'_>,
     ) -> Result<super::model::ParsedAnnotationConstraint, CompileError> {
         use super::model::{
@@ -2637,12 +2547,12 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                 ));
             }
         };
-        let endpoint_name = self.lower_document_peer(peer)?;
+        let label = get("label")?;
+        let (endpoint_name, peer_test) = self.lower_document_peer(peer)?;
         let edge_name = node
             .child_by_field_name("edge")
             .map(|name| self.capture_name(name))
             .transpose()?;
-        let label = get("label")?;
         let label = (label.kind() != "any_relation")
             .then(|| self.metadata_string_text(label))
             .transpose()?;
@@ -2660,6 +2570,7 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                 (Pas | Bridging, "optional") => RelationPropertyTest::Optional(boolean()?),
                 (Discourse, "tag") => RelationPropertyTest::Tag(value),
                 (Discourse, "explicit") => RelationPropertyTest::Explicit(boolean()?),
+                (Pas | Bridging | Coreference, "referent") => RelationPropertyTest::Referent(value),
                 _ => return Err(AnnotationPropertyError::Unknown),
             })
         })?;
@@ -2673,27 +2584,28 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                 edge_name,
                 properties,
             },
+            peer_test,
         })
     }
 
-    fn lower_document_peer(&self, peer: Node<'_>) -> Result<Option<CompactString>, CompileError> {
+    fn lower_document_peer(
+        &mut self,
+        peer: Node<'_>,
+    ) -> Result<(Option<CompactString>, Option<ParsedTest>), CompileError> {
         match peer.kind() {
-            "anonymous_dependency_node" => Ok(None),
+            "anonymous_dependency_node" => Ok((None, None)),
             "graph_node_binding" => {
                 let predicate = peer.child_by_field_name("predicate").ok_or_else(|| {
                     self.error(peer, DiagnosticCode::Syntax, "missing endpoint selector")
                 })?;
-                if predicate.named_child_count() != 0 {
-                    return Err(self.error(
-                        predicate,
-                        DiagnosticCode::Syntax,
-                        "document endpoint bindings require []",
-                    ));
-                }
+                let test = (predicate.named_child_count() != 0)
+                    .then(|| self.lower_token_test(predicate, 0))
+                    .transpose()
+                    .map_err(|diagnostic| CompileError::from_diagnostics(vec![diagnostic]))?;
                 let name = peer.child_by_field_name("name").ok_or_else(|| {
                     self.error(peer, DiagnosticCode::Syntax, "missing endpoint name")
                 })?;
-                Ok(Some(CompactString::new(self.text(name)?)))
+                Ok((Some(CompactString::new(self.text(name)?)), test))
             }
             _ => Err(self.error(
                 peer,
@@ -2704,7 +2616,7 @@ impl<'a, 'src> Lowerer<'a, 'src> {
     }
 
     fn lower_same_entity(
-        &self,
+        &mut self,
         node: Node<'_>,
     ) -> Result<super::model::ParsedAnnotationConstraint, CompileError> {
         use super::model::ParsedAnnotationConstraint;
@@ -2727,10 +2639,13 @@ impl<'a, 'src> Lowerer<'a, 'src> {
         } else {
             MembershipKind::Identity
         };
+        let (anchor, peer) = (get("anchor")?, get("peer")?);
+        let (endpoint_name, peer_test) = self.lower_document_peer(peer)?;
         Ok(ParsedAnnotationConstraint::SharedEntity {
-            anchor: self.lower_span_operand(get("anchor")?)?,
+            anchor: self.lower_span_operand(anchor)?,
             membership,
-            endpoint_name: self.lower_document_peer(get("peer")?)?,
+            endpoint_name,
+            peer_test,
         })
     }
 
@@ -2952,8 +2867,6 @@ impl<'a, 'src> Lowerer<'a, 'src> {
         })
     }
 
-    /// Lowers one `relation_constraint`, diagnosing the endpoint and modifier
-    /// combinations the relation model does not take.
     fn lower_relation(&mut self, constraint: Node<'_>) -> Result<LoweredRelation, CompileError> {
         use super::model::{DependencyLayer, ParsedEnhancedRelation, RelationExtent};
         let syntax = RelationSyntax::read(self, constraint)?;
@@ -3290,7 +3203,6 @@ impl<'a, 'src> Lowerer<'a, 'src> {
         }
     }
 
-    /// The name and span of a `$name` operand of a `where` node constraint.
     fn lower_node_operand(
         &self,
         operand: Node<'_>,
@@ -3314,8 +3226,8 @@ impl<'a, 'src> Lowerer<'a, 'src> {
         Ok(ops.into_boxed_slice())
     }
 
-    // Fill a reserved entry slot, continuing at exit. Return whether a route
-    // can reach exit without consuming an edge, even if it tests a word.
+    /// Fills the reserved `entry` slot transitioning to `exit`, returning
+    /// whether any route reaches `exit` without consuming an edge.
     fn lower_path_part(
         &mut self,
         node: Node<'_>,
@@ -3770,8 +3682,6 @@ impl<'a, 'src> Lowerer<'a, 'src> {
             "*" => Some((0, None)),
             "+" => Some((1, None)),
             text if text.starts_with('{') && text.ends_with('}') => {
-                // Guarded by `starts_with('{') && ends_with('}')`, so both ends
-                // are single-byte ASCII braces and the interior is a char slice.
                 #[expect(
                     clippy::string_slice,
                     reason = "guarded by {{...}} brace delimiters, ASCII char boundaries"
@@ -3832,12 +3742,6 @@ impl<'a, 'src> Lowerer<'a, 'src> {
         Ok(expressions)
     }
 
-    /// Lowers a `[…]` body, maps all token attributes and compiles all
-    /// regexes at one strict boundary.
-    ///
-    /// An empty bracket pair is [`ParsedTest::And`] over no operands, which
-    /// distributes to exactly one empty branch — the zero-attribute predicate
-    /// the runtime has always compiled to `CompiledPredicate::Empty`.
     fn lower_token_test(&mut self, node: Node<'_>, depth: usize) -> Result<ParsedTest, Diagnostic> {
         let mut body = None;
         let mut cursor = node.walk();
@@ -3874,16 +3778,11 @@ impl<'a, 'src> Lowerer<'a, 'src> {
             "attribute_conjunction" => Ok(ParsedTest::And(self.lower_test_operands(node, depth)?)),
             "test_disjunction" => Ok(ParsedTest::Or(self.lower_test_operands(node, depth)?)),
             "test_negation" => {
-                // `seq('!', choice($.parenthesized_test, $.test_reference))`,
-                // so exactly one named child and no field on it.
                 let operand = only_test_child(self.source, &self.source_label, node)?;
                 Ok(ParsedTest::Not(Box::new(
                     self.lower_test(operand, depth.saturating_add(1))?,
                 )))
             }
-            // Pure syntax, like `parenthesized_pattern`: the parentheses have
-            // already done their work by grouping, and keeping a node for them
-            // would make `(a)` and `a` distinct parsed trees.
             "parenthesized_test" => {
                 let inner = only_test_child(self.source, &self.source_label, node)?;
                 self.lower_test(inner, depth.saturating_add(1))
@@ -3921,11 +3820,6 @@ impl<'a, 'src> Lowerer<'a, 'src> {
         }
     }
 
-    /// The operands of a flat `&` or `|` list.
-    ///
-    /// Both rules are `repeat1`, so the operands are direct named children and
-    /// the recursion never sees a right-nested spine — the shape
-    /// `attribute_conjunction`'s grammar comment demands.
     fn lower_test_operands(
         &mut self,
         node: Node<'_>,
@@ -3954,12 +3848,6 @@ impl<'a, 'src> Lowerer<'a, 'src> {
         })
     }
 
-    /// Lowers one `[key op operand]` test.
-    ///
-    /// Returns [`ParsedAttr`] rather than [`AttrValue`] because `in`/`not in`
-    /// admit a `set_reference`, whose members live in another document until
-    /// the catalog is accumulated. Every other operator produces a
-    /// [`ParsedAttrValue::Resolved`] here and is final.
     fn lower_attribute(&mut self, node: Node<'_>) -> Result<ParsedAttr, CompileError> {
         self.check_recovery_node(node)?;
         let key_node = required_field(
@@ -4086,8 +3974,6 @@ impl<'a, 'src> Lowerer<'a, 'src> {
         }
         let key = LiteralKey::of(&attr);
         let value = match mode {
-            // Exact mode. Literals only: a regex operand here silently read as
-            // an unanchored search, which is the defect `~` exists to fix.
             AttributeMode::Exact => {
                 let value_node =
                     required_field(self.source, &self.source_label, node, "value", "value")?;
@@ -4098,8 +3984,6 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                     AttrValueType::Single(literal)
                 }
             }
-            // Search mode: literals use substring containment and regexes use
-            // `is_match` semantics.
             AttributeMode::Search => {
                 let value_node =
                     required_field(self.source, &self.source_label, node, "value", "value")?;
@@ -4130,7 +4014,7 @@ impl<'a, 'src> Lowerer<'a, 'src> {
             AttributeMode::Near => {
                 let value_node =
                     required_field(self.source, &self.source_label, node, "value", "value")?;
-                // Resolve the `near` operand as a word-vector vocabulary key.
+                // Keep NFC spelling for word-vector lookup rather than attribute-specific `text` folding.
                 let word = self.lower_literal_value(value_node, negated, LiteralKey::Other)?;
                 let threshold_node = required_field(
                     self.source,
@@ -4206,10 +4090,6 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                 }
             }
             AttributeMode::Set => {
-                // `attribute` offers two operands here: an inline `value_set`
-                // and a `set_reference`. A reference cannot resolve at this
-                // point — the set may be declared in another accumulated
-                // document — so it is carried to `bind` instead.
                 if let Some(reference) = node.child_by_field_name("set") {
                     self.check_recovery_node(reference)?;
                     let name_node = reference.child_by_field_name("name").ok_or_else(|| {
@@ -4344,12 +4224,6 @@ impl<'a, 'src> Lowerer<'a, 'src> {
         Ok(self.normalized_literal(value_node, exact, key))
     }
 
-    /// Lowers a value node that must be a literal.
-    ///
-    /// Serves `=`, `!=`, `in`, and `not in` — every operator whose operand
-    /// rules exclude a regex. `negated` selects which match-mode operator the
-    /// diagnostic recommends: recommending `!~` for a positive `in {…}` would
-    /// send the author to the complement of what they wrote.
     fn decode_literal_value(
         &self,
         value_node: Node<'_>,
@@ -4406,24 +4280,15 @@ impl<'a, 'src> Lowerer<'a, 'src> {
         }
     }
 
-    /// Decode `\uXXXX` and `\\` in a non-regex literal value.
-    ///
-    /// Regex values are excluded: their backslashes belong to the regex engine.
-    /// Every unrecognised escape is an error rather than a literal backslash,
-    /// which keeps the remaining spellings available for later use.
-    ///
-    /// This is also the one place every unquoted literal passes through — `=`,
-    /// `!=`, `in`, `not in`, `~`, `!~` and a `set` member alike — which is why
-    /// [`Self::refuse_unspaced_pipe`] is called from here rather than from
-    /// each operator's arm. Reaching it at all is what proves the value is not
-    /// a regex.
+    /// Decodes `\uXXXX` and `\\` in unquoted literals and rejects unspaced `|`,
+    /// wrapped quotes, and unrecognized escapes.
     fn decode_literal_escapes(
         &self,
         node: Node<'_>,
         text: &str,
     ) -> Result<CompactString, CompileError> {
-        self.refuse_unspaced_pipe(node, text)?;
-        self.refuse_quoted_value(node, text)?;
+        self.reject_unspaced_pipe(node, text)?;
+        self.reject_quoted_value(node, text)?;
         if !text.contains('\\') {
             return Ok(text.into());
         }
@@ -4438,9 +4303,7 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                 Some('\\') => decoded.push('\\'),
                 Some('u') => {
                     let digits: String = characters.by_ref().take(4).collect();
-                    // `from_str_radix` alone would accept a leading sign, so
-                    // `\u+123` would name U+0123. Four hex digits means four
-                    // hex digits.
+                    // `u32::from_str_radix` accepts a leading `+`, so check all four bytes are ASCII hex digits.
                     let code = (digits.len() == 4
                         && digits.chars().all(|digit| digit.is_ascii_hexdigit()))
                     .then(|| u32::from_str_radix(&digits, 16).ok())
@@ -4467,9 +4330,6 @@ impl<'a, 'src> Lowerer<'a, 'src> {
         Ok(decoded.into())
     }
 
-    /// The literal `value` as the attribute it is compared with reads it:
-    /// a `text` literal as its folded key, a `surface` literal as written,
-    /// and any other in NFC.
     fn normalized_literal(
         &mut self,
         node: Node<'_>,
@@ -4540,7 +4400,6 @@ impl<'a, 'src> Lowerer<'a, 'src> {
         });
     }
 
-    /// Drains the pending literal notes as warnings in the definition `label`.
     fn literal_warnings(&mut self, label: &str) -> Vec<Diagnostic> {
         std::mem::take(&mut self.literal_notes)
             .into_iter()
@@ -4558,22 +4417,8 @@ impl<'a, 'src> Lowerer<'a, 'src> {
             .collect()
     }
 
-    /// Reject an unquoted literal that contains a `|`.
-    ///
-    /// The grammar's bare `value` token stops at `&` and does **not** stop at
-    /// `|`, so `[text=a|text=b]` lowers to one atom whose value is the seven
-    /// characters `a|text=b`. That predicate matches no token, emits nothing,
-    /// and is indistinguishable from the phenomenon being absent — while
-    /// `[text=a & unidic.pos1=N]` written unspaced means exactly what it looks like,
-    /// which is what makes the wrong reading the natural one to write.
-    ///
-    /// Rejecting this spelling prevents a silently empty result. Literal pipes
-    /// remain expressible because escape decoding runs after tokenization.
-    ///
-    /// Regex operands never reach here — [`Self::lower_leaf_value`] routes them
-    /// to [`Self::lower_regex`] first — which is what keeps `[text~/a|b/]`,
-    /// where `|` is legitimate alternation, accepted.
-    fn refuse_unspaced_pipe(&self, node: Node<'_>, text: &str) -> Result<(), CompileError> {
+    /// Rejects unquoted literals containing `|`, because the grammar's `value` token does not stop at `|`.
+    fn reject_unspaced_pipe(&self, node: Node<'_>, text: &str) -> Result<(), CompileError> {
         if !text.contains('|') {
             return Ok(());
         }
@@ -4588,26 +4433,8 @@ impl<'a, 'src> Lowerer<'a, 'src> {
         ))
     }
 
-    /// Reject an unquoted literal wrapped in double quotes, metadata's quoting
-    /// convention.
-    ///
-    /// lingrep patterns quotes metadata values always and token-test values never, so
-    /// `[text="の"]` is well-formed and matches the three-character literal
-    /// `"の"`. No corpus holds one, so the catalog compiles with no warning
-    /// and reports zero matches, the same empty result that
-    /// [`Self::refuse_unspaced_pipe`] rejects.
-    ///
-    /// Reached from [`Self::decode_literal_escapes`], so it covers every
-    /// unquoted literal position at once: `=`, `!=`, `in`, `not in`, `has`,
-    /// `has any` and a `set` member. Regex operands never arrive here, so
-    /// `[text~/"/]` is untouched.
-    ///
-    /// The quotes a Japanese IME or a word processor types, typographic
-    /// and corner brackets included, are rejected the same way.
-    ///
-    /// A literal that begins and ends with a quote remains expressible,
-    /// because escape decoding runs after tokenization.
-    fn refuse_quoted_value(&self, node: Node<'_>, text: &str) -> Result<(), CompileError> {
+    /// Rejects unquoted token-test literals wrapped in matching quote or corner-bracket pairs.
+    fn reject_quoted_value(&self, node: Node<'_>, text: &str) -> Result<(), CompileError> {
         const QUOTES: &[(&[char], &[char])] = &[
             (&['"'], &['"']),
             (&['“', '”'], &['“', '”']),
@@ -4617,8 +4444,6 @@ impl<'a, 'src> Lowerer<'a, 'src> {
             (&['＂'], &['＂']),
             (&['＇'], &['＇']),
         ];
-        // `strip_suffix` after `strip_prefix` is what makes a lone `"` not a
-        // wrapping pair: stripping the prefix leaves nothing for the suffix.
         let Some((open, inner, close)) = QUOTES.iter().find_map(|(opens, closes)| {
             let open = text.chars().next().filter(|first| opens.contains(first))?;
             let rest = text.strip_prefix(open)?;
@@ -4690,7 +4515,7 @@ impl<'a, 'src> Lowerer<'a, 'src> {
             });
         }
         if key == LiteralKey::Text {
-            // NFC first: a character only NFC changes is `RegexNotNfc`'s.
+            // Normalize to NFC first so NFC-only differences are reported by `RegexNotNfc` alone.
             let normalized = NormalizationPolicy::Nfc.apply(inner.to_owned());
             let folded = text_key(&normalized);
             if folded != normalized {
@@ -4751,13 +4576,6 @@ impl<'a, 'src> Lowerer<'a, 'src> {
         Ok(())
     }
 
-    /// [`Self::check_recovery_node`] over an entire subtree.
-    ///
-    /// The expression lowerer gets this for free — it calls
-    /// `check_recovery_node` at every node it descends through. The policy
-    /// lowerer is a separate module that does not carry this `Lowerer`'s
-    /// recovery heuristics, so its block is checked whole before it is handed
-    /// over rather than growing a second, weaker copy of them.
     fn check_recovery_subtree(&self, node: Node<'_>) -> Result<(), CompileError> {
         self.check_recovery_node(node)?;
         let mut cursor = node.walk();
@@ -4812,9 +4630,6 @@ impl<'a, 'src> Lowerer<'a, 'src> {
         }
     }
 
-    /// Report a recovery node, re-pointing the one shape tree-sitter gets
-    /// unhelpfully wrong: a definition whose `.` is missing and which is
-    /// followed by another definition.
     fn recovery_error(&self, node: Node<'_>) -> CompileError {
         let error = if let Some(offset) = self.unterminated_definition_offset(node) {
             error_at_offset(
@@ -4896,10 +4711,7 @@ impl<'a, 'src> Lowerer<'a, 'src> {
             return None;
         }
 
-        // Consume ONE more node only when it is literally the `pattern` or
-        // `fragment` keyword on the same line as the name. Consuming an
-        // arbitrary run of `bare_element`s would eat a legitimate trailing
-        // pattern reference — `a := ref` — and lose the real final term.
+        // Step past a `pattern` or `fragment` keyword on the same line as the absorbed name.
         let mut previous = name.prev_named_sibling()?;
         if previous.kind() == "bare_element"
             && matches!(self.text(previous).ok()?, "pattern" | "fragment")
@@ -4908,14 +4720,10 @@ impl<'a, 'src> Lowerer<'a, 'src> {
             previous = previous.prev_named_sibling()?;
         }
 
-        // `#…` runs to end of line, so a `.` placed after a comment would be
-        // swallowed by it. Step back to the last real term.
         while previous.kind() == "comment" {
             previous = previous.prev_named_sibling()?;
         }
 
-        // The absorbed header must start on a later line than the term ends.
-        // Two definitions on one line are ambiguous; retain generic diagnostics.
         if name.start_position().row <= previous.end_position().row {
             return None;
         }
@@ -4928,7 +4736,7 @@ impl<'a, 'src> Lowerer<'a, 'src> {
             return Err(self.error(
                 node,
                 DiagnosticCode::InvalidRelationModifier,
-                "a binding declaration needs a local name",
+                "a binding declaration requires a local name",
             ));
         }
         self.capture_name(node)
@@ -4973,12 +4781,6 @@ impl<'a, 'src> Lowerer<'a, 'src> {
     }
 }
 
-/// Wraps an inline-literal attribute as already resolved.
-///
-/// Used where the lowerer synthesizes a predicate itself rather than reading
-/// one out of `attribute`: a bare literal token, and the tests' expectations.
-/// [`Lowerer::lower_attribute`] builds its own variant, because only it can
-/// see whether the operand was a `set_reference`.
 fn resolved_attr(attribute: AttrValue) -> ParsedAttr {
     ParsedAttr {
         attr: attribute.attr.into(),
@@ -5074,7 +4876,6 @@ fn only_test_child<'tree>(
     })
 }
 
-/// A `relation_constraint` endpoint by node kind.
 #[derive(Clone, Copy)]
 enum Endpoint<'tree> {
     Capture(Node<'tree>),
@@ -5096,7 +4897,6 @@ impl<'tree> Endpoint<'tree> {
     }
 }
 
-/// Every field of one `relation_constraint`, read once.
 struct RelationSyntax<'tree> {
     node: Node<'tree>,
     negated: bool,
@@ -5245,9 +5045,7 @@ fn required_field<'tree>(
     Ok(child)
 }
 
-/// Build an error at an explicit byte offset rather than at a node's range.
-/// The resulting span is zero-width, matching what tree-sitter produces for a
-/// MISSING token — the renderer already handles that shape.
+/// Builds a zero-width error diagnostic at `offset`, matching tree-sitter's MISSING-token span shape.
 fn error_at_offset(
     source: &PatternSource<'_>,
     source_label: Arc<str>,
@@ -5266,11 +5064,6 @@ fn error_at_offset(
     )])
 }
 
-/// Build an error at an explicit byte range.
-///
-/// Used where the offending thing is a recorded `SourceSpan` rather than a live
-/// CST node — a materialized default's key, for instance, whose node belongs to
-/// the `defaults` block and not to the definition being reported.
 fn error_at_range(
     source: &PatternSource<'_>,
     source_label: Arc<str>,
@@ -5305,11 +5098,7 @@ fn error_at(
     )])
 }
 
-/// One error diagnostic anchored at a node, with its line and column.
-///
-/// `pub(super)` because the policy lowerer is a sibling module rather than a
-/// method on [`Lowerer`], and reporting through a second construction path
-/// would let the two drift on how a position is computed.
+/// Builds an error diagnostic anchored at `node` with computed line and column.
 pub(super) fn diagnostic_at(
     source: &PatternSource<'_>,
     source_label: Arc<str>,
@@ -5329,8 +5118,6 @@ pub(super) fn diagnostic_at(
 }
 
 fn source_line_column(source: &str, offset: usize) -> (usize, usize) {
-    // `offset` is a tree-sitter byte offset (diagnostic/`node.start_byte()`),
-    // always char-aligned.
     #[expect(
         clippy::string_slice,
         reason = "`offset` is a tree-sitter byte offset, always a char boundary"

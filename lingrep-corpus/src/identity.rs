@@ -9,9 +9,6 @@ const SOURCE_BYTES_DOMAIN: &[u8] = b"lingrep-corpus/source-bytes/v1";
 const INVENTORY_DOMAIN: &[u8] = b"lingrep-corpus/source-inventory/v1";
 const ANALYSIS_DOMAIN: &[u8] = b"lingrep-corpus/analysis-identity/v1";
 const SOURCE_ENTRY_TAG: u8 = 1;
-/// Non-document (context) bytes observed before any document: the tag that
-/// frames [`SourceObservation::observe_context_file`]. Distinct from
-/// [`SOURCE_ENTRY_TAG`] so the two frame shapes can never collide.
 const CONTEXT_ENTRY_TAG: u8 = 2;
 const END_TAG: u8 = 255;
 
@@ -40,7 +37,7 @@ macro_rules! identity_type {
             }
         }
 
-        /// A JSON string of the [`Display`](std::fmt::Display) spelling.
+        /// Serializes as the 64 lowercase hex digits produced by [`Display`](std::fmt::Display).
         impl serde::Serialize for $name {
             fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
                 serializer.serialize_str(&lingrep_core::digest::encode_digest(&self.0))
@@ -85,13 +82,11 @@ const READER_WITH_NORMALIZATION_DOMAIN: &[u8] = b"lingrep/reader-with-normalizat
 const ADMISSION_DOMAIN: &[u8] = b"lingrep/sentence-admission/v2";
 
 impl ReaderIdentity {
-    /// Derives the identity of reading `config` under `normalization`, the
-    /// value an artifact records.
+    /// Derives the reader identity recorded in an artifact for `config` under
+    /// `normalization`.
     ///
-    /// Normalization is an input because it determines the bytes a reader admits.
-    /// It is also recorded on the analyzer descriptor, so an artifact's address
-    /// distinguishes `nfc` from `none` twice over; that redundancy is retained
-    /// to preserve stored artifact identities across versions.
+    /// Normalization is included here in addition to the analyzer descriptor
+    /// to preserve stored artifact identities across format versions.
     #[must_use]
     pub fn derive(
         config: &lingrep_core::corpus::CorpusReadConfig,
@@ -103,8 +98,8 @@ impl ReaderIdentity {
         )
     }
 
-    /// [`Self::derive`] for a Markdown reader as reader schema `revision`
-    /// identified it, to recognise an artifact an earlier ling built.
+    /// Equivalent to [`Self::derive`] for a Markdown reader at schema
+    /// `revision`, matching artifacts built by earlier releases.
     #[must_use]
     pub fn derive_markdown_at(
         config: &lingrep_core::corpus::MarkdownReaderConfig,
@@ -132,8 +127,6 @@ impl ReaderIdentity {
     }
 }
 
-/// The reader policy of `config` with reader tag `tag`, without its
-/// normalization.
 fn reader_policy_digest(config: &lingrep_core::corpus::CorpusReadConfig, tag: u64) -> [u8; 32] {
     use lingrep_core::corpus::CorpusFormat;
     let mut digest = blake3::Hasher::new();
@@ -153,7 +146,7 @@ fn reader_policy_digest(config: &lingrep_core::corpus::CorpusReadConfig, tag: u6
 }
 
 impl AdmissionIdentity {
-    /// The sentence-admission policy every build applies.
+    /// Returns the sentence-admission policy identity applied by all builds.
     #[must_use]
     pub fn current() -> Self {
         Self::from_bytes(*blake3::hash(ADMISSION_DOMAIN).as_bytes())
@@ -162,20 +155,11 @@ impl AdmissionIdentity {
 
 /// Semantic inputs that distinguish analyses of the same sources.
 ///
-/// The analyzer input is the descriptor's complete
-/// [`SemanticAnalysisIdentity`], not a resource fingerprint. A resource
-/// fingerprint covers the dictionary a run loaded and nothing else, so two
-/// reachable configurations that change what a build *emits* — a Sudachi
-/// split mode, a segmentation mode — used to derive one identity and address
-/// one artifact. Keying on the descriptor closes that by construction: any
-/// semantic difference the descriptor records is a different address.
-///
-/// The dictionary fingerprint survives as an independently recorded
-/// inspection fact on the manifest. It is not an identity input.
-///
-/// Construct through [`AnalysisInputs::new`], which takes the descriptor and
-/// derives the storage schema from it; the fields are private so the two
-/// cannot drift.
+/// The analyzer component uses the descriptor's full
+/// [`SemanticAnalysisIdentity`], so any semantic difference recorded on the
+/// descriptor yields a distinct artifact address. Construct values via
+/// [`AnalysisInputs::new`], which derives the storage schema identity directly
+/// from the descriptor.
 #[derive(Clone)]
 pub struct AnalysisInputs {
     reader: ReaderIdentity,
@@ -185,11 +169,9 @@ pub struct AnalysisInputs {
 }
 
 impl AnalysisInputs {
-    /// Builds inputs from a reader, an admission policy, and an analyzer
-    /// descriptor.
-    ///
-    /// The storage schema identity is taken from the descriptor, so it always
-    /// agrees with the semantics it is stored beside.
+    /// Builds inputs from a reader identity, an admission policy, and an
+    /// analyzer descriptor, deriving the storage schema identity from
+    /// `descriptor`.
     #[must_use]
     pub fn new(
         reader: ReaderIdentity,
@@ -218,11 +200,6 @@ impl AnalysisInputs {
         Ok(inputs)
     }
 
-    /// Reconstructs inputs from facts a manifest already recorded.
-    ///
-    /// No descriptor is available on this path, so no agreement check runs:
-    /// the values are read back exactly as the build that wrote them stored
-    /// them.
     pub(crate) const fn from_recorded(
         reader: ReaderIdentity,
         admission: AdmissionIdentity,
@@ -237,31 +214,26 @@ impl AnalysisInputs {
         }
     }
 
-    /// Returns the reader-policy identity.
     #[must_use]
     pub const fn reader(&self) -> ReaderIdentity {
         self.reader
     }
 
-    /// Returns the sentence-admission identity.
     #[must_use]
     pub const fn admission(&self) -> AdmissionIdentity {
         self.admission
     }
 
-    /// Returns the analyzer's complete semantic identity.
     #[must_use]
     pub const fn analyzer(&self) -> SemanticAnalysisIdentity {
         self.analyzer
     }
 
-    /// Returns the stored token-schema identity.
     #[must_use]
     pub const fn token_schema(&self) -> TokenSchemaIdentity {
         self.token_schema
     }
 
-    /// Returns these inputs with a different reader identity.
     #[must_use]
     pub fn with_reader(&self, reader: ReaderIdentity) -> Self {
         Self {
@@ -273,14 +245,13 @@ impl AnalysisInputs {
     }
 }
 
-/// Invalid source-observation state or a canonical-frame length overflow.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum IdentityError {
     #[error("source observation is not in a valid state for this operation")]
     InvalidState,
     #[error("canonical identity frame length overflow")]
     LengthOverflow,
-    #[error("token schema identity disagrees with the analyzer descriptor")]
+    #[error("token schema identity differs from the analyzer descriptor")]
     TokenSchemaMismatch,
 }
 
@@ -310,14 +281,11 @@ struct ObservationState {
     source: blake3::Hasher,
     inventory: blake3::Hasher,
     document_count: u64,
-    /// Set by the first [`SourceObservation::begin_source`]: context files
-    /// are only observable before the first document starts.
     started: bool,
     phase: ObservationPhase,
 }
 
 impl SourceObservation {
-    /// Starts an empty, ordered observation.
     pub fn new() -> Self {
         let mut source = blake3::Hasher::new();
         let mut inventory = blake3::Hasher::new();
@@ -334,21 +302,13 @@ impl SourceObservation {
         }
     }
 
-    /// Observes one non-document (context) file in full: its name and
-    /// content bytes reach `source_identity` only.
+    /// Observes one non-document context file in full, hashing its logical name
+    /// and bytes into `source_identity` without updating `document_count` or
+    /// `ordered_inventory_digest`.
     ///
-    /// Valid only in the `Ready` phase and only **before the first
-    /// [`Self::begin_source`]**; mid-observation calls are
-    /// [`IdentityError::InvalidState`]. The order among context files is
-    /// the caller's — it must be byte-sorted, reproducible order — and the
-    /// bytes are domain-separated under `SOURCE_BYTES_DOMAIN` exactly as a
-    /// document's content is.
-    ///
-    /// Deliberate restrictions: it does **not** increment `document_count`
-    /// (a context file is not a document, and `document_count` is
-    /// cross-checked against the discovery inventory) and it does **not**
-    /// touch the `inventory` hasher, so `ordered_inventory_digest` stays
-    /// the ordered logical *document* names.
+    /// Callers must pass context files in a deterministic byte-sorted order
+    /// before the first [`Self::begin_source`]; later calls return
+    /// [`IdentityError::InvalidState`].
     pub fn observe_context_file(
         &self,
         logical_name: &str,
@@ -434,7 +394,8 @@ impl SourceObservation {
         Ok(())
     }
 
-    /// Finalizes this observation and makes all later transitions invalid.
+    /// Finalizes this observation; any subsequent state transition returns
+    /// [`IdentityError::InvalidState`].
     pub fn finish(&self) -> Result<ObservedSources, IdentityError> {
         let mut state = self.state.lock().map_err(|_| IdentityError::InvalidState)?;
         if !matches!(state.phase, ObservationPhase::Ready) {
@@ -515,17 +476,14 @@ impl Default for SourceObservation {
 }
 
 impl ObservedSources {
-    /// Returns the identity produced from this builder-owned observation.
     pub fn source_identity(&self) -> &SourceIdentity {
         &self.source_identity
     }
 
-    /// Returns the digest of ordered logical source names.
     pub fn ordered_inventory_digest(&self) -> &[u8; 32] {
         &self.ordered_inventory_digest
     }
 
-    /// Returns the number of completed logical source documents.
     pub fn document_count(&self) -> u64 {
         self.document_count
     }
@@ -639,7 +597,6 @@ mod reader_identity_tests {
         );
     }
 
-    /// Normalization is an input, so the two policies never collide.
     #[test]
     fn the_two_normalization_policies_derive_distinct_identities() {
         assert_ne!(

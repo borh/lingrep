@@ -378,7 +378,7 @@ mod tests {
     }
 
     #[test]
-    fn admission_refuses_excessive_active_structure_and_parent_depth() {
+    fn admission_rejects_excessive_active_structure_and_parent_depth() {
         for parents in [false, true] {
             let mut events = vec![CorpusEvent::DocumentStart {
                 source_name: "budget".into(),

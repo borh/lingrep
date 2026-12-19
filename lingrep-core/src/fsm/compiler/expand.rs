@@ -224,9 +224,7 @@ pub fn expand_pattern_definition(
     };
     render_definition(entry, &index, text, limits, &mut state)?;
 
-    // The splice carries whatever spacing the referenced body happened to have,
-    // so hand the result to the formatter rather than shipping `@A`'s
-    // indentation in the middle of `@B`'s line.
+    // Reformat the spliced output so inlined fragments do not carry their declaration-site indentation.
     if state.has_scoped_reference {
         state.references.clear();
     }
@@ -251,17 +249,11 @@ pub fn expand_pattern_definition(
     }))
 }
 
-/// One definition's place in the source: what it is called, what kind it is,
-/// where its whole declaration sits, and where the body after `:=` sits.
 struct Entry<'tree, 'source> {
     name: &'source str,
     kind: ExpandedDefinitionKind,
-    /// The authored text of the whole declaration.
     declaration: &'source str,
     analytical_entries: Vec<&'source str>,
-    /// The declaration's own node, which is what the renderer walks: a
-    /// reference is resolved by descending into the referent's subtree, so the
-    /// tree has to outlive the index.
     node: Node<'tree>,
 }
 
@@ -361,28 +353,14 @@ fn body_nodes<'tree>(node: Node<'tree>) -> Vec<Node<'tree>> {
         .collect()
 }
 
-/// Whether a substituted body has to be parenthesized where it lands.
-///
-/// A `set_reference` stands where a braced set does and never is. The other two
-/// stand where an expression does, and a *composite* one re-associates against
-/// whatever surrounds it unless it is bracketed: `@A+` with `A := [x] [y]`
-/// means `([x] [y])+`, never `[x] [y]+`. An atomic body is already a unit and
-/// gets no parentheses, which is most of them — the tracked catalogs' fragments
-/// are overwhelmingly a single `[…]`, and wrapping every one of those turned an
-/// expansion into a hedge.
-///
-/// The one case that is atomic and still needs the brackets is a test behind
-/// `!`, because `!` takes `(…)` or `@name` and nothing else, so `[!@T]` with
-/// `T := text=x` cannot become `[!text=x]`.
+/// Returns whether a substituted body requires parentheses at `at` to preserve
+/// precedence (for example `@A+` with `A := [x] [y]` becomes `([x] [y])+`, and
+/// `[!@T]` requires parentheses around the negated attribute).
 fn needs_parentheses(kind: ReferenceKind, at: Node<'_>, body: &[Node<'_>]) -> bool {
     if kind == ReferenceKind::Set {
         return false;
     }
-    // A reference that IS the whole body has nothing around it to re-associate
-    // against, so it never needs brackets. This is the common shape of a thin
-    // alias — `ている := @VERB_TEIRU.` — and wrapping it put a redundant pair
-    // of parentheses around the entire expansion of the first pattern a reader
-    // opens.
+    // A reference occupying the whole definition body cannot re-associate.
     if at
         .parent()
         .is_some_and(|parent| parent.kind().ends_with("_definition"))
@@ -413,13 +391,7 @@ fn needs_parentheses(kind: ReferenceKind, at: Node<'_>, body: &[Node<'_>]) -> bo
     }
 }
 
-/// Render a definition with every reference resolved, depth first.
-///
-/// Recursive rather than pass-based because the recursion *is* the cycle check:
-/// `path` holds the names currently being expanded, so `@A` reaching itself is
-/// caught at the reference that closes the loop and named there. Nothing else
-/// in this module would catch it — the preflight lowers the document, which
-/// checks syntax and shape, and leaves reference resolution to `bind`.
+/// Renders a definition depth-first while tracking `state.path` to detect reference cycles.
 fn render_definition<'source>(
     entry: &Entry<'_, 'source>,
     index: &[Entry<'_, 'source>],
@@ -432,7 +404,6 @@ fn render_definition<'source>(
     render_children(&children, index, text, limits, false, state)
 }
 
-/// The body alone: everything after `:=`, without the terminating `.`.
 fn render_body<'source>(
     entry: &Entry<'_, 'source>,
     index: &[Entry<'_, 'source>],
@@ -456,12 +427,8 @@ fn render_children<'source>(
         if let Some(end) = previous {
             let gap = slice(text, (end, child.start_byte()));
             if inlined {
-                // A substituted body is collapsed to one line. It carried the
-                // line breaks and indentation of wherever it was *declared*,
-                // which mean nothing at the point it is spliced into — the
-                // ragged result is the whole reason this is not the author's
-                // gap. The emitting definition's own line structure survives,
-                // because it is rendered with `inlined` false.
+                // Collapse internal whitespace in inlined bodies to single
+                // spaces while preserving the outer definition's line breaks.
                 if !gap.is_empty() {
                     state.out.push(' ');
                 }
@@ -606,16 +573,7 @@ fn in_label_set(node: Node<'_>) -> bool {
         .is_some_and(|parent| parent.kind() == "label_set")
 }
 
-/// A `set` spliced into a relation bracket: its members, joined by `|`.
-///
-/// Everywhere else a `set_reference` stands exactly where a braced set stands,
-/// so the declaration's own `{…}` *is* the substitution and
-/// [`needs_parentheses`] says so. A relation bracket is the one place that is
-/// not true: `-[@S|obl]->` holds `|`-separated **terms**, so splicing the
-/// braces would give `-[{nsubj, obj}|obl]->`, which does not parse — and this
-/// module's contract is that an expansion re-compiles. The members joined by
-/// `|` do parse, and they are what `bind` expands the reference to anyway, so
-/// the text and the compiled meaning stay the same thing.
+/// Splices a `set` definition's members into a relation bracket as `|`-separated label terms.
 fn render_label_terms(
     entry: &Entry<'_, '_>,
     text: &str,
@@ -708,8 +666,6 @@ fn span(node: Node<'_>) -> (usize, usize) {
     reason = "tree-sitter byte offsets are always char boundaries"
 )]
 fn slice(text: &str, at: (usize, usize)) -> &str {
-    // Tree-sitter byte offsets are always char boundaries, and `at` only ever
-    // comes from one.
     &text[at.0..at.1]
 }
 
@@ -771,8 +727,6 @@ mod tests {
             expansion.expanded.as_deref(),
             Some("pattern top := (([upos=VERB] [upos=NOUN]) [text=を]) [lemma=する].")
         );
-        // First-appearance order, each once: `OUTER` is reached first even
-        // though `INNER` is the deeper of the two.
         assert_eq!(&*expansion.references, ["OUTER", "INNER"]);
     }
 
@@ -796,11 +750,8 @@ mod tests {
         .unwrap();
     }
 
-    /// The output is lingrep patterns, not a description of it. This is the property the
-    /// whole textual approach rests on, so it is asserted against the compiler
-    /// rather than against a string.
     #[test]
-    fn an_expansion_compiles_and_needs_no_further_expansion() {
+    fn an_expansion_compiles_without_further_expansion() {
         let source = concat!(
             "fragment A := [upos=VERB] | [upos=ADJ].\n",
             "test T := unidic.pos1=助詞.\n",
@@ -818,9 +769,6 @@ mod tests {
         .expect("an expansion must compile on its own");
     }
 
-    /// `@A+` with `A := [x] [y]` is `([x] [y])+`. Splicing the body bare would
-    /// quantify only its last element, which is a different pattern that still
-    /// compiles — the failure mode a parenthesis-free splice hides.
     #[test]
     fn a_quantified_reference_keeps_the_whole_body_under_its_quantifier() {
         let source = "fragment A := [upos=VERB] [upos=NOUN].\npattern p := @A+.\n";
@@ -830,10 +778,6 @@ mod tests {
         );
     }
 
-    /// An atomic body is spliced bare. Wrapping every reference turned an
-    /// expansion into a hedge — the tracked catalogs' fragments are
-    /// overwhelmingly a single `[…]`, so nearly every parenthesis in the output
-    /// was noise around something already a unit.
     #[test]
     fn an_atomic_body_is_substituted_without_parentheses() {
         let source = concat!(
@@ -848,9 +792,8 @@ mod tests {
         );
     }
 
-    /// A thin alias expands to its referent, not to a bracketed copy of it.
     #[test]
-    fn a_reference_that_is_the_whole_body_needs_no_parentheses() {
+    fn a_reference_that_is_the_whole_body_omits_parentheses() {
         let source = "fragment SEQ := [text in {て, で}] [lemma=居る].\nている := @SEQ.\n";
         assert_eq!(
             expansion(source, "ている").expanded.as_deref(),
@@ -858,13 +801,6 @@ mod tests {
         );
     }
 
-    /// A substituted body is collapsed to one line, and the emitting
-    /// definition's own line structure is kept.
-    ///
-    /// A fragment carries the indentation of wherever it was *declared*, which
-    /// means nothing where it is spliced: keeping it produced output ragged
-    /// enough to be unreadable on `patterns/argument-structure/double-wo.lx`, whose fragments run
-    /// four hand-indented lines each.
     #[test]
     fn a_multi_line_body_is_collapsed_where_it_lands() {
         let source = concat!(
@@ -877,8 +813,6 @@ mod tests {
         );
     }
 
-    /// A set reference stands where a braced set does, so it is substituted
-    /// bare — parenthesizing it would not parse.
     #[test]
     fn a_set_reference_is_substituted_without_parentheses() {
         let source = "set CONTENT := {動詞, 助動詞}.\npattern p := [unidic.pos1 in @CONTENT].\n";
@@ -903,12 +837,6 @@ mod tests {
         .unwrap();
     }
 
-    /// The one place the braces are the wrong substitution.
-    ///
-    /// A relation bracket holds `|`-separated terms, not a braced set, so the
-    /// splice the test above pins would produce `-[{nsubj, obj}|obl]->` and
-    /// break this module's contract that an expansion re-compiles. The
-    /// compilation is half the assertion for exactly that reason.
     #[test]
     fn a_set_reference_in_a_relation_bracket_is_substituted_as_label_terms() {
         let source = concat!(
@@ -920,8 +848,6 @@ mod tests {
             .expanded
             .expect("the set reference must be substituted");
         assert!(
-            // Joined by `|` here and re-spaced by the formatter, which gives
-            // `|` the spacing it gives every other `|`.
             expanded.contains("-[nsubj | obj | obl]->"),
             "the members must be joined as terms: {expanded}"
         );
@@ -932,11 +858,8 @@ mod tests {
         .expect("a label-set expansion must compile");
     }
 
-    /// A test reference is parenthesized, which is what keeps `!` in front of
-    /// an operand it accepts: `!` takes `(…)` or `@name` and nothing else, so
-    /// a bare splice of `text=x` into `[!@T]` would not compile.
     #[test]
-    fn a_negated_test_reference_keeps_the_parentheses_its_operand_needs() {
+    fn a_negated_test_reference_keeps_required_parentheses() {
         let source = "test T := unidic.pos1=助詞.\npattern p := [!@T].\n";
         let expanded = expansion(source, "p")
             .expanded
@@ -994,13 +917,13 @@ mod tests {
     }
 
     #[test]
-    fn a_source_that_does_not_parse_is_refused_by_location() {
+    fn a_source_that_does_not_parse_is_rejected_by_location() {
         let error = expand_pattern_definition(
             PatternSource::named("test.lx", "pattern p := [upos=VERB].\nq := [upos=].\n"),
             CompileLimits::default(),
             "p",
         )
-        .expect_err("a syntax error must be refused");
+        .expect_err("a syntax error must be rejected");
         assert!(
             matches!(error, ExpandError::Syntax { line: 2, .. }),
             "{error}"
@@ -1008,11 +931,11 @@ mod tests {
     }
 
     #[test]
-    fn an_undefined_reference_is_refused_only_when_the_expansion_reaches_it() {
+    fn an_undefined_reference_is_rejected_only_when_reached() {
         let source = "pattern p := [upos=VERB].\nq := @missing.\n";
         assert!(
             expansion(source, "p").expanded.is_none(),
-            "p stands on nothing and must expand"
+            "p has no references and must expand"
         );
 
         let error = expand_pattern_definition(
@@ -1020,7 +943,7 @@ mod tests {
             CompileLimits::default(),
             "q",
         )
-        .expect_err("q stands on a name that does not exist");
+        .expect_err("q references an undefined name");
         assert!(
             matches!(error, ExpandError::UnresolvedReference { ref name } if name == "missing"),
             "{error}"
@@ -1028,7 +951,7 @@ mod tests {
     }
 
     #[test]
-    fn a_reference_cycle_is_refused_with_the_path_that_closes_it() {
+    fn a_reference_cycle_is_rejected_with_the_closing_path() {
         let error = expand_pattern_definition(
             PatternSource::named(
                 "test.lx",
@@ -1037,7 +960,7 @@ mod tests {
             CompileLimits::default(),
             "p",
         )
-        .expect_err("a cycle must be refused");
+        .expect_err("a cycle must be rejected");
         assert!(
             matches!(error, ExpandError::ReferenceCycle { ref names } if names == &["p", "a", "b", "a"]),
             "{error}"
@@ -1091,7 +1014,7 @@ mod tests {
     }
 
     #[test]
-    fn an_expansion_past_the_source_budget_is_refused_by_name() {
+    fn an_expansion_past_the_source_budget_is_rejected_by_name() {
         let source = concat!(
             "fragment a := [upos=VERB] [upos=NOUN] [upos=ADJ] [upos=ADV].\n",
             "fragment b := @a @a @a @a.\n",
@@ -1101,12 +1024,12 @@ mod tests {
         let limits = CompileLimits::default()
             .tightened(|draft| draft.max_source_bytes = 512)
             .expect("512 bytes is a valid budget");
-        let refusal =
+        let rejection =
             normalize_expanded_pattern(PatternSource::named("test.lx", source), limits, "wide")
                 .expect_err("standalone source must fit the budget");
         assert!(
-            refusal.to_string().contains("exceeds 512 bytes"),
-            "{refusal}"
+            rejection.to_string().contains("exceeds 512 bytes"),
+            "{rejection}"
         );
         let error =
             expand_pattern_definition(PatternSource::named("test.lx", source), limits, "wide")
@@ -1117,9 +1040,6 @@ mod tests {
         );
     }
 
-    /// The declaration is the authored text, whitespace and all — it is what
-    /// the reader is looking at in the editor, and reformatting it would put a
-    /// second spelling of the same definition on screen beside the first.
     #[test]
     fn the_declaration_is_returned_exactly_as_authored() {
         let source = "fragment A := [upos=NOUN].\npattern p :=\n    @A\n  | [upos=VERB].\n";

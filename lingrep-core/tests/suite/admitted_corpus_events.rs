@@ -1,6 +1,6 @@
 //! Complete admitted event streams over Markdown and TEI readers and over
-//! hand-built reader streams, including the items an iterator yields after an
-//! error.
+//! hand-built reader streams, including the items that an iterator yields after
+//! an error.
 
 use std::io::{BufReader, Cursor};
 
@@ -11,8 +11,6 @@ use lingrep_core::corpus::{
 };
 use lingrep_core::scope::ScopeClause;
 
-/// Every item `events` yields, with each error replaced by its message, up to
-/// a bound that stops a stream that never ends.
 fn admitted<I>(events: I) -> Vec<Result<AdmittedCorpusEvent, String>>
 where
     I: Iterator<Item = std::io::Result<AdmittedCorpusEvent>>,

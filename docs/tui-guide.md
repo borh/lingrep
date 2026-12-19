@@ -22,8 +22,8 @@ Use `--pattern` for an inline expression or catalog.
 ling explore --pattern '[upos=VERB].' corpus.txt
 ```
 
-Prepared artifacts already contain analyzed tokens, so `--corpus` rejects
-`--dict-path`:
+Prepared artifacts already contain analyzed tokens, so `ling explore` rejects
+`--dict-path` when `--corpus` is specified:
 
 ```bash
 ling explore \
@@ -82,8 +82,8 @@ Surface and Context start their queries when you switch to the tab with a
 pattern selected. Use `Up`, `Down`, `PageUp`, and `PageDown` to scroll.
 
 Press `d` to toggle the detail panel. In Context, the selected KWIC row follows
-the scroll position. Pressing `Enter` outside Frequencies does not open the
-panel; `d` is the panel control.
+the scroll position. `Enter` does not open the detail panel outside
+Frequencies; use `d` to toggle the panel.
 
 ### Read the current source
 
@@ -121,13 +121,13 @@ without scanning the corpus again.
 
 1. Use `Tab` or `Shift+Tab` to switch focus between Pattern and Sample.
 2. Type into the focused field; `Backspace` removes the final character.
-3. Press `Enter` to display the matches the pattern publishes.
+3. Press `Enter` to display the matches that the pattern publishes.
 4. Press `Esc` to return to Frequencies.
 
 For example, enter `pattern verb := [upos=VERB].` as the pattern and
 `猫が走る。` as the sample.
 
-In a prepared corpus, highlight a row in Context and press `g` to open the
+In a prepared corpus, select a row in Context and press `g` to open the
 whole sentence in the Playground. Edit the pattern and press `Enter` to
 search the stored analysis again. The results identify the analysis source.
 

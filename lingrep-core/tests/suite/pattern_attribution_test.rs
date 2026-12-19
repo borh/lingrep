@@ -1,8 +1,5 @@
 #![allow(clippy::unwrap_used)]
-//! Tests for correct pattern name attribution in matches
-//!
-//! This tests that when multiple patterns overlap or share sub-patterns,
-//! each match is correctly attributed to the pattern that actually matched.
+//! Tests for pattern name attribution across overlapping and nested matches.
 
 use lingrep_core::fsm::{CompileLimits, CompiledCatalog, PatternSource, compile_catalog};
 use lingrep_core::token_match::{TokenAttributeIndex, TokenInfo};
@@ -116,12 +113,8 @@ fn test_surface_form_matches_pattern_extent() {
 
 #[test]
 fn test_complex_or_pattern_attribution() {
-    // Test pattern like: かもしれない := (@用言終止形 | [upos=NOUN] | @形状詞) か も [lemma=知る] @NAI
-    // Where the first part is an OR of multiple alternatives
-
     let fsm = compile("sub_a := [text=a].\ncomplex_or := @sub_a [text=x] [text=y].");
 
-    // Test with sub_a followed by x, y
     let tokens1 = vec![make_token("a"), make_token("x"), make_token("y")];
 
     let matches = fsm.find_matches(&tokens1);
@@ -147,15 +140,6 @@ fn test_complex_or_pattern_attribution() {
     );
 }
 
-/// Test that mimics the 'かもしれない' pattern structure from sfe.lx
-///
-/// Pattern: かもしれない := (?<命題> @用言終止形 | [upos=NOUN] | @形状詞) か も [lemma=知る] @NAI.
-///
-/// This pattern has:
-/// - A capture group with OR of multiple alternatives
-/// - Followed by specific tokens
-///
-/// The issue: 'かもしれない' and '形状詞' were showing identical surface forms
 #[test]
 fn test_kamoshirenai_style_pattern() {
     let fsm = compile(
@@ -167,13 +151,11 @@ fn test_kamoshirenai_style_pattern() {
          simple_keiyoushi := [upos=ADJ].",
     );
 
-    // Create tokens that should match kamoshirenai
-    // Using ADJ branch: ADJ KA MO shiru nai
     let mut tokens = Vec::new();
 
     let mut t1 = TokenInfo::default();
     t1.set(TokenAttributeIndex::Orth, "yoi".into());
-    t1.set(TokenAttributeIndex::Pos, "ADJ".into()); // Use Pos, not Pos1
+    t1.set(TokenAttributeIndex::Pos, "ADJ".into());
     tokens.push(t1);
 
     let mut t2 = TokenInfo::default();
@@ -221,7 +203,6 @@ fn test_kamoshirenai_style_pattern() {
         );
     }
 
-    // Collect matches by pattern name
     let kamoshirenai_matches: Vec<_> = matches
         .iter()
         .filter(|m| m.pattern.as_str().starts_with("kamoshirenai"))
@@ -232,14 +213,12 @@ fn test_kamoshirenai_style_pattern() {
         .filter(|m| m.pattern.as_str() == "keiyoushi" || m.pattern.as_str() == "simple_keiyoushi")
         .collect();
 
-    // Verify kamoshirenai matched
     assert!(
         !kamoshirenai_matches.is_empty(),
         "kamoshirenai pattern should match at least once, but found {} matches total",
         matches.len()
     );
 
-    // Verify that kamoshirenai matches are 5 tokens long
     for m in &kamoshirenai_matches {
         assert_eq!(
             m.end - m.start,
@@ -256,14 +235,12 @@ fn test_kamoshirenai_style_pattern() {
             .collect::<Vec<_>>()
             .join(" ");
 
-        // Surface should be something like "yoi KA MO shimasu nai"
         assert!(
             surface.contains("KA") && surface.contains("MO"),
             "kamoshirenai surface '{surface}' should contain KA and MO"
         );
     }
 
-    // Verify that keiyoushi matches are 1 token long
     for m in &keiyoushi_matches {
         assert_eq!(
             m.end - m.start,
@@ -279,10 +256,9 @@ fn test_kamoshirenai_style_pattern() {
             .collect::<Vec<_>>()
             .join(" ");
 
-        // Surface should NOT contain KA MO
         assert!(
             !surface.contains("KA") && !surface.contains("MO"),
-            "keiyoushi surface '{surface}' should NOT contain KA or MO"
+            "keiyoushi surface '{surface}' should not contain KA or MO"
         );
     }
 

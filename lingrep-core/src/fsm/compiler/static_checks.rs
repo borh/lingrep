@@ -42,7 +42,7 @@ pub enum UnsatisfiableKind {
     Definition,
 }
 
-/// Whether every span one definition publishes is also published by another.
+/// Whether every span that one definition publishes is also published by another.
 ///
 /// The comparison uses the longest match from each start and excludes spans
 /// that start strictly later and end strictly earlier than another selected
@@ -60,14 +60,14 @@ pub enum Containment {
         tokens: Vec<WitnessToken>,
         span: Range<usize>,
     },
-    /// The bodies use a form the check does not model.
+    /// The bodies use a form that the check does not model.
     NotDecided {
         construct: &'static str,
     },
     UnknownDefinition,
 }
 
-/// One token of a distinguishing sequence: the attributes the compared tests
+/// One token of a distinguishing sequence: the attributes that the compared tests
 /// read at this position. An attribute that is not listed is absent.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct WitnessToken {
@@ -103,16 +103,16 @@ pub struct WitnessAttribute {
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum WitnessValue {
-    /// A value one of the compared tests names.
+    /// A value that one of the compared tests names.
     Named(CompactString),
     /// A constructed value that no compared test names. It contains exactly
-    /// the substrings the tests required of it.
+    /// the substrings that the tests required of it.
     Unnamed(CompactString),
     Set(Box<[CompactString]>),
 }
 
-/// Two emitting definitions of which the first publishes only spans the second
-/// also publishes.
+/// Two emitting definitions of which the first publishes only spans that the
+/// second also publishes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ContainedPair {
     pub contained: String,
@@ -126,8 +126,8 @@ pub struct ContainedPair {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ContainmentReport {
     pub pairs: Vec<ContainedPair>,
-    /// Emitting definitions left out because their body uses a form the check
-    /// does not model, with that form.
+    /// Emitting definitions left out because their body uses a form that the
+    /// check does not model, with that form.
     pub not_decided: Vec<(String, &'static str)>,
 }
 
@@ -143,8 +143,8 @@ impl NoMatchExplainer {
     /// Token tests and definitions that no token sequence satisfies.
     ///
     /// A test is reported only when every value of one attribute fails it. A
-    /// regex is not analysed: it is assumed satisfiable by any value the other
-    /// tests do not name.
+    /// regex is not analysed: it is assumed satisfiable by any value that the
+    /// other tests do not name.
     #[must_use]
     pub fn unsatisfiable(&self) -> Vec<Unsatisfiable> {
         let program = self.program();
@@ -197,7 +197,7 @@ impl NoMatchExplainer {
         findings
     }
 
-    /// Whether every span `contained` publishes is also published by
+    /// Whether every span that `contained` publishes is also published by
     /// `containing`.
     ///
     /// Spans are compared, not records: captures, keys and the result policy
@@ -555,7 +555,7 @@ fn candidates(atoms: &[&SymbolicAttrValue]) -> Candidates {
 }
 
 /// Whether `atom` holds on `value`, or `None` when the listed value does not
-/// decide it for the values it stands for.
+/// determine the result for the values it represents.
 fn atom_holds(atom: &SymbolicAttrValue, value: &Value) -> Option<bool> {
     let Some(actual) = value.as_ref() else {
         return Some(atom.complement);
@@ -869,7 +869,7 @@ impl<'p> Builder<'p> {
     }
 }
 
-/// Where a product state stands relative to the span the left definition
+/// Where a product state stands relative to the span that the left definition
 /// publishes. The right definition is followed from the first token.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Phase {
@@ -918,13 +918,13 @@ struct Reached {
 ///
 /// Neither body reads its left context, so a difference between the matches
 /// from one start is found on a sentence that begins there: `left` matches a
-/// sequence `right` does not match, or both match it and `right` alone matches
-/// a longer one that extends it. The remaining difference comes from the
-/// nested-match drop: `right` matches from the first token past the end of a
-/// span `left` publishes from a later one. `left` publishes that span only
-/// when none of its own matches from an earlier token ends later. Sentences of
-/// this kind are searched after the others are exhausted: most pairs differ
-/// from one start.
+/// sequence that `right` does not match, or both match it and `right` alone
+/// matches a longer one that extends it. The remaining difference comes from
+/// the nested-match drop: `right` matches from the first token past the end of
+/// a span that `left` publishes from a later one. `left` publishes that span
+/// only when none of its own matches from an earlier token ends later.
+/// Sentences of this kind are searched after the others are exhausted because
+/// most pairs differ from one start.
 fn compare(left: &Automaton<'_>, right: &Automaton<'_>) -> Containment {
     let left_initial = left.closure([left.start]);
     let mut reached = vec![Reached {

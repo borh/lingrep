@@ -38,23 +38,24 @@ let matches = matcher.try_find_matches(&tokens)?;
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-Candidate generation, value binding, interpretation and graph search share
+Candidate generation, value binding, interpretation, and graph search share
 1,000,000 work steps and 64 MiB of cumulative estimated allocation per
 sentence. Even a pattern without graph clauses can exhaust this budget.
-For example, `any_order` can try many placements that ultimately yield the
+For example, `any_order` can evaluate many placements that yield the
 same span. Graph search also limits each sentence to 65,536 completed
 assignments and each recursive path to 128 relation clauses.
 
 When a limit is exceeded, the fallible `try_*` APIs return an error and no
-matches for that sentence. The older `find_matches` conveniences panic.
+matches for that sentence. The `find_matches` convenience methods panic.
 Narrow token or graph predicates, reduce repetition bounds, or constrain
 the order of binders to reduce the search.
 
 Matching output has a separate 64 MiB budget for cumulative estimated allocation
 across a scheduled batch, shared by its sentence workers. A standalone matching
-call uses this budget for its one sentence. Output buffers and owned match payloads are charged before allocation; charges are not refunded
-within the batch. Exhaustion returns `MatchResourceError::BatchOutput` and no
-batch results. This bounds the charged output allocation, not process RSS or
+call uses this budget for its one sentence. Output buffers and owned match
+payloads are charged before allocation; charges are not refunded within the
+batch. Exhaustion returns `MatchResourceError::BatchOutput` and no batch
+results. This budget bounds the charged output allocation, not process RSS or
 all matcher scratch storage. Successful complete matches and their ordering are
 unchanged.
 
@@ -83,7 +84,7 @@ scratch is bounded by the largest sentence that worker has seen.
 - Graph bindings participate in equality, ordering, deduplication, key
   projection, query/v2, and browser inspection.
 - Ordered `key:` fields are carried as typed `(name, value)` values through
-  policy and aggregation. Query/v1 represents summary groups as `surface`,
+  policy and aggregation. Query/v2 represents summary groups as `surface`,
   `unit`, authored lexical `term`, or `key`; summarize-TSV/v1 renders a key group
   as compact JSON.
 
@@ -94,8 +95,8 @@ in `lingrep-core/src/fsm/compiler/limits.rs`. Callers may tighten defaults with
 `CompileLimits::tightened`; they cannot raise them. CLI and web surfaces always
 use the defaults and expose no override flag. The generated-owned-byte budget
 includes compatibility predicates, payloads duplicated across consuming
-transitions, catalog names, and deep-cloned catalog metadata. These are charged
-before each allocation; this counter is not RSS.
+transitions, catalog names, and deep-cloned catalog metadata. Those items are
+charged before each allocation; this counter does not measure RSS.
 
 When a sequence joins two expressions, the compiler copies the suffix NFA at
 each accepting endpoint of the prefix. Alternation and bounded repetition can
@@ -108,20 +109,21 @@ and without copying it at each accepting endpoint.
 Boolean token tests have two independent budgets with separate diagnostics.
 `TokenTestTooComplex` bounds the number of branches produced by distributing a
 `[…]` into disjunctive normal form. `TokenTestExpansionTooLarge` bounds the node
-count reached while substituting `test` references before distribution — `test a := @b & @b.`
-doubles the resolved tree at every level of a chain while still distributing to
-one branch, so the branch budget cannot detect it. Substitution nodes are charged
-twice: per `[…]`, which bounds one test's shape and points the diagnostic at the
-offending chain, and against a catalog-wide counter seeded from the
-expansion-work budget, which bounds a chain referenced by many token tests.
+count reached while substituting `test` references before distribution. For
+example, `test a := @b & @b.` doubles the resolved tree at every level of a
+chain while still distributing to one branch, so the branch budget cannot detect
+it. Substitution nodes are charged twice: per `[…]`, which bounds one test's
+shape and points the diagnostic at the offending chain, and against a
+catalog-wide counter seeded from the expansion-work budget, which bounds a chain
+referenced by many token tests.
 
 ## Repetition semantics
 
-Quantifiers repeat the complete bound operand, whether it is a token, group, or
-definition reference. Returned ends are exclusive and stop after the last
-satisfying token. Top-level zero-width paths are not public matches. A test-only
-bound-expression interpreter, `lingrep-core/src/fsm/compiler/oracle.rs`, is the
-independent semantic oracle.
+Each quantifier repeats its complete bound operand, whether it is a token,
+group, or definition reference. Returned ends are exclusive and stop after the
+last satisfying token. Top-level zero-width paths are not public matches. A
+test-only bound-expression interpreter, `lingrep-core/src/fsm/compiler/oracle.rs`,
+is the independent semantic oracle.
 
 ## Which executor recognizes a definition
 

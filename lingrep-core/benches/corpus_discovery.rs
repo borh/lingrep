@@ -1,7 +1,7 @@
-//! Criterion smoke coverage for bounded recursive corpus discovery.
+//! Criterion benchmark for bounded recursive corpus discovery.
 //!
-//! Fixture creation occurs before Criterion starts timing. Discovery itself only
-//! reads directory metadata and retains no traversal spill files.
+//! Fixtures are created before Criterion starts timing; the timed region
+//! traverses directory metadata only.
 
 #[cfg(not(target_env = "msvc"))]
 #[global_allocator]
@@ -63,8 +63,6 @@ fn discover_all(root: &std::path::Path) -> usize {
     }
     let report = discovery.finish().expect("finish discovery");
     assert_eq!(documents, 10_000);
-    // This is the traversal-index high-water measurement. There is no spill
-    // file API or write operation in the timed traversal.
     black_box(report.observed.index_bytes)
 }
 

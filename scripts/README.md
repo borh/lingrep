@@ -1,15 +1,15 @@
 # Scripts
 
 Scripts that tokenize text read the dictionary from `LINGREP_DICTIONARY_PATH`,
-which `nix develop` exports, so inside the dev shell they need no extra setup:
+which `nix develop` exports, so inside the dev shell no extra setup is required:
 
 ```bash
 scripts/run_test.sh
 LINGREP_RUN_REAL_SENTENCE_FINAL_CLI_BENCH=1 scripts/measure_sentence_final_profile.sh
 ```
 
-The sentence-final profile downloads and verifies the pinned Akutagawa
-archive. [Other workload sizes](../docs/PERFORMANCE_GUIDE.md#run-the-sentence-final-profile)
+`scripts/measure_sentence_final_profile.sh` downloads and verifies the pinned
+Akutagawa archive. [Other workload sizes](../docs/PERFORMANCE_GUIDE.md#run-the-sentence-final-profile)
 
 To run a script against a different dictionary (CSJ, Novel, qkana,
 kindai-bungo, kinsei-edo, or kinsei-bungo), override the variable for that run:
@@ -20,8 +20,8 @@ LINGREP_DICTIONARY_PATH="$dict_root/share/vibrato/unidic-csj-202512.dic" \
   scripts/run_test.sh
 ```
 
-Scripts must not assume a locally built dictionary or a developer-specific Nix
-store path.
+Scripts must not depend on a locally built dictionary or a developer-specific
+Nix store path.
 
 ## Script categories
 
@@ -33,20 +33,20 @@ Each script's header describes its purpose and arguments.
   [`docs/PERFORMANCE_REQUIREMENTS.md`](../docs/PERFORMANCE_REQUIREMENTS.md).
 - `test/`, `tests/`, `test_*.sh` and `run_*`: local validation helpers.
 - `package-release.sh` and `third-party-notices.py`: release packaging, run by
-  `.github/workflows/release.yml` on a tag. They need a built binary
+  `.github/workflows/release.yml` on a tag. They require a built binary
   (`PROFILE_DIR`, default `target/release`) and no dictionary.
 
 ## Hugging Face datasets
 
 `huggingface_dataset.py` is a locked `uv` script that streams one dataset split
-as `ling` JSONL or CoNLL-U. JSONL selects one text field and only the
-metadata fields you name. CoNLL-U requires the canonical Universal Dependencies
-parallel columns and preserves their supplied tokenization and dependency
-analysis. Neither mode collects the split in memory.
+as `ling` JSONL or CoNLL-U. JSONL mode selects one text field and only the
+metadata fields that you name. CoNLL-U mode requires the canonical Universal
+Dependencies parallel columns and preserves their supplied tokenization and
+dependency analysis. Neither mode collects the split in memory.
 
 Inspect configurations, split names, and nested feature types before choosing
-those fields. Repositories with several configurations list them first; focus
-one to retrieve its schema:
+those fields. When a repository has several configurations, `--inspect` lists
+them first; pass `--config` to retrieve one configuration's schema:
 
 ```bash
 scripts/huggingface_dataset.py OWNER/DATASET --inspect
@@ -69,7 +69,7 @@ scripts/huggingface_dataset.py \
   ling matches --input-format conllu --patterns patterns.lx -
 ```
 
-`--text-field` and `--metadata-field` belong to JSONL projection and are
+`--text-field` and `--metadata-field` apply only to JSONL projection and are
 rejected with `--output-format conllu`. The CoNLL-U encoder validates the
 required parallel word columns and retains comments, multiword tokens, and
 empty nodes when the dataset supplies them.

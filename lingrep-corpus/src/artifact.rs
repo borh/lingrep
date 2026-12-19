@@ -41,11 +41,10 @@ const UNMAPPED_TARGET_GROUP: u64 = u64::MAX;
 /// Generation embedded in content-addressed artifact cache paths.
 pub const CORPUS_ARTIFACT_FORMAT_GENERATION: u32 = 3;
 
-/// Formats identity bytes as lowercase hex (64 characters for a 32-byte identity).
+/// Formats identity bytes as 64 lowercase hexadecimal characters.
 ///
-/// This is the crate's one spelling of an identity digest: it names the
-/// analysis identity in a [`canonical_artifact_path`] and the identity
-/// digests a manifest records, so the two agree by construction.
+/// Used for both [`canonical_artifact_path`] and manifest digest fields so both
+/// representations match.
 pub fn format_identity(bytes: &[u8; 32]) -> String {
     crate::manifest::encode_digest(bytes)
 }
@@ -75,21 +74,19 @@ impl IdentityScheme {
     }
 }
 
-/// Returns the canonical prepared-artifact destination for a source root,
-/// named `<source-name>.g<generation>.a<scheme>.<analysis-identity>.<trust>.lingcorpus`
-/// and placed beside the root.
+/// Returns the canonical prepared-artifact destination for `root`, named
+/// `<source-name>.g<generation>.<scheme>.<analysis-identity>.<trust>.lingcorpus`
+/// and placed beside `root`.
 ///
-/// The [`CORPUS_ARTIFACT_FORMAT_GENERATION`], the [`IdentityScheme`] and the
-/// [`AnalysisIdentity`] in the name make the path content-addressed: a
-/// different analysis, identity scheme, or format generation yields a
-/// different path. This is the one placement rule; [`crate::CorpusArtifact`]
-/// consumers and artifact producers must not re-derive it locally.
+/// The path embeds [`CORPUS_ARTIFACT_FORMAT_GENERATION`], [`IdentityScheme`],
+/// and [`AnalysisIdentity`] so distinct analyses, schemes, or generations map
+/// to distinct destinations. [`crate::CorpusArtifact`] consumers and producers
+/// must call this helper rather than formatting paths locally.
 ///
-/// A root with no file name of its own — `/`, `.`, or a path ending in `..` — has
-/// nothing to sit beside, so the name is built from an empty stem and lands
-/// *inside* that root rather than next to it. This function is pure and reads
-/// no filesystem; a caller that needs the nesting case resolved canonicalizes
-/// the root before naming.
+/// For a root without a file name (`/`, `.`, or a path ending in `..`), the
+/// stem is empty and the resulting path lies inside `root`. The function is
+/// pure and does not access the filesystem; callers that require canonical
+/// placement must canonicalize `root` first.
 pub fn canonical_artifact_path(
     root: &Path,
     analysis_identity: &AnalysisIdentity,
@@ -107,10 +104,10 @@ pub fn canonical_artifact_path(
     root.with_file_name(name)
 }
 
-/// Facts a canonical artifact file name carries.
+/// Components parsed from a canonical artifact file name.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ParsedArtifactName {
-    /// File name of the source this artifact realizes.
+    /// File name of the source realized by this artifact.
     pub source_name: String,
     pub format_generation: u32,
     pub scheme: IdentityScheme,
@@ -118,11 +115,8 @@ pub struct ParsedArtifactName {
     pub trust: TrustClass,
 }
 
-/// Parses a canonical lingrep artifact file name.
-///
-/// Returns `None` for any name that is not a canonical artifact name, which is
-/// how a sibling scan skips an unrelated directory entry without treating it
-/// as a defect.
+/// Parses a canonical lingrep artifact file name, returning `None` if `name`
+/// does not match the canonical pattern.
 #[must_use]
 pub fn parse_artifact_name(name: &str) -> Option<ParsedArtifactName> {
     let stem = name.strip_suffix(".lingcorpus")?;
@@ -197,12 +191,10 @@ pub const MAX_PROVENANCE_PAGE_SIZE: usize = 1_024;
 pub struct BuildConfig {
     pub analysis: AnalysisInputs,
     pub analyzer: AnalyzerRecord,
-    /// Dictionary fingerprint recorded for inspection.
+    /// Dictionary fingerprint recorded for inspection (`inspect` and `doctor`).
     ///
-    /// Not an identity input. The analyzer's own semantic identity carries
-    /// every resource that reaches output, including this one; recording the
-    /// fingerprint separately is what lets `inspect` and `doctor` name the
-    /// exact dictionary a build loaded.
+    /// Excluded from `AnalysisIdentity`; the analyzer's semantic identity
+    /// already incorporates all dictionary resources that affect output.
     pub dictionary: crate::DictionaryFingerprint,
     pub trust: TrustClass,
     pub temp_budget: Arc<lingrep_core::spill::TempBudget>,
@@ -297,18 +289,10 @@ impl AnalyzerRecord {
         }
     }
 
-    /// The token schema this build produces for the analyzer this record
-    /// describes, or `None` when it cannot say.
-    ///
-    /// Reads back the two fields [`Self::from_descriptor`] wrote and asks
-    /// [`lingrep_core::analysis::declared_token_schema`]. The inverse mapping lives
-    /// here, beside the forward one, so a family renamed in one is a
-    /// compile-time hole in the other.
-    ///
-    /// An unrecognized family or profile is `None` rather than an error: this
-    /// answers "what would this build make of that analyzer", and "a family
-    /// this build does not have" is a legitimate answer to it, not a corrupt
-    /// artifact.
+    /// Returns the token schema declared by
+    /// [`lingrep_core::analysis::declared_token_schema`] for the family and
+    /// profile recorded by [`Self::from_descriptor`], or `None` if either field
+    /// is unrecognized by this build.
     #[must_use]
     pub fn declared_token_schema(&self) -> Option<lingrep_core::token_match::TokenSchema> {
         use lingrep_core::analysis::{AnalyzerFamily, ExtractionProfile};
@@ -332,11 +316,9 @@ impl AnalyzerRecord {
 
     /// Minimal deterministic record for storage-focused fixtures.
     ///
-    /// Derived from [`vibrato_fixture_descriptor`], so the record's
-    /// `semantic_identity` and the [`AnalysisInputs`] a fixture build derives
-    /// its address from agree. They must: analysis identity now keys on the
-    /// analyzer semantics this record stores, and
-    /// [`CorpusArtifact::open`] re-derives and compares the two.
+    /// Derived from [`vibrato_fixture_descriptor`] so its `semantic_identity`
+    /// matches the [`AnalysisInputs`] that [`CorpusArtifact::open`] re-derives
+    /// and verifies.
     #[doc(hidden)]
     #[must_use]
     pub fn vibrato_fixture() -> Self {
@@ -448,7 +430,6 @@ pub(crate) struct CompletedStagingArtifact {
 }
 
 impl CompletedStagingArtifact {
-    /// Returns the private staging path for publication and staging contracts.
     pub(crate) fn path(&self) -> &Path {
         self.staging.path()
     }
@@ -505,9 +486,6 @@ pub struct CorpusBuilder {
     physical_token_schema: TokenSchemaIdentity,
     sentence_count: u64,
     token_count: u64,
-    /// Sentences the caller truncated to fit its sentence limit, accumulated
-    /// here so the manifest records what the build actually admitted rather
-    /// than what it was asked to admit.
     sentence_truncation: Option<crate::SentenceTruncation>,
     staging: StagingDirectory,
 }
@@ -523,7 +501,6 @@ struct DiscoveredInventory {
     digest: blake3::Hasher,
 }
 
-/// Logical documents registered for admission, in dense target-group order.
 struct RegisteredInventory {
     observation: SourceObservation,
     documents: u64,
@@ -532,7 +509,6 @@ struct RegisteredInventory {
     digest: AdmittedInventoryHasher,
 }
 
-/// Registered documents whose `DocumentStart` event the builder has recorded.
 struct AdmittedInventory {
     observation: SourceObservation,
     documents: u64,
@@ -747,15 +723,10 @@ impl CorpusBuilder {
         self.observation.clone()
     }
 
-    /// Records that the caller truncated `count` sentences to fit `limit`.
+    /// Accumulates `count` caller-truncated sentences at byte `limit` into the
+    /// manifest's [`SentenceTruncation`](crate::SentenceTruncation) record.
     ///
-    /// The builder never truncates: it is handed already-admitted text, and
-    /// what "too long" means belongs to the caller's execution limits. What it
-    /// owns is the *record*, because the limit stops being invisible the moment
-    /// it can shorten a sentence — see
-    /// [`SentenceTruncation`](crate::SentenceTruncation).
-    ///
-    /// Calls accumulate, so a caller may report per window rather than once.
+    /// Calls with `count == 0` are ignored.
     pub fn record_sentence_truncation(&mut self, count: u64, limit: u64) {
         if count == 0 {
             return;
@@ -907,7 +878,6 @@ impl CorpusBuilder {
         Ok(())
     }
 
-    /// Registers one admitted logical document with an already-dense target ordinal.
     fn register_dense_admitted_document(
         &mut self,
         source: &SourceDocument,
@@ -1286,7 +1256,6 @@ impl CorpusBuilder {
         Ok(())
     }
 
-    /// Finalizes a complete private artifact without publishing it.
     #[cfg(test)]
     pub(crate) fn finalize_staging(
         self,
@@ -1746,8 +1715,6 @@ impl CorpusArtifact {
         self.manifest.analysis_inputs()
     }
 
-    /// Returns the scheme this artifact's recorded analysis identity was
-    /// derived under.
     #[must_use]
     pub const fn identity_scheme(&self) -> IdentityScheme {
         self.manifest.identity_scheme
@@ -1849,7 +1816,7 @@ impl CorpusArtifact {
         )
     }
 
-    /// Prunes sentences using a proof from the catalog the caller will execute.
+    /// Prunes sentences using a proof from the catalog that the caller will execute.
     ///
     /// Unvisited token blocks remain unchecked; complete integrity requires `verify_integrity`.
     /// Admission includes sentences counted by `sentences_proven_absent()` and returned sentences.
@@ -1886,8 +1853,8 @@ impl CorpusArtifact {
         Ok(source.with_source_metadata(reader, metadata))
     }
 
-    /// Makes `source` record each sentence's innermost division of each of
-    /// `kinds` in [`SentenceLocation::lookaround_divisions`].
+    /// Configures `source` to populate [`SentenceLocation::lookaround_divisions`]
+    /// with each sentence's innermost division for each kind in `kinds`.
     ///
     /// # Errors
     ///
@@ -2091,18 +2058,11 @@ impl CorpusArtifact {
         self.manifest.token_count
     }
 
-    /// The artifact's recorded identity, read rather than recomputed.
+    /// Returns the identity fields recorded in the manifest without rehashing
+    /// components.
     ///
-    /// Every field is already in the manifest, so this costs a manifest parse
-    /// and no hashing — which is what makes it usable before every run of a
-    /// paired measurement, where rehashing gigabytes is not.
-    ///
-    /// It covers what a performance campaign has to hold fixed: the stored
-    /// token and location components by digest, the dictionary and token
-    /// schema the tokens were produced under, and the document inventory.
-    /// `ordered_inventory_digest` alone does not — the same documents
-    /// retokenized under a different dictionary produce different token
-    /// counts, attributes, predicates and matches, and so different work.
+    /// Captures the source, analysis, dictionary, token-schema, inventory, and
+    /// component digests fixed for paired performance campaigns.
     #[must_use]
     pub fn recorded_identity(&self) -> PreparedIdentity {
         PreparedIdentity {

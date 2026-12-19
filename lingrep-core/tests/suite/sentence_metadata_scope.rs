@@ -13,8 +13,6 @@ use lingrep_core::scope::{DocumentOutcome, ExclusionReason, ScopeClause, Verdict
 fn an_explicit_sentence_selector_defers_to_sentence_evaluation() {
     let clause = ScopeClause::parse("@sentence.sent_id = train-s42").expect("parses");
 
-    // Deferred even though the document metadata does not carry the key —
-    // that is the point: the sentence pass answers it.
     assert_eq!(
         clause.evaluate_document(&metadata(serde_json::json!({}))),
         DocumentOutcome::RequiresSentences
@@ -22,9 +20,7 @@ fn an_explicit_sentence_selector_defers_to_sentence_evaluation() {
 }
 
 #[test]
-fn a_false_document_conjunct_still_decides_at_document_grain() {
-    // Kleene: False & Indeterminate = False. The document pass never reads a
-    // sentence it can already exclude.
+fn a_false_document_conjunct_resolves_at_document_grain() {
     let clause =
         ScopeClause::parse("@sentence.sent_id = s1 & @document.year >= 2010").expect("parses");
 
@@ -58,8 +54,6 @@ fn sentence_metadata_has_an_explicit_owner() {
         ),
         Verdict::Excluded(ExclusionReason::Predicate)
     );
-    // A sentence without the key falls back to the document, which lacks it
-    // too: a missing field, counted as one.
     assert_eq!(
         clause.evaluate_sentence(
             &document,
@@ -72,7 +66,7 @@ fn sentence_metadata_has_an_explicit_owner() {
 }
 
 #[test]
-fn a_document_key_still_answers_when_the_sentence_lacks_it() {
+fn a_document_key_evaluates_when_the_sentence_lacks_it() {
     let clause = ScopeClause::parse("@document.newdoc_id = d1").expect("parses");
     let labels: [String; 0] = [];
 
@@ -160,8 +154,6 @@ fn admission_selects_exactly_the_cited_sentence_and_counts_the_rest() {
 
 #[test]
 fn explicit_sentence_ownership_is_independent_of_format_key_declarations() {
-    // The same events without the declaration: the document pass decides
-    // missing-field for the whole document, the path every other format takes.
     let clause = ScopeClause::parse("@sentence.sent_id = s2").expect("parses");
     let mut corpus = AdmittedCorpus::new(conllu_like_stream().into_iter()).with_scope(clause);
     let admitted = corpus

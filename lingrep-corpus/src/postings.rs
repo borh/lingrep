@@ -1347,7 +1347,7 @@ mod tests {
         );
     }
     #[test]
-    fn open_refuses_an_oversized_compressed_chunk_before_query_selection() {
+    fn open_rejects_an_oversized_compressed_chunk_before_query_selection() {
         let root = tempfile::tempdir().unwrap();
         let analysis = AnalysisIdentity::from_bytes([7; 32]);
         let schema = TokenSchemaIdentity::from_bytes([8; 32]);

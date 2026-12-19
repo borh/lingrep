@@ -211,7 +211,7 @@ mod tests {
     }
 
     #[test]
-    fn bound_batches_preserve_target_order_and_honor_cancellation() {
+    fn bound_batches_preserve_target_order_and_stop_on_cancellation() {
         let compiled = compile_test_pattern("[text=a] followed_by([text=b], within=document)");
         let schema = TokenSchema::unidic_morphology();
         let bound = compiled.bind(&schema).unwrap();
@@ -248,8 +248,6 @@ mod tests {
         }
     }
 
-    /// Regex predicates evaluate through per-thread regex clones; every
-    /// worker must produce the sequential result for regex-gated patterns.
     #[test]
     fn sentence_scheduler_matches_regex_predicates_across_threads() {
         let matcher = compile_test_pattern("[text~/^a+b$/] [text=c]?");

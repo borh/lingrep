@@ -96,12 +96,16 @@ reading of a single-token capture. The original token matches once.
 
 Use where relation(pas, $p.head -["ヲ"]-> _) to require an imported PAS edge.
 Use the capture on either side of the arrow. The other endpoint can bind a
-document span or referent with peer:[]. Add as $edge after the label to
-bind the edge. Layers are pas, bridging, coreference and discourse.
-Use & argument_type=O after a PAS label to require an omitted argument.
+document span or referent with peer:[]. A token test such as
+peer:[lemma=本] checks the head word of a span endpoint in any admitted
+sentence of the document. Add as $edge after the label to bind the edge.
+Layers are pas, bridging, coreference and discourse.
+Use & argument_type=O after a PAS label to require an omitted argument,
+and & referent=著者 to require an external referent.
 Use where same_entity($m.head, peer:[]) to bind another mention that
-shares a resolved entity. Add membership=nonidentical to select pairs
-with a nonidentical membership in the shared entity.
+shares a resolved entity; peer:[...] tests its head word. Add
+membership=nonidentical to select pairs with a nonidentical membership
+in the shared entity.
 
 For a direct basic dependency, place the word to return on the left.
 The arrow points from head to dependent in either word order.

@@ -1,13 +1,5 @@
 #![allow(clippy::panic_in_result_fn)]
-//! Contract tests for `lingrep-core::corpus::source::CorpusSource`.
-//!
-//! These pin the discovery and streaming behavior: directory discovery selects
-//! Markdown or CoNLL-U documents recursively (sorted, case-insensitive),
-//! unsupported directory formats are rejected, fresh streams are independent,
-//! and per-file failures are qualified with the offending path. A boundary
-//! assertion also pins that the lingrep-core corpus module never references
-//! the prepared-corpus provenance database (`provenance.sqlite`), which
-//! `lingrep-corpus` owns.
+//! Contract tests for `lingrep_core::corpus::source::CorpusSource`.
 
 use std::fs;
 use std::io;
@@ -57,9 +49,6 @@ fn document_paths(source: &CorpusSource) -> io::Result<Vec<PathBuf>> {
         .collect()
 }
 
-/// A single file uses the declared corpus format rather than inferring from the
-/// extension: configuration is explicit, so a `.jsonl` file read with a Plain
-/// config is plain text, not JSONL.
 #[test]
 fn single_file_uses_the_declared_format() -> io::Result<()> {
     let directory = tempdir()?;
@@ -102,9 +91,6 @@ fn raw_text_readers_share_sentence_rules_and_jsonl_keeps_authored_sentences() ->
     Ok(())
 }
 
-/// A directory selects Markdown files recursively in deterministic depth-first
-/// order, case-insensitive on the extension. Sidecars and non-`.md` files are
-/// ignored while nested Markdown is admitted.
 #[test]
 fn directory_selects_recursive_markdown_in_depth_first_order() -> io::Result<()> {
     let directory = tempdir()?;
@@ -130,9 +116,6 @@ fn directory_selects_recursive_markdown_in_depth_first_order() -> io::Result<()>
     Ok(())
 }
 
-/// A CoNLL-U directory uses the same recursive deterministic source contract
-/// while retaining the pretokenized sentence boundaries from every selected
-/// document.
 #[test]
 fn directory_selects_and_streams_recursive_conllu() -> io::Result<()> {
     let directory = tempdir()?;
@@ -160,9 +143,6 @@ fn directory_selects_and_streams_recursive_conllu() -> io::Result<()> {
     Ok(())
 }
 
-/// Directory sources must not pre-enumerate every admitted path at construction:
-/// a later malformed shard cannot prevent the first lexical document from being
-/// streamed. Removing the lazy discovery cursor would make `discover` fail.
 #[test]
 fn directory_source_streams_the_first_document_before_later_discovery_completes() -> io::Result<()>
 {
@@ -184,8 +164,6 @@ fn directory_source_streams_the_first_document_before_later_discovery_completes(
     Ok(())
 }
 
-/// A directory with no top-level Markdown files is rejected at discovery, not
-/// silently streamed as nothing.
 #[test]
 fn empty_markdown_directory_is_rejected() {
     let directory = tempdir().unwrap();
@@ -195,8 +173,6 @@ fn empty_markdown_directory_is_rejected() {
     assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
 }
 
-/// Directory discovery rejects formats without a directory document selection
-/// before any file is opened.
 #[test]
 fn directory_with_unsupported_config_is_rejected() {
     let directory = tempdir().unwrap();
@@ -206,8 +182,6 @@ fn directory_with_unsupported_config_is_rejected() {
     assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
 }
 
-/// Fresh streams from one source are independent — consuming one does not
-/// exhaust the other, and the source may be streamed repeatedly.
 #[test]
 fn fresh_streams_are_independent() -> io::Result<()> {
     let directory = tempdir()?;
@@ -221,8 +195,6 @@ fn fresh_streams_are_independent() -> io::Result<()> {
     Ok(())
 }
 
-/// Per-file streaming failures are qualified with the offending path so a
-/// caller can attribute the error to a document within a directory.
 #[test]
 fn stream_failures_are_qualified_with_the_current_path() -> io::Result<()> {
     let directory = tempdir()?;
@@ -240,9 +212,6 @@ fn stream_failures_are_qualified_with_the_current_path() -> io::Result<()> {
     Ok(())
 }
 
-/// A Markdown source shares one `MarkdownDiagnostics` sink across every selected
-/// file, so labels observed in any document accumulate rather than resetting
-/// per file.
 #[test]
 fn markdown_diagnostics_accumulate_across_files() -> io::Result<()> {
     let directory = tempdir()?;
@@ -270,8 +239,6 @@ fn markdown_diagnostics_accumulate_across_files() -> io::Result<()> {
     Ok(())
 }
 
-/// A non-Markdown source exposes no diagnostics — the sink is a Markdown-only
-/// concern.
 #[test]
 fn non_markdown_source_diagnostics_are_none() -> io::Result<()> {
     let directory = tempdir()?;
@@ -287,8 +254,6 @@ fn non_markdown_source_diagnostics_are_none() -> io::Result<()> {
     Ok(())
 }
 
-/// The structured stream assigns global document and sentence IDs across the
-/// sorted file selection, preserving document order across files.
 #[test]
 fn structured_stream_assigns_global_ids_across_sorted_files() -> io::Result<()> {
     use lingrep_core::corpus::AdmittedCorpusEvent;
@@ -327,7 +292,6 @@ fn structured_stream_assigns_global_ids_across_sorted_files() -> io::Result<()> 
         documents.iter().map(|(id, _, _)| *id).collect::<Vec<_>>(),
         [0, 1]
     );
-    // `a.md` is read first (sorted), so its document comes before `b.md`.
     assert!(documents[0].2, "a.md must be the first document");
     assert!(!documents[1].2, "b.md must be the second document");
     assert_eq!(
@@ -344,8 +308,6 @@ fn structured_stream_assigns_global_ids_across_sorted_files() -> io::Result<()> 
     Ok(())
 }
 
-/// `CorpusFormat` tags the resolved format of a config and is case-insensitive
-/// on the CLI via `clap::ValueEnum`, mapping PascalCase variants to lowercase.
 #[test]
 fn corpus_format_value_enum_is_lowercase() {
     assert_eq!(
@@ -394,8 +356,6 @@ fn section_label_support_is_owned_by_the_format_catalog() {
     assert!(!CorpusFormat::Soranoha.supports_section_labels());
 }
 
-/// A Soranoha archive is declared, never inferred: a `.zip` is a container
-/// other formats use too, so the extension proves nothing about a catalog.
 #[test]
 fn a_zip_is_not_inferred_as_a_soranoha_archive() {
     let path = std::path::Path::new("archive.zip");

@@ -8,7 +8,7 @@ use super::model::{
 use super::width::parsed_width;
 use crate::fsm::PositionAssertion;
 
-/// A construct the rewrite does not support, with the span to report.
+/// A construct that the rewrite does not support, with the span to report.
 pub(super) enum Unsupported {
     Reference {
         name: CompactString,
@@ -19,9 +19,9 @@ pub(super) enum Unsupported {
     },
 }
 
-/// The lookarounds the rewrite introduces. Each is keyed by its own one-byte
-/// span inside the `skip` keyword, since compiled lookarounds are identified
-/// by span and the body of each kind depends only on the skipped test.
+/// Lookarounds that the rewrite introduces; each is keyed by a distinct
+/// one-byte span inside the `skip` keyword because compiled lookarounds are
+/// identified by span.
 #[derive(Clone, Copy)]
 enum Synthesized {
     SentenceStart = 0,

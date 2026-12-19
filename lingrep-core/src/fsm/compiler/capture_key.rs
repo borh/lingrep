@@ -271,14 +271,8 @@ pub(super) fn capture_scope_hint(expr: &ExecutionExpr, name: &str) -> String {
     }
 }
 
-/// Checks one `$capture` reference written at `site`, under metadata `key`.
-///
-/// `site` is the declaration named as the author wrote it, because the two
-/// callers are otherwise indistinguishable in the message and telling a `tags:`
-/// author about `key:` is worse than saying nothing. `key` is the metadata key
-/// the reference is written inside, which is where the diagnostic points; the
-/// two differ because a `tags:` site also names the tag field, and one key
-/// carries every field.
+/// Validates one `$capture` reference formatted as `site` under metadata `key`,
+/// returning its resolved capture path when unambiguous.
 fn check(
     diagnostics: &mut Vec<Diagnostic>,
     sources: &SourceRegistry,
@@ -327,7 +321,7 @@ fn check(
             ),
         )),
         [occurrence] => {
-            if let Some(refusal) = width_refusal(rule, occurrence) {
+            if let Some(rejection) = width_rejection(rule, occurrence) {
                 diagnostics.push(error(
                     sources,
                     definition,
@@ -335,7 +329,7 @@ fn check(
                     DiagnosticCode::MultiTokenCaptureProjection,
                     format!(
                         "{site} projects an attribute off `${name}`, which can cover {} — \
-                         {refusal}",
+                         {rejection}",
                         match occurrence.max_width {
                             None => "any number of tokens".to_owned(),
                             Some(0) => "no token".to_owned(),
@@ -351,8 +345,8 @@ fn check(
             key,
             DiagnosticCode::AmbiguousCaptureReference,
             format!(
-                "{site} references `${name}`, which expands to {} captures ({}) — the reference \
-                 does not say which",
+                "{site} references `${name}`, which expands to {} captures ({}); the reference \
+                 is ambiguous",
                 many.len(),
                 many.iter()
                     .map(|occurrence| format!("`{}`", occurrence.path))
@@ -368,23 +362,19 @@ fn check(
     }
 }
 
-/// How many of a capture's tokens the site that referenced it can read.
+/// Token-width constraint applied to a capture reference by its site.
 #[derive(Clone, Copy)]
 enum WidthRule {
-    /// `key:`, whose component selects which reading of a wide capture is used.
+    /// `key:` projection whose component selects how a wide capture is read.
     Component(KeyComponent),
-    /// `tags:` form (c), which reads one token and has no syntax for more.
-    ///
-    /// Distinct from `Component(KeyComponent::Sole)` so that the rejection
-    /// does not offer `{first|last|span}`, which `tags:` does not accept.
+    /// `tags:` projection; distinct from `Component(KeyComponent::Sole)` so
+    /// rejections do not suggest `{first|last|span}`.
     SingleToken,
-    /// A `transform:` `scope:`, which names a span to rewrite rather than a
-    /// value to read. Any nonzero width is accepted: a zero-width scope would
-    /// make every operation in the step a no-op.
+    /// `transform:` `scope:`; accepts any nonzero width.
     Scope,
 }
 
-fn width_refusal(rule: WidthRule, occurrence: &Occurrence) -> Option<&'static str> {
+fn width_rejection(rule: WidthRule, occurrence: &Occurrence) -> Option<&'static str> {
     match rule {
         WidthRule::Component(KeyComponent::Sole) | WidthRule::SingleToken
             if occurrence.max_width == Some(1) =>
@@ -392,18 +382,18 @@ fn width_refusal(rule: WidthRule, occurrence: &Occurrence) -> Option<&'static st
             None
         }
         WidthRule::Component(KeyComponent::Sole) => Some(
-            "a bare key field needs exactly one token — write `{first: attr}`, `{last: attr}` or \
-             `{span: attr}` to say which reading is meant",
+            "a bare key field requires exactly one token — write `{first: attr}`, `{last: attr}` \
+             or `{span: attr}` to specify which reading to use",
         ),
         WidthRule::SingleToken => Some(
             "a tag projection reads one token, so the capture it names must cover exactly one; \
              narrow the capture, or annotate with a capture-presence mapping instead",
         ),
         WidthRule::Component(_) if occurrence.max_width == Some(0) => {
-            Some("a projection needs a token to read, and this capture has none")
+            Some("a projection requires a token to read, and this capture has none")
         }
         WidthRule::Scope if occurrence.max_width == Some(0) => Some(
-            "a transform scope needs a token to rewrite, and this capture has none — every \
+            "a transform scope requires a token to rewrite, and this capture has none — every \
              operation confined to it would do nothing",
         ),
         WidthRule::Component(_) | WidthRule::Scope => None,
@@ -442,11 +432,7 @@ fn key_error(
     diagnostic
 }
 
-/// Reports at the metadata key that carried the offending capture reference.
-///
-/// These diagnostics were built at `0..0` — no span at all — because metadata
-/// was an opaque line with nothing to point at. The reference is written
-/// inside a `key:` or `tags:` value, so that key is where it is reported.
+/// Reports a diagnostic at the metadata `key` span, falling back to `0..0` when absent.
 fn error(
     sources: &SourceRegistry,
     definition: &ExecutionDefinition,

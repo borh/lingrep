@@ -77,5 +77,5 @@ impl<F: FnMut(&[Symbol], usize) -> io::Result<()>> Projection<'_, '_, F> {
 }
 
 fn count_overflow() -> io::Error {
-    io::Error::other("gapped sequence occurrence count exceeds the supported range")
+    io::Error::other("occurrence count for a gapped sequence exceeds the supported range")
 }

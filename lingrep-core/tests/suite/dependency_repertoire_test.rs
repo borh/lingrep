@@ -88,12 +88,6 @@ fn match_catalog(source_name: &str, source: &str, sentence: &str) -> Vec<Match> 
         .expect("bound schema matches")
 }
 
-/// The publication sibling of [`match_catalog`]: the records a catalog
-/// publishes over one CoNLL-U sentence, and the stats that publication kept.
-///
-/// `match_catalog` stops at the matcher, which is the right boundary for a
-/// `where` clause. A catalog whose point is a `transform:` needs the seam
-/// after it, because a scoped rewrite is invisible in a `Match`.
 fn publish_over_conllu(
     source_name: &str,
     source: &str,
@@ -104,10 +98,7 @@ fn publish_over_conllu(
         CompileLimits::default(),
     )
     .unwrap_or_else(|error| panic!("{source_name} must compile: {error}"));
-    // `bind` resolves the attributes the catalog *matches* on. A `transform:`
-    // reads more than that — `join` renders the written form of every token in
-    // its span — so binding without the run's projection leaves those tokens
-    // rendering empty and the unit silently short.
+    // Project `cached_run_attributes` so `transform: join` can read written forms outside matched attributes.
     let bound = output
         .matcher
         .bind_with_projection(
@@ -653,18 +644,6 @@ fn nonprojectivity_catalog_covers_every_direction_and_rejects_nested_edges() {
     );
 }
 
-/// `npv-collocation.lx` publishes the normalized verb without narrowing the
-/// record that carries it.
-///
-/// This is the catalog's whole reason for existing, and it is invisible to
-/// [`match_catalog`], which stops at matching. A scoped `transform:` that was
-/// silently treated as unscoped would still produce this match — and would
-/// then narrow the record to the noun and drop the capture the `key:` needs.
-/// So the assertion is on the published record: its span is still the sentence
-/// it was found in, while its unit and key carry `理解する`.
-///
-/// The row is natsume-simple's own: `("談話", "を", "理解する")` is in the
-/// occurrence table this catalog was ported against.
 #[test]
 fn npv_collocation_publishes_a_normalized_verb_over_an_unnarrowed_record() {
     let catalog = include_str!("../../../patterns/lexicon/noun-particle-verb.lx");
@@ -736,7 +715,7 @@ fn npv_collocation_publishes_a_normalized_verb_over_an_unnarrowed_record() {
             .map(|field| field.value.clone())
             .collect::<Vec<_>>(),
         ["談話", "を", "理解する"],
-        "the key reads the substitution, so it cannot disagree with the unit"
+        "the key reads the substituted value and matches the unit"
     );
     assert_eq!(
         (stats.records_unkeyed, stats.captures_dropped),
@@ -1410,8 +1389,6 @@ fn readings_with_different_measures_are_separate_matches() {
 
 #[test]
 fn every_record_of_a_span_nested_in_an_earlier_match_is_dropped() {
-    // Over `n p` the body has two readings with different measures, which are
-    // two records of 1..3. The third alternative matches 0..4 around them.
     let source = "interpret $a as reading {side: 1}\ninterpret $b as reading {side: 2}\n
         interpret $c as reading {side: 3}\n
         p := ((?<a> [upos=NOUN]) [upos=ADP] | [upos=NOUN] (?<b> [upos=ADP])
@@ -1465,8 +1442,6 @@ fn a_relation_instance_inside_a_longer_match_of_its_definition_is_published() {
             .map(|hit| (hit.start, hit.end))
             .collect::<Vec<_>>()
     };
-    // `w -[obj]-> n` holds over 1..3 in both sentences and is published in
-    // both, whether or not the outer verb has an object after it.
     assert_eq!(spans("obj"), [(0, 4), (1, 3)]);
     assert_eq!(spans("obl"), [(1, 3)]);
 }
@@ -1487,9 +1462,6 @@ fn a_measure_does_not_remove_the_nested_instances_of_a_where_definition() {
 
 #[test]
 fn subtree_profile_publishes_a_fork_nested_inside_a_longer_fork() {
-    // `outer` has three dependents (`inner`, `c`, `d`) and `inner` has two
-    // (`a`, `b`), so the fork of `inner` over 1..4 lies strictly inside the
-    // fork of `outer` over 0..6.
     let node = |name, upos, head, relation| DependencyNode {
         name,
         lemma: name,
@@ -1536,8 +1508,6 @@ fn subtree_profile_publishes_a_fork_nested_inside_a_longer_fork() {
 
 #[test]
 fn readings_with_different_measures_share_the_longest_span_from_their_start() {
-    // From the noun the body matches one token with one set of measures and
-    // two tokens with two others.
     let sentence = "1\tn\tn\tNOUN\t_\t_\t3\tobj\t_\t_\n2\tp\tp\tADP\t_\t_\t1\tcase\t_\t_\n3\tv\tv\tVERB\t_\t_\t0\troot\t_\t_\n";
     let source = "interpret $a as reading {side: 1}\ninterpret $b as reading {side: 2}\n
         interpret $c as reading {side: 3}\n

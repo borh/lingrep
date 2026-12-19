@@ -77,7 +77,6 @@ fn hex(bytes: &[u8; 32]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// The length in bytes of the UTF-8 character starting with `lead`.
 fn utf8_len(lead: u8) -> Option<usize> {
     if lead < 0x80 {
         Some(1)
@@ -117,8 +116,7 @@ fn parse_edn_map(text: &str) -> Result<std::collections::BTreeMap<String, Vec<St
                 cursor.advance();
                 break;
             }
-            // EDN vector elements are separated by whitespace; a comma is
-            // tolerated but not required.
+            // EDN treats commas as optional separators between vector elements.
             if !labels.is_empty() && cursor.peek() == Some(b',') {
                 cursor.advance();
                 cursor.ws()?;
@@ -158,9 +156,8 @@ fn parse_edn_map(text: &str) -> Result<std::collections::BTreeMap<String, Vec<St
             }
         }
         if labels.iter().any(String::is_empty) {
-            // Known heading gaps in the source (astronomy sub-headings),
-            // carried by the reference map verbatim. Any other empty label
-            // means the source changed; inspect before committing.
+            // Known empty astronomy sub-headings in the upstream NDC9 EDN
+            // source; reject any other empty label as an unexpected source change.
             let known = matches!(key.as_str(), "440.12" | "440.13" | "440.14" | "440.19");
             if !known {
                 return Err(format!("notation {key:?} carries an unknown empty label"));
@@ -222,7 +219,6 @@ impl<'a> Scanner<'a> {
                 b'"' => break,
                 b'\\' => value.push(self.escaped()?),
                 _ => {
-                    // Consume the full UTF-8 character starting at `byte`.
                     let start = self.pos - 1;
                     let length = utf8_len(byte).ok_or("invalid UTF-8 in string")?;
                     let end = start

@@ -1,6 +1,4 @@
-//! Golden file tests for output validation
-//!
-//! Uses insta crate to snapshot and validate outputs.
+//! Snapshot tests for tokenization and pattern-matching outputs.
 
 use lingrep_core::testing::{run_matching_test, test_tokenizer};
 use lingrep_core::token_match::TokenInfo;
@@ -12,7 +10,6 @@ fn test_tokenization_output() {
     let text = "これはテストです。";
     let tokens = tokenize(text, tokenizer);
 
-    // Snapshot tokenization details
     let formatted: Vec<String> = tokens
         .iter()
         .map(|t: &TokenInfo| {
@@ -32,7 +29,6 @@ fn test_tokenization_output() {
 fn test_pattern_matching_output() {
     let stats = run_matching_test(&[("test", "[upos=NOUN]")], &["これは日本語の文章です。"]);
 
-    // Snapshot statistics
     let output = format!(
         "Sentences: {}\nMatches: {}\nTokens: {}",
         stats.sentences_processed, stats.matches_found, stats.tokens_processed

@@ -305,17 +305,6 @@ fn prepared_bound_batches_execute_without_an_analyzer_session() {
     assert_eq!(sink.matches.iter().map(Vec::len).collect::<Vec<_>>(), [1]);
 }
 
-/// A prepared artifact is not necessarily a Vibrato one, and the executor
-/// must take its schema from the run rather than assume the analyzer that
-/// happened to exist first.
-///
-/// Before `AnalysisBinding`, a prepared run with no session fell back to
-/// `TokenSchema::unidic_morphology()` and then rejected its own batches:
-/// `corpus build --analyzer sudachi` published a well-formed artifact that
-/// every read of failed with `bound lingrep patterns schema does not match the analyzer
-/// schema`. The schema here belongs to no analyzer this build can construct:
-/// the test checks that the run carries the schema, not that the executor
-/// recognizes it.
 #[test]
 fn a_prepared_run_executes_under_its_own_non_vibrato_schema() {
     let schema = TokenSchema::new([
@@ -326,7 +315,7 @@ fn a_prepared_run_executes_under_its_own_non_vibrato_schema() {
     assert_ne!(
         schema.digest(),
         TokenSchema::unidic_morphology().digest(),
-        "the fixture must not be the schema the old fallback assumed"
+        "the fixture must differ from TokenSchema::unidic_morphology()"
     );
     let bound = matcher("noun := [upos=NOUN].").bind(&schema).unwrap();
     let sentence = BoundTokenSentence::from_projected_values(
@@ -372,10 +361,8 @@ fn a_prepared_run_executes_under_its_own_non_vibrato_schema() {
     assert_eq!(sink.matches.iter().map(Vec::len).collect::<Vec<_>>(), [1]);
 }
 
-/// The guard the fallback was standing in for is still there, and now
-/// contests the schema the run actually named.
 #[test]
-fn a_prepared_run_refuses_a_binding_from_another_schema() {
+fn a_prepared_run_rejects_a_binding_from_another_schema() {
     let schema = TokenSchema::new([
         SchemaAttribute::new("text", AttributeKind::Scalar).unwrap(),
         SchemaAttribute::new("upos", AttributeKind::Scalar).unwrap(),
@@ -405,7 +392,7 @@ fn a_prepared_run_refuses_a_binding_from_another_schema() {
     assert!(
         matches!(error, ExecutionError::Source { message, .. }
             if message.contains("does not match")),
-        "a mismatched prepared schema must still be refused"
+        "a mismatched prepared schema must be rejected"
     );
 }
 
@@ -453,8 +440,6 @@ fn stop_after_first_push_does_not_pull_another_batch() {
     assert_eq!(report.counts.records_emitted, 1);
 }
 
-/// Opts an inner source into the runner's one-batch lookahead, which
-/// [`SentenceBatchSource`] declines by default.
 struct Lookahead<S>(S);
 
 impl<S: SentenceBatchSource> SentenceBatchSource for Lookahead<S> {
@@ -633,19 +618,8 @@ fn run_count_reporting_fixture(
     (sink, outcome)
 }
 
-/// A sink that keeps running while publishing less than it was handed must be
-/// able to say so.
-///
-/// `Continue` used to carry no count, so the runner substituted the supplied
-/// slice length: every filtering sink — anything that drops, dedupes, or
-/// selects — was silently credited with emitting records it discarded. The
-/// substitution was invisible precisely because it was always plausible, and
-/// `StopAfter` already proved the accounting could be honest for the one case
-/// that happened to terminate the run.
 #[test]
 fn continuing_sink_reports_the_records_it_emitted_not_the_records_supplied() {
-    // Publishes one of the two and keeps going: the shape of every
-    // deduplicating or selecting sink in the workspace.
     let (sink, outcome) = run_count_reporting_fixture(2, 1, ReportControl::Continue);
     let outcome = outcome.unwrap();
     let RunOutcome::Completed(report) = outcome else {
@@ -663,11 +637,6 @@ fn continuing_sink_reports_the_records_it_emitted_not_the_records_supplied() {
     );
 }
 
-/// A continuing sink cannot claim more than it was handed.
-///
-/// `StopAfter` has always been validated this way. Leaving `Continue`
-/// unvalidated would make the honest count unenforceable in exactly the case
-/// that runs for a whole corpus rather than terminating after one sentence.
 #[test]
 fn a_continuing_sink_claiming_more_than_supplied_is_a_sink_error() {
     let (_, outcome) = run_count_reporting_fixture(1, 99, ReportControl::Continue);
@@ -1260,26 +1229,15 @@ where
     )
 }
 
-/// A catalog declaring one `admit`, and two sentences it judges differently.
-///
-/// `sentence_end` is the reserved anchor, so this needs no `anchor:`
-/// declaration — which keeps the fixture to the one thing it is about.
 const ADMIT_CATALOG: &str = "pattern cat := [text=猫].\n\
                              policy\n  \
                              admit @cat terminal: {exact: true, anchor: sentence_end}.\n\
                              end\n";
 
-/// A completed run reports what each policy statement did.
-///
-/// The counters existed and were reachable only by an embedder holding its own
-/// `PolicySink`. A researcher at the CLI could not see them, which is the gap
-/// `policy_engine`'s module doc named. This is the channel that closes it.
 #[test]
 fn a_completed_run_reports_per_statement_counters() {
     let mut sink = RecordingSink::default();
     let outcome = execute_one_batch(
-        // 猫 ends the first sentence and opens the second, so the `admit`
-        // sees two candidates and keeps one.
         ExecutionBatch::tokenized(vec![
             ExecutionSentence {
                 location: location(0, "a.md", 0),
@@ -1308,12 +1266,6 @@ fn a_completed_run_reports_per_statement_counters() {
     assert_eq!(per_statement[0].dropped, 1, "{per_statement:?}");
 }
 
-/// A policy-free catalog reports an empty program, not absent counters.
-///
-/// `ProgramStats::for_program` sizes from the program, so "declared nothing"
-/// and "declared something that never fired" stay distinguishable: the first
-/// is an empty slice, the second a slice of zeroes. A reader that cannot tell
-/// them apart cannot answer the question an inert statement raises.
 #[test]
 fn a_policy_free_run_reports_an_empty_program() {
     let mut sink = RecordingSink::default();
@@ -2456,10 +2408,6 @@ fn executor_preserves_complete_canonical_matches_including_captures() {
     assert_eq!(sink.records, [(42, sentence, expected)]);
 }
 
-// ---------------------------------------------------------------------------
-// Scope conditioning: an excluded sentence is never presented to matching.
-// ---------------------------------------------------------------------------
-
 fn admitting(documents: impl IntoIterator<Item = u64>) -> SentenceAdmission {
     let mut set = roaring::RoaringTreemap::new();
     for document in documents {
@@ -2499,8 +2447,6 @@ where
 
 #[test]
 fn an_excluded_sentence_is_never_matched() {
-    // `location(ordinal, …)` assigns document_id = ordinal + 10, so admitting
-    // {10, 12} admits ordinals 0 and 2 only.
     let mut sink = RecordingSink::default();
 
     let outcome = execute_one_batch_scoped(
@@ -2576,12 +2522,6 @@ fn scoped_batch(count: u64) -> ExecutionBatch {
     tokenized_batch((0..count).map(|ordinal| (ordinal, vec![token("猫")])))
 }
 
-/// Records the ordinal of every published sentence.
-///
-/// lingrep-web's section sweep cannot move its cursor backwards, so it depends on
-/// publication being ordered. `MatchSink`'s "one ordered sentence" is prose;
-/// this pins the property across partition boundaries, where batching is the
-/// only thing that could plausibly reorder it.
 struct OrdinalRecorder(Vec<u64>);
 
 impl MatchSink for OrdinalRecorder {
@@ -2608,18 +2548,11 @@ fn publication_ordinals_never_decrease_across_partitions() {
         .collect::<Vec<_>>();
     let source = RecordingSource::new(Arc::new(AtomicUsize::new(0)), batches);
     let mut sink = OrdinalRecorder(Vec::new());
-    // Small enough that the runner closes a partition long before the corpus
-    // ends: reordering, if it existed, would appear at those boundaries. One
-    // one-token sentence already costs `estimate_token_info_bytes`, so this
-    // bound admits a handful of sentences per partition, not all 512.
     let per_sentence = estimate_token_info_bytes(&[token("猫")]).expect("one token is measurable");
     let limits = ExecutionLimits {
         max_tokenized_bytes: per_sentence * 8,
         ..ExecutionLimits::default()
     };
-    // One observation per matching partition, so this counts the boundaries the
-    // ordering claim is about. A test that pinned ordering across partitions
-    // while only ever producing one partition would prove nothing.
     let partitions = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&partitions);
     let mut observer = move |_: TokenizedBatchObservation| {

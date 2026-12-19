@@ -1,9 +1,6 @@
-//! The publication seam where declared result policy is applied.
+//! [`MatchSink`] decorator and block evaluator applying declared catalog result policies at publication.
 //!
-//! Policy is a property of *publication*, not of matching, so it is applied
-//! here — decorating a [`MatchSink`] — rather than inside the matcher. The
-//! canonical match stream is this decorator's input and never its output, so
-//! policy cannot change which sentences match or alter the raw stream.
+//! Synthesized `__policy__` emitter records are stripped in both applied and raw modes.
 
 use std::borrow::Cow;
 
@@ -26,43 +23,26 @@ use crate::fsm::policy_trace::PolicyTrace;
 use crate::fsm::types::Match;
 use crate::token_match::{BoundTokenSentence, TokenSequence};
 
-/// Applies a catalog's declared result policy to everything an inner sink
-/// receives.
+/// [`MatchSink`] decorator that applies a catalog's declared result policy or strips
+/// synthesized `__policy__` records in raw mode.
 ///
-/// Two modes, and *both* strip synthesized emitter records. There is no mode in
-/// which a `__policy__` record reaches a published stream: they are evidence
-/// the engine reads, and a raw view that leaked them would be reporting
-/// definitions no researcher wrote.
-///
-/// The lifetime is the compiled catalog's, borrowed for the anchor pre-pass
-///. Every constructor demands one: a sink that could be built without
-/// saying where anchor positions come from would be a sink that could be
-/// wired against the wrong catalog's, and the anchor is what decides admission.
+/// Borrows the compiled catalog's lifetime `'a` for anchor evaluation.
 pub struct PolicySink<'a, S> {
     inner: S,
     policy: SentencePolicy<'a>,
     stats: PolicyStats,
-    /// Per-operation counters for the declared policy program, accumulated
-    /// across every sentence this sink sees.
-    ///
-    /// Owned here rather than per sentence because that is the whole point of
-    /// the shape: one slot per authored operation, whatever the corpus size.
     program_stats: ProgramStats,
-    /// The per-record explanation trace. `None` unless the caller selected
-    /// tracing, so the engine's tracing branch is not executed.
     trace: Option<PolicyTrace>,
 }
 
-/// A caller's choice at the publication seam.
+/// Publication mode at the policy boundary.
 ///
-/// Two-valued and non-defaulted: callers must select [`PolicySelection::Apply`]
-/// or [`PolicySelection::Raw`] explicitly.
+/// Callers must select [`PolicySelection::Apply`] or [`PolicySelection::Raw`] explicitly.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PolicySelection {
-    /// Publish post-policy records — the default on every execution surface.
+    /// Applies declared publication policy and strips synthesized records.
     Apply,
-    /// Publish the raw canonical stream (`--raw-matches`), synthesized evidence
-    /// still stripped.
+    /// Publishes raw canonical matches (`--raw-matches`) with synthesized records stripped.
     Raw,
 }
 
@@ -187,15 +167,9 @@ impl<'a, S: MatchSink> PolicySink<'a, S> {
         Self::with_selection(inner, policy, anchors, PolicySelection::Apply)
     }
 
-    /// Publishes the canonical stream, applying no policy (`--raw-matches`).
+    /// Publishes raw canonical matches without evaluating policy rules or anchors (`--raw-matches`).
     ///
-    /// Synthesized records are still stripped, so raw output equals exactly
-    /// what the catalog's own definitions matched. A catalog that synthesized
-    /// nothing has nothing to strip and forwards untouched — which is why this
-    /// is also always safe to install, rather than something the caller has to
-    /// remember to install only when `hidden` is non-empty.
-    ///
-    /// Raw publication never evaluates the catalog's anchors.
+    /// Synthesized `__policy__` records are still stripped.
     pub fn raw(inner: S, policy: CatalogPolicy, anchors: AnchorEvaluator<'a>) -> Self {
         Self::with_selection(inner, policy, anchors, PolicySelection::Raw)
     }
@@ -217,19 +191,13 @@ impl<'a, S: MatchSink> PolicySink<'a, S> {
         }
     }
 
-    /// What policy has suppressed or dropped so far.
-    ///
-    /// Always zero in raw mode: stripping a synthetic is not a suppression, it
-    /// is the absence of a record that was never publishable.
+    /// Returns cumulative policy suppression and drop counts (always zero in raw mode).
     pub fn stats(&self) -> PolicyStats {
         self.stats
     }
 
-    /// What each policy-program statement did, in authored order.
-    ///
-    /// Borrowed rather than copied, unlike [`Self::stats`]: this is one entry
-    /// per authored operation and a catalog may declare many. Empty when the
-    /// catalog declares no `policy` block.
+    /// Returns per-statement counters for the declared `policy` block in authored order
+    /// (empty when no `policy` block is declared).
     pub fn program_stats(&self) -> &ProgramStats {
         &self.program_stats
     }
@@ -245,32 +213,22 @@ impl<'a, S: MatchSink> PolicySink<'a, S> {
         self.program_stats.enable_drop_counts();
     }
 
-    /// The explanation trace, if one was requested.
+    /// Returns the explanation trace if tracing was enabled.
     pub fn trace(&self) -> Option<&PolicyTrace> {
         self.trace.as_ref()
     }
 
-    /// The accumulated per-statement counters and explanation trace, by move.
-    ///
-    /// [`Self::program_stats`] and [`Self::trace`] borrow, which is right for a
-    /// caller inspecting a live sink. A run's teardown holds the last reference
-    /// and is about to drop the sink, so it wants both handed on rather than
-    /// cloned out of something being discarded. One method rather than two
-    /// because each would consume the sink and the teardown wants both.
+    /// Consumes the sink and returns its accumulated [`ProgramStats`] and optional [`PolicyTrace`].
     pub fn into_reporting(self) -> (ProgramStats, Option<PolicyTrace>) {
         (self.program_stats, self.trace)
     }
 
-    /// Whether this sink publishes the raw canonical stream.
-    ///
-    /// True for `--raw-matches` over a catalog that synthesized emitters. A
-    /// catalog with nothing to strip reports `false`, because there is no
-    /// observable difference between raw and applied for it.
+    /// Returns `true` when this sink filters raw matches without running a policy program.
     pub fn is_raw(&self) -> bool {
         matches!(self.policy, SentencePolicy::Raw(_))
     }
 
-    /// The decorated sink, for run facts it owns.
+    /// Returns a reference to the decorated inner sink.
     pub fn inner(&self) -> &S {
         &self.inner
     }
@@ -299,23 +257,10 @@ impl<S: MatchSink> MatchSink for PolicySink<'_, S> {
         self.inner.push_windows(pool, locations, sentences, cancel)
     }
 
-    /// Publishes one sentence's records after policy.
+    /// Applies the configured policy to `matches` and forwards published records to the inner sink.
     ///
-    /// `sentence.len()` is the sentence's true token count — a projected source
-    /// narrows which *attributes* each token carries and never how many tokens
-    /// there are — so `terminal` admission is measured against the real
-    /// sentence end. The same fact is what makes the anchor pre-pass sound
-    /// here: it runs the `exclude` automaton over `sentence`, and a truncated
-    /// one would move the anchor.
-    ///
-    /// The inner sink's [`SinkControl`] passes through unchanged, so its
-    /// `records_emitted` — in either variant — counts **published** records,
-    /// not raw ones. That is the intended reading for a limit (a researcher
-    /// asking for 10 results wants 10 published results) and the honest one
-    /// for accounting (a run reports what reached a consumer). It stays within
-    /// the runner's validation, which checks the count against the *raw* slice
-    /// this decorator was handed, because policy only ever removes records:
-    /// published are never more numerous than raw.
+    /// The returned [`SinkControl`] passes through unchanged, so `records_emitted` counts
+    /// published records rather than raw matches.
     fn push(
         &mut self,
         location: &SentenceLocation,
@@ -492,8 +437,8 @@ pub struct BlockMatcher<'a> {
 
 impl<'a> BlockMatcher<'a> {
     /// Constructs a block matcher for `catalog` and `publication`, or returns
-    /// `None` when the catalog requires cross-sentence lookaround windows,
-    /// enhanced graphs, out-of-set label tracking, or policy tracing.
+    /// `None` when the run requires cross-sentence lookaround windows,
+    /// enhanced graphs, out-of-set label tracking, policy tracing, or policy drop counting.
     #[must_use]
     pub fn new(
         catalog: &'a BoundCatalog,

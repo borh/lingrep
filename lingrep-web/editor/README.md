@@ -1,6 +1,6 @@
 # lingrep-web lingrep patterns editor bundle
 
-This directory builds the vendored CodeMirror bundle used by the in-browser
+This package builds the vendored CodeMirror bundle used by the in-browser
 lingrep patterns editor (`assets/editor/pattern-editor.js`). The bundle is committed, so a normal
 lingrep-web build requires no npm installation. Rebuild the bundle only when
 upgrading CodeMirror.
@@ -29,5 +29,5 @@ against the served bytes, so a stale digest fails the test suite.
 - The bundle is ESM (`--format=esm`), loaded via dynamic `import()` from
   `pattern-editor.js` so the Node-based js-tests never evaluate it.
 - CodeMirror injects its structural styles at runtime; the lingrep patterns-specific theme
-  lives in `assets/editor/pattern-editor.css` and follows the site light/dark custom
+  is defined in `assets/editor/pattern-editor.css` and uses the site light/dark custom
   properties.

@@ -1,4 +1,4 @@
-//! Which neighbouring sentences each `within=` lookaround scope reads.
+//! Neighbouring-sentence window calculation for `within=` lookaround scopes.
 
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -129,8 +129,8 @@ pub(crate) fn window_at<V: TokenSequence>(
     }
 }
 
-/// Explains `sentences[target]` as a run over `sentences` matches it, with
-/// `within=` lookarounds reading the same windows.
+/// Explains `sentences[target]` as a run over `sentences` matches it,
+/// evaluating `within=` lookarounds over the same windows.
 ///
 /// `sentences` and their `locations` must be consecutive sentences of one
 /// source, in order, after admission. Returns `Ok(None)` when a window

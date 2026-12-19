@@ -1,7 +1,4 @@
-//! Behavioral contract for the consolidated sentence-final-expression catalog.
-//!
-//! These cases pin readings of `patterns/discourse/sentence-final-expressions.lx`; removing any of them makes
-//! the catalog narrower.
+//! Behavioral contract for `patterns/discourse/sentence-final-expressions.lx`.
 
 use lingrep_core::fsm::{CompileLimits, PatternSource, compile_catalog};
 use lingrep_core::token_match::{TokenAttributeIndex, TokenInfo, TokenSequence};

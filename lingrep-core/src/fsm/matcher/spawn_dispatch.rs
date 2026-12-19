@@ -1,7 +1,4 @@
 //! Compile-time token-value dispatch for the spawn predicate table.
-//!
-//! See [`SpawnDispatch`] for what the index answers and why its merge needs no
-//! ordering work.
 
 use super::FastBuild;
 use super::predicate::SpawnPredicateDescriptor;
@@ -9,12 +6,8 @@ use crate::token_match::{AttributeLocator, BoundProjection, TokenInfoTrait};
 use compact_str::CompactString;
 use std::collections::HashMap;
 
-/// Minimum group count worth indexing.
-///
-/// A one-group table can at best trade one predicate call for one hash lookup
-/// plus a mask operation, so it cannot win on argument alone. This is a
-/// structural bound, not a tuned threshold: it must not acquire a measured
-/// constant without its own evidence.
+/// Minimum group count worth indexing; a single-group table trades one
+/// predicate call for a hash lookup and mask.
 const MIN_DISPATCH_GROUPS: usize = 2;
 
 /// Maps compiled catalog literals to postings offsets. Corpus tokens only query the map.
@@ -123,9 +116,8 @@ impl SpawnDispatch {
 
     pub(crate) fn bind_attributes(&mut self, projection: &BoundProjection) {
         for (attribute, _) in &mut self.attributes {
-            // An unavailable key stays unbound and yields no value, so its
-            // finite-positive candidates never fire — the indexed answer to a
-            // predicate that can match no token of this schema.
+            // Unavailable keys remain unbound and yield no value, so their
+            // finite-positive candidates never match.
             if let Some(ordinal) = projection.ordinal_for_key(attribute.key()) {
                 attribute.bind(ordinal);
             }
@@ -240,8 +232,6 @@ mod index_tests {
         });
     }
 
-    /// A group whose predicate has no finite-positive atom cannot be
-    /// discriminated, so it must be considered at every token.
     #[test]
     fn a_group_without_a_finite_atom_joins_the_always_mask() {
         let dispatch = dispatch_for(
@@ -254,8 +244,6 @@ mod index_tests {
         assert_eq!(shape.indexed_attributes, 1);
     }
 
-    /// A token lacking every indexed attribute satisfies no finite-positive
-    /// atom, so only the undiscriminated groups survive dispatch.
     #[test]
     fn a_missing_attribute_dispatches_to_the_always_mask_alone() {
         use crate::token_match::TokenInfo;
@@ -269,7 +257,6 @@ mod index_tests {
         assert_eq!(out.iter().map(|word| word.count_ones()).sum::<u32>(), 1);
     }
 
-    /// A one-group table is not worth a lookup.
     #[test]
     fn a_single_group_table_builds_no_index() {
         assert!(dispatch_for("pattern only := [text=x] [text=y].\n").is_none());
@@ -351,9 +338,6 @@ tail := [unidic.pos1=VERB] $.
             .collect()
     }
 
-    /// Dispatch is a filter over the same group sequence, so it must be
-    /// observationally identical to the undispatched scan — complete `Match`
-    /// values, contexts and captures included.
     #[test]
     fn dispatch_matches_the_undispatched_path() {
         let compiled = compile_catalog(
@@ -383,10 +367,6 @@ tail := [unidic.pos1=VERB] $.
         assert!(total > 100, "vacuous differential: {total}");
     }
 
-    /// The fixture differentials use one small catalog. This runs every
-    /// tracked catalog — `sf-experimental` included — over tokens built from
-    /// the catalogs' own indexed values, so the streams actually reach the
-    /// groups the index discriminates rather than missing them all.
     #[test]
     fn dispatch_matches_the_undispatched_path_on_tracked_catalogs() {
         let mut compared = 0usize;
@@ -459,7 +439,6 @@ tail := [unidic.pos1=VERB] $.
         assert!(total > 100, "vacuous tracked differential: {total}");
     }
 
-    /// Dispatch preserves the accepted-transition multiset and the matches.
     #[test]
     fn dispatch_preserves_the_transition_multiset() {
         let compiled = compile_catalog(
@@ -516,7 +495,7 @@ mod soundness_tests {
     }
 
     #[test]
-    fn dispatch_misses_and_proved_hits_agree_with_full_predicates() {
+    fn dispatch_misses_and_proved_hits_match_full_predicates() {
         let mut misses = 0;
         let mut proved_hits = 0;
         for (name, source) in crate::testing::catalogs::tracked_catalog_sources() {

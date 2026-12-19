@@ -1,5 +1,4 @@
-//! The `lingrep.diff/v1` contract: the occurrences two `ling matches` runs
-//! over one corpus share, and those only one of them has.
+//! The `lingrep.diff/v1` protocol types for comparing matches between two `ling matches` runs over one corpus.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -27,7 +26,7 @@ pub enum DiffEvent {
 pub enum Level {
     /// The match's token span.
     Span,
-    /// The tokens each compared capture or graph binding occupies.
+    /// The tokens that each compared capture or graph binding occupies.
     Roles,
     /// The published record: span, captures, graph bindings,
     /// interpretations, lexical identity, unit and key.
@@ -42,9 +41,9 @@ pub struct DiffRun {
     pub corpus_kind: String,
     pub source_identity: Option<String>,
     pub analysis_identity: String,
-    /// The `--where` scope both runs used, as their streams record it.
+    /// The `--where` scope used by both runs, as recorded in their streams.
     pub scope: Option<serde_json::Value>,
-    /// The `--sample` selection both runs used, as their streams record it.
+    /// The `--sample` selection used by both runs, as recorded in their streams.
     pub sample: Option<serde_json::Value>,
     pub coverage: Coverage,
 }
@@ -59,7 +58,7 @@ pub struct RunSide {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Coverage {
-    /// Every sentence both runs admitted.
+    /// Every sentence admitted by both runs.
     Full { sentences_scanned: u64 },
     /// A run stopped at `--limit`: only sentences whose corpus ordinal is
     /// below this bound were compared.
@@ -117,8 +116,8 @@ pub struct DiffComplete {
     pub shared: u64,
     pub a_only: u64,
     pub b_only: u64,
-    /// Patterns only run A defines, with their record counts in the compared
-    /// sentences. Empty when two definitions were named.
+    /// Patterns defined only in run A, with their record counts in the compared
+    /// sentences; empty when two definitions were named.
     pub a_only_definitions: Vec<UnpairedDefinition>,
     pub b_only_definitions: Vec<UnpairedDefinition>,
     /// A difference was found in the compared sentences. `false` describes

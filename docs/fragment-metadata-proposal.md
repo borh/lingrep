@@ -1,7 +1,7 @@
 ---
 title: Fragment metadata and match evidence
 type: investigation
-status: historical
+status: complete
 summary: Keep authored metadata local to definitions. Consider explicit selected-occurrence evidence only for a concrete analysis that existing captures cannot express.
 updated: 2026-11-16
 refs:
@@ -26,7 +26,7 @@ The proposal considered these independent extensions.
 
 | Need | Candidate | Condition |
 |---|---|---|
-| Repeated definition categories | Explicit static derivation for a named key | The author defines agreement, overrides, and unsets. Defaults cannot express the needed category. |
+| Repeated definition categories | Explicit static derivation for a named key | The author defines agreement, overrides, and unsets. Defaults cannot express the required category. |
 | A role on one published match | Opt-in evidence for a selected fragment occurrence | A named analysis has an ambiguous or repeated example that existing captures cannot express. |
 | Every successful derivation | A separate ambiguity analysis | The caller requires all witnesses and can specify separate output, identity, and resource limits. |
 

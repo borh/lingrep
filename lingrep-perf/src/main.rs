@@ -1,12 +1,7 @@
-//! `lingrep-perf` — performance campaign tooling.
+//! CLI entry point for `lingrep-perf`.
 //!
-//! Run it through the `Justfile`, which supplies the feature the screen needs:
-//!
-//! ```text
-//! just perf-work                        # the campaign suite, one line each
-//! just perf-work --json > before.json   # save, change something, then:
-//! just perf-work --baseline before.json # what moved
-//! ```
+//! Subcommands that link `lingrep-core` (`work`, `declare`, `record`, `digest`,
+//! `digest-stream`) require building with `--features screen`.
 
 #[cfg(all(feature = "screen", not(target_env = "msvc")))]
 #[global_allocator]
@@ -20,8 +15,8 @@ use lingrep_perf::campaign::{ArmId, Bound, LadderRung, Metric, Tier};
     name = "lingrep-perf",
     about = "Performance campaign tooling for lingrep",
     long_about = "Tooling for running performance campaigns. `work` screens counted execution \
-                  work so a campaign can tell a work change from a cost-per-unit change \
-                  before spending measurement time on it."
+                  work to distinguish work-count changes from cost-per-unit changes before \
+                  running timing campaigns."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -47,36 +42,24 @@ enum Command {
         #[arg(long, value_name = "FILE", conflicts_with = "json")]
         baseline: Option<std::path::PathBuf>,
     },
-    /// Declare a campaign: seal the manifest and write an empty campaign file.
+    /// Declare a campaign by sealing its manifest into a new campaign file.
     ///
-    /// Requires the `screen` feature, because the guardrail suite comes from
-    /// `lingrep-core`. Written once and never edited — the digest it returns is what
-    /// every appended observation is bound to.
+    /// Requires the `screen` feature because the guardrail suite comes from `lingrep-core`.
     Declare(Box<DeclareArgs>),
     /// Append one measured run to a campaign file.
     ///
     /// Rejects runs incomparable with existing observations: a rebuilt arm, a
     /// different machine, or a catalog outside the suite.
     Record(Box<RecordArgs>),
-    /// Print the BLAKE3 digest of a file.
-    ///
-    /// Exists because BLAKE3 has no coreutils spelling and the orchestrator
-    /// names frozen arms by content. The same function the manifest and the
-    /// exec fingerprint use, so a frozen arm's name and its recorded digest
-    /// cannot differ.
+    /// Print the `blake3:` digest of a file.
     Digest {
         #[arg(value_name = "FILE")]
         file: std::path::PathBuf,
     },
-    /// Read JSONL on stdin and print its normalized digest.
+    /// Read JSONL on stdin and print its normalized `blake3:` digest.
     ///
-    /// The same number `record --output` computes, taken as the run writes it
-    /// rather than after materializing it. Consumes its whole input even after
-    /// a parse failure: exiting early would `EPIPE` the process being measured
-    /// and turn a correct run into a recorded failure.
-    ///
-    /// Requires the `screen` feature, because the field list it neutralizes
-    /// belongs to `ling`.
+    /// Drains stdin even after a parse error so the upstream writer does not receive `EPIPE`.
+    /// Requires the `screen` feature.
     DigestStream,
     /// Print remaining required runs as TSV: catalog path, required coverage and blocks recorded.
     Plan {
@@ -87,10 +70,6 @@ enum Command {
         outstanding: bool,
     },
     /// Print the sealed command for one catalog, one argument per line.
-    ///
-    /// The runner executes what this prints rather than reassembling the
-    /// command itself, so the seal is the single source of the command instead
-    /// of a copy that has to be kept in step with one. Pure.
     Template {
         #[arg(long, value_name = "FILE")]
         campaign: std::path::PathBuf,
@@ -98,32 +77,21 @@ enum Command {
         #[arg(long, value_name = "PATH")]
         catalog: String,
     },
-    /// Change which metric a campaign's verdict turns on, after the fact.
+    /// Append a post-hoc primary-metric selection to a campaign file.
     ///
-    /// Appends to an unsealed, append-only log; the manifest records what
-    /// was declared and the report names both. It exists because answering
-    /// "what do these observations indicate on `user`?" once cost a second
-    /// sixty-four-run campaign, when every observation already carried every
-    /// metric.
-    ///
-    /// It does not widen the alpha budget: that already covers the whole
-    /// verdict-bearing family, because the report prints all of it on every
-    /// run. Pure but for the write, which is why it is not `adjudicate`.
+    /// Appends to the unsealed `selections` log without changing the manifest seal or alpha budget.
     Reselect {
         #[arg(long, value_name = "FILE")]
         campaign: std::path::PathBuf,
         #[arg(long, value_name = "METRIC")]
         primary_metric: Metric,
-        /// Why. Required and non-blank.
+        /// Non-blank rationale for changing the primary metric.
         #[arg(long, value_name = "TEXT")]
         reason: String,
     },
     /// Adjudicate a campaign file and render its results document.
     ///
-    /// Pure: requires no dictionary, no corpus, and no `screen` feature. A
-    /// campaign carries the guardrail suite it was declared against, so this
-    /// produces the same output on any machine and at any later commit.
-    /// produces the same output on any machine and at any later commit.
+    /// Requires no dictionary, corpus, or `screen` feature.
     Adjudicate {
         /// The campaign JSON to read.
         #[arg(long, value_name = "FILE")]
@@ -134,14 +102,9 @@ enum Command {
     },
 }
 
-/// The declaration a campaign is sealed with.
-///
-/// Long, and each field earns it: this is `optimizing-performance`'s steps 1
-/// and 4 written down before anything is measured, which is the step agents
-/// skip.
 #[derive(Debug, clap::Args)]
 struct DeclareArgs {
-    /// Where to write the campaign file. Never overwritten.
+    /// Output path for the campaign file; fails if the file already exists.
     #[arg(long, value_name = "FILE")]
     out: std::path::PathBuf,
     /// A short slug, used as the results document's title.
@@ -150,32 +113,31 @@ struct DeclareArgs {
     /// Evidence tier.
     #[arg(long)]
     tier: Tier,
-    /// The dominant constraint, named from a profile before any change.
+    /// Dominant bottleneck bound identified from a profile before the change.
     #[arg(long, value_name = "BOUND")]
     bound: Bound,
-    /// What this campaign is likely to hit next.
+    /// Secondary bottleneck bound expected next.
     #[arg(long, value_name = "BOUND")]
     runner_up_bound: Option<Bound>,
-    /// The profile that named the bound, with its attribution in numbers.
+    /// Profile measurements identifying the declared bound.
     #[arg(long, value_name = "TEXT")]
     profile_evidence: String,
-    /// The leverage-ladder rung this change occupies.
+    /// Leverage-ladder rung occupied by the change.
     #[arg(long, value_name = "RUNG")]
     ladder_rung: LadderRung,
-    /// The catalog the primary metric is read on.
+    /// Repository-relative path of the primary catalog.
     #[arg(long, value_name = "PATH")]
     primary_catalog: String,
-    /// The metric the verdict turns on.
+    /// Primary metric evaluated for the campaign verdict.
     #[arg(long, value_name = "METRIC", default_value = "wall")]
     primary_metric: Metric,
-    /// A runtime regime this change can affect. Repeat for several; catalogs
-    /// exercising one get paired blocks rather than a screen pair.
+    /// Runtime regime affected by the change (repeatable); matching catalogs require paired blocks.
     #[arg(long = "affected-regime", value_name = "TAG")]
     affected_regimes: Vec<String>,
     /// A supported mode this campaign measures. Tier 1 requires one pair each.
     #[arg(long = "mode", value_name = "NAME")]
     modes: Vec<String>,
-    /// The smallest win that would pay for this change's permanent cost.
+    /// Minimum percentage improvement required for a Win verdict.
     #[arg(long, value_name = "PCT", default_value_t = 1.0)]
     minimum_useful_effect_pct: f64,
     /// A guardrail ceiling, as `metric=pct`. Repeat to override one.
@@ -196,30 +158,23 @@ struct DeclareArgs {
     /// Local A/A evidence to seal into the comparison reference.
     #[arg(long, conflicts_with = "calibration_wall_tolerance_pct")]
     calibration: Option<std::path::PathBuf>,
-    /// An absolute goal whose achievement is a reason to stop.
+    /// Catalog path for an absolute stopping target.
     #[arg(long, value_name = "PATH", requires = "target_below")]
     target_catalog: Option<String>,
     #[arg(long, value_name = "METRIC", default_value = "wall")]
     target_metric: Metric,
     #[arg(long, value_name = "VALUE", requires = "target_catalog")]
     target_below: Option<f64>,
-    /// The cargo profile the arms were built with. `lto` and `codegen-units`
-    /// are read from the workspace rather than accepted as a claim.
+    /// Cargo profile used to compile the arms (`lto` and `codegen-units` are read from `Cargo.toml`).
     #[arg(long, value_name = "NAME", default_value = "release")]
     build_profile: String,
-    /// A workload file this campaign measures over, rehashed before every
-    /// run. Repeat. Use for a direct corpus; a prepared artifact is
-    /// `--workload-artifact`.
+    /// Direct workload file rehashed before each run (repeatable).
     #[arg(long = "workload-file", value_name = "PATH")]
     workload_files: Vec<String>,
-    /// A prepared V1 artifact this campaign measures over. Its identity is
-    /// read from its own manifest — token and location component digests, the
-    /// dictionary and token schema, and the document inventory — and reread
-    /// before every run. Repeat.
+    /// Prepared V1 corpus artifact authenticated via its manifest identity before each run (repeatable).
     #[arg(long = "workload-artifact", value_name = "PATH")]
     workload_artifacts: Vec<String>,
-    /// Default prepared artifact substituted for `{corpus}`. The campaign
-    /// runner supplies this from its existing `--corpus` option.
+    /// Default prepared artifact substituted for `{corpus}`.
     #[arg(long, value_name = "PATH")]
     default_corpus: Option<String>,
     /// Override the prepared artifact for one catalog. Repeat as
@@ -243,25 +198,17 @@ struct DeclareArgs {
     arm_b_commit: String,
     #[arg(long, value_name = "LABEL", default_value = "candidate")]
     arm_b_label: String,
-    /// The worker pool every run is executed with. Sealed, because occupancy
-    /// is divided by it and a pool that moved mid-campaign makes the arms
-    /// incomparable.
+    /// Sealed worker pool size used for all runs and occupancy calculation.
     #[arg(long, value_name = "N")]
     workers: Option<u32>,
     /// Pipe output through `digest-stream` instead of writing it to a file; this sealed choice adds a hashing consumer to each measured run.
     #[arg(long)]
     stream_output: bool,
-    /// The command every run executes, after `--`, with `{catalog}` where the
-    /// catalog under measurement goes and, for a mapped prepared campaign,
-    /// `{corpus}` where that catalog's artifact goes. Sealed by the manifest
-    /// digest, so a campaign cannot change what it measures halfway through
-    /// and two campaigns measuring different things cannot carry the same
-    /// seal.
+    /// Sealed command template after `--`, using `{catalog}` and optionally `{corpus}` placeholders.
     #[arg(last = true, value_name = "ARGV")]
     command_template: Vec<String>,
 }
 
-/// One measured run, plus everything needed to fingerprint what produced it.
 #[derive(Debug, clap::Args)]
 struct RecordArgs {
     #[arg(long, value_name = "FILE")]
@@ -288,22 +235,16 @@ struct RecordArgs {
     sys: f64,
     #[arg(long, value_name = "KB")]
     peak_rss_kb: f64,
-    /// The arm binary, rehashed now rather than trusted from the manifest.
+    /// Arm executable path, rehashed before recording.
     #[arg(long, value_name = "PATH")]
     binary: std::path::PathBuf,
-    /// The run's JSONL output, digested here with the run-variant fields
-    /// nulled. Use `--output-digest` instead when the run was streamed.
+    /// JSONL output file to normalize and hash; use `--output-digest` for streamed runs.
     #[arg(long, value_name = "FILE", required_unless_present = "output_digest")]
     output: Option<std::path::PathBuf>,
-    /// The digest `lingrep-perf digest-stream` printed for this run's output.
-    ///
-    /// The same number `--output` would produce, taken as the run wrote it.
-    /// It exists because one catalog's output is ~42 GB that nothing reads
-    /// except the hasher.
+    /// Normalized `blake3:` output digest from `lingrep-perf digest-stream`.
     #[arg(long, value_name = "DIGEST", conflicts_with = "output")]
     output_digest: Option<String>,
-    /// A file input to rehash. Repeat. Corpus artifacts are excluded on
-    /// purpose: V1 authenticates its own components.
+    /// File input to rehash (repeatable); prepared V1 artifacts are verified separately via their manifest.
     #[arg(long = "input", value_name = "PATH")]
     inputs: Vec<std::path::PathBuf>,
     /// An allowlisted environment entry, as `NAME=VALUE`. Repeat.
@@ -313,7 +254,7 @@ struct RecordArgs {
     affinity: String,
     #[arg(long)]
     workers: Option<u32>,
-    /// The command line that was run, after `--`.
+    /// Command arguments executed for the run, after `--`.
     #[arg(last = true, value_name = "ARGV")]
     argv: Vec<String>,
 }
@@ -398,8 +339,7 @@ fn run_template(path: &std::path::Path, catalog: &str) -> std::process::ExitCode
         Ok(Some(argv)) => argv,
         Ok(None) => {
             eprintln!(
-                "lingrep-perf: {} seals no command. It was declared before the command was sealed, \
-                 and its runs cannot be reproduced from it.",
+                "lingrep-perf: {} has no sealed command_template",
                 path.display()
             );
             return std::process::ExitCode::FAILURE;
@@ -421,8 +361,8 @@ fn run_reselect(path: &std::path::Path, metric: Metric, reason: &str) -> std::pr
         Err(code) => return code,
     };
     let was = campaign.effective_primary_metric();
-    if let Err(refusal) = lingrep_perf::campaign::reselect(&mut campaign, metric, reason) {
-        eprintln!("lingrep-perf: {refusal}");
+    if let Err(error) = lingrep_perf::campaign::reselect(&mut campaign, metric, reason) {
+        eprintln!("lingrep-perf: {error}");
         return std::process::ExitCode::FAILURE;
     }
     if let Err(error) = lingrep_perf::campaign::write(path, &campaign) {
@@ -445,13 +385,11 @@ fn run_plan(path: &std::path::Path, outstanding_only: bool) -> std::process::Exi
     let rows = match lingrep_perf::plan::plan(&campaign) {
         Ok(rows) => rows,
         Err(error) => {
-            eprintln!("lingrep-perf: refused to plan: {error}");
+            eprintln!("lingrep-perf: planning rejected: {error}");
             return std::process::ExitCode::from(2);
         }
     };
-    // On stderr, and never as a column: the TSV is a contract the runner
-    // reads positionally, and it checks the field count precisely because a
-    // widened row was once read as garbage positions.
+    // Emit on stderr so stdout remains a 9-column TSV for scripts/perf_campaign.sh.
     if let Some(estimate) = lingrep_perf::campaign::wall_planning_estimate(&campaign) {
         eprintln!("lingrep-perf: {estimate}");
     }
@@ -526,8 +464,8 @@ fn run_adjudicate(path: &std::path::Path, verdict_only: bool) -> std::process::E
         };
     }
     match adjudicate(&campaign) {
-        Err(refusal) => {
-            eprintln!("lingrep-perf: refused to adjudicate: {refusal}");
+        Err(error) => {
+            eprintln!("lingrep-perf: adjudication rejected: {error}");
             std::process::ExitCode::from(2)
         }
         Ok(mut adjudication) => {
@@ -605,9 +543,6 @@ fn build_declaration(
         command_template.push(TemplateArg::parse(token).map_err(|error| format!("--: {error}"))?);
     }
 
-    // A mistyped regime is the quiet failure here: it selects no catalog, so
-    // every guardrail silently drops to a screen pair and the campaign looks
-    // cheaper rather than wrong.
     let known = known_regimes();
     let mut affected_regimes = BTreeSet::new();
     for regime in &args.affected_regimes {
@@ -747,9 +682,6 @@ fn run_digest(file: &std::path::Path) -> std::process::ExitCode {
 fn run_declare(args: &DeclareArgs) -> std::process::ExitCode {
     use lingrep_perf::campaign::Role;
 
-    // Never overwritten, for the same reason artifact publication is not: a
-    // campaign that can be re-declared in place can be re-declared after the
-    // numbers are in.
     if args.out.exists() {
         eprintln!(
             "lingrep-perf: {} already exists. A manifest is written once; delete it explicitly \
@@ -792,9 +724,8 @@ fn run_declare(args: &DeclareArgs) -> std::process::ExitCode {
         .any(|catalog| catalog.path == args.primary_catalog && catalog.role == Role::Floor)
     {
         eprintln!(
-            "lingrep-perf: warning: {} is a floor catalog, so the verdict will turn on a case \
-             that is not evidence of broad effectiveness, and it will be excluded from the \
-             aggregate it is the primary of.",
+            "lingrep-perf: warning: {} is a floor catalog; the verdict will evaluate a floor \
+             catalog that is excluded from the substantive aggregate.",
             args.primary_catalog
         );
     }
@@ -807,12 +738,10 @@ fn run_declare(args: &DeclareArgs) -> std::process::ExitCode {
              arms on any catalog that publishes faster than it consumes, so wall there will \
              read ~1.0 whatever the change did — including, possibly, on the primary. Prefer \
              `--primary-metric user`, or drop --stream-output if the disk allows. The \
-             adjudication names every catalog this happened to."
+             adjudication reports every externally paced catalog."
         );
     }
 
-    // The digest on stdout, so the orchestrator can echo it into a log without
-    // parsing the campaign file.
     println!("{}", campaign.manifest_digest);
     std::process::ExitCode::SUCCESS
 }
@@ -835,7 +764,7 @@ fn run_digest_stream() -> std::process::ExitCode {
 
 #[cfg(not(feature = "screen"))]
 fn run_digest_stream() -> std::process::ExitCode {
-    refuse_without_screen("digest-stream")
+    reject_without_screen("digest-stream")
 }
 
 #[cfg(feature = "screen")]
@@ -891,23 +820,23 @@ fn run_record(args: &RecordArgs) -> std::process::ExitCode {
 
 #[cfg(not(feature = "screen"))]
 fn run_digest(_file: &std::path::Path) -> std::process::ExitCode {
-    refuse_without_screen("digest")
+    reject_without_screen("digest")
 }
 
 #[cfg(not(feature = "screen"))]
 fn run_declare(_args: &DeclareArgs) -> std::process::ExitCode {
-    refuse_without_screen("declare")
+    reject_without_screen("declare")
 }
 
 #[cfg(not(feature = "screen"))]
 fn run_record(_args: &RecordArgs) -> std::process::ExitCode {
-    refuse_without_screen("record")
+    reject_without_screen("record")
 }
 
 #[cfg(not(feature = "screen"))]
-fn refuse_without_screen(command: &str) -> std::process::ExitCode {
+fn reject_without_screen(command: &str) -> std::process::ExitCode {
     eprintln!(
-        "lingrep-perf: `{command}` needs the `screen` feature, which links the workspace.\n\
+        "lingrep-perf: `{command}` requires the `screen` feature.\n\
          Run it through `scripts/perf_campaign.sh`, or build with `--features screen`."
     );
     std::process::ExitCode::FAILURE
@@ -1044,10 +973,7 @@ fn run_work(
         return std::process::ExitCode::FAILURE;
     }
     if !moved {
-        println!(
-            "\nNo counter moved. This is a cost-per-unit change, not a work change — \
-             it needs a timing campaign, and it is not a null result."
-        );
+        println!("\nNo counter changed. Evaluate cost-per-unit effects with a timing campaign.");
     }
     std::process::ExitCode::SUCCESS
 }
@@ -1059,10 +985,6 @@ fn run_work(
     _json: bool,
     _baseline: Option<&std::path::Path>,
 ) -> std::process::ExitCode {
-    // Fails rather than reporting zero work. A screen that silently
-    // measured nothing would print the same report as a change that moved no
-    // counter, and this command must not print that report for an unmeasured
-    // build.
     eprintln!(
         "lingrep-perf: this binary was built without the `screen` feature, so no matcher work \
          counters are compiled in.\n\

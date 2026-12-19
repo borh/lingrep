@@ -1,4 +1,4 @@
-//! Atomic typed lingrep patterns compilation to capability-classified execution plans.
+//! Compiles lingrep pattern catalogs atomically into validated, capability-classified execution plans.
 
 mod analysis;
 mod analyze;
@@ -127,9 +127,7 @@ pub struct CompileOutput {
     pub matcher: CompiledCatalog,
     pub diagnostics: Vec<Diagnostic>,
     pub stats: CompilerStats,
-    /// The catalog as authored: absence-sensitive exclusions with provenance.
-    /// Not part of `COMPILER_SCHEMA_IDENTITY` — it describes source, not
-    /// compiled semantics, so moving it invalidates nothing.
+    /// Authored absence-sensitive exclusions with provenance; excluded from `COMPILER_SCHEMA_IDENTITY`.
     pub analysis: CatalogAnalysis,
     /// Reports where a definition's best attempt on a sentence stopped.
     pub no_match: NoMatchExplainer,
@@ -323,7 +321,7 @@ pub fn compile_catalog_for_inspection(
 
 /// Lowered documents accumulated by [`crate::fsm::FsmBuilder`].
 pub(crate) struct DefinitionAccumulator {
-    /// Each registered document, lowered against the [`SourceId`] its
+    /// Each registered document, lowered against the [`SourceId`] that its
     /// position assigns, in registration order.
     programs: Vec<ParsedProgram>,
     stats: CompilerStats,
@@ -412,8 +410,7 @@ impl DefinitionAccumulator {
     }
 }
 
-/// The catalog the documents declare together, in registration order, over
-/// one source registry.
+/// Merges lowered documents in registration order over one source registry.
 ///
 /// Fails when two documents declare a `policy` block: operations never
 /// concatenate across blocks, since registration order is a property of the
@@ -522,11 +519,8 @@ fn compile_program(
             )
         })
         .collect();
-    // Result policy is read before binding: every input it needs is already in
-    // the parsed program, and its errors are about what the catalog *declares*
-    // rather than about what its bodies resolve to. Reporting them first means
-    // a malformed `policy` statement does not have to wait behind an unrelated
-    // body error to be seen.
+    // Extract and validate result policy before binding so declaration errors
+    // are reported independently of body errors.
     let mut policy_errors = policy::reserved_name_errors(&program);
     policy_errors.extend(policy::lexicon_definition_policy_errors(&program));
     let (mut policy_draft, authored_groups, policy_diagnostics) = policy::extract_policy(&program);
@@ -541,22 +535,15 @@ fn compile_program(
     if !policy_errors.is_empty() {
         return Err(CompileError::from_diagnostics(policy_errors));
     }
-    // Minted before binding so the synthesized emitters are bound, materialized
-    // and lowered with everything else. A catalog declaring no
-    // `policy` block mints nothing and is unaffected.
-    // Takes `authored_groups` because a `%group` operand must be expanded to
-    // decide which fragments need an emitter, and the `GroupIndex` that would
-    // normally do that cannot exist yet: it is built over the definition list
-    // this call appends to.
+    // Synthesize hidden emitters before binding so they are bound, materialized,
+    // and lowered with the catalog; `authored_groups` is passed directly because
+    // `GroupIndex` cannot be built until synthesis finishes appending definitions.
     let hidden_emitters = policy::synthesize_hidden_emitters(&mut program, &authored_groups);
 
-    // After synthesis, never before: `DefId` indexes the complete definition
-    // list and synthesis appends to it.
+    // Build indices after synthesis because `DefId` indexes the complete list.
     let group_index = policy::build_group_index(&program, authored_groups);
     let definition_domain = policy::build_definition_domain(&program);
 
-    // After the index, because `%name` resolves through it. Both `DefId` and
-    // `GroupId` are therefore assigned over the post-synthesis catalog.
     let (bound_policy_program, program_warnings) =
         policy::bind_policy_program(&program, &group_index, &definition_domain, limits)
             .map_err(CompileError::from_diagnostics)?;
@@ -594,10 +581,7 @@ fn compile_program(
     let lexicon_owned_bytes = compiled_lexicons
         .as_ref()
         .map_or(0, CompiledLexicons::owned_bytes);
-    // After binding, because a definition's width is a property of its resolved
-    // body: until then the reference inside it is a name. This is the one
-    // policy-program rule that cannot live with the others in
-    // `bind_policy_program`, which runs before the expressions exist.
+    // Check detach widths after binding because definition widths require resolved bodies.
     policy::check_detach_widths(
         &bound_policy_program,
         &group_index,
@@ -605,26 +589,15 @@ fn compile_program(
         &bound,
     )
     .map_err(CompileError::from_diagnostics)?;
-    // After binding, because whether an `exclude` fragment is nullable or names
-    // a capture is a property of its resolved body. The digest is computed here
-    // for the same reason: it hashes the transitive expansion, which only the
-    // bound program has.
-    // Resolved once, here, and carried: the digest and the assertion compiler
-    // both need each `exclude`'s body, and taking a `DefinitionId` is what stops
-    // them looking it up by name again.
+    // Resolve anchors after binding because exclude validation, digesting, and
+    // assertion compilation require resolved bodies.
     let anchors = policy::resolve_anchors(policy_draft.anchors(), &bound)
         .map_err(CompileError::from_diagnostics)?;
     let anchor_digest = policy::anchor_set_digest(&anchors, &bound);
-    // After `resolve_anchors` and not merged into it: an `exclude` that cannot
-    // work at all — nullable, or naming a capture — is the diagnostic its author
-    // needs, and being told to document the depth of a recognizer that will
-    // never be built is advice about the wrong mistake. Nothing here reads what
-    // binding produced; the placement buys the ordering, not information.
+    // Run after `resolve_anchors` so invalid `exclude` fragments fail before missing-claim checks.
     let nesting_claims = policy::read_nesting_claims(policy_draft.anchors(), &bound)
         .map_err(CompileError::from_diagnostics)?;
 
-    // Reachability is a question about the bound program and the declarations
-    // over it, so nothing downstream of here can change the answer.
     let (mut diagnostics, evaluated) = unused_fragment_warnings(&bound, policy_draft.anchors());
     let analysis = analysis::analyze(&bound, &evaluated);
     let attribute_kind_sites = kinds::attribute_kind_sites(&bound, &evaluated)?;
@@ -651,8 +624,7 @@ fn compile_program(
         &assertions.occurrences,
         inspection,
     )?;
-    // After materialization: the checks need expanded capture occurrences and
-    // their paths, which binding alone does not provide.
+    // Run after materialization because capture key checks require expanded capture paths.
     let reference_errors =
         capture_key::key_projection_errors(policy_draft.entries_mut(), &execution, &bound.sources);
     if !reference_errors.is_empty() {
@@ -704,9 +676,6 @@ fn compile_program(
 
     diagnostics.extend(unverifiable_examples_warnings(&bound));
     diagnostics.append(&mut policy_warnings);
-    // Raised while reading the syntax tree, long before any of the above, but
-    // reported here: `CompileOutput::diagnostics` is one sorted list, and a
-    // lowering warning has no reason to sit outside it.
     diagnostics.extend(lowering_warnings);
     diagnostics.sort_by(|left: &Diagnostic, right| {
         left.location()
@@ -734,40 +703,13 @@ fn compile_program(
     })
 }
 
-/// Warn about every `fragment` that no definition references.
-///
-/// A `fragment` is referenceable syntax only — it is absent from runtime
-/// catalogs and never emits a match. One that nothing references therefore
-/// cannot affect any result, but it still costs the reader: the checked-in
-/// catalogs run to four figures of lines, and a fragment kept alive by a
-/// reference that was edited away is indistinguishable from one that is load
-/// bearing.
-///
-/// This is a warning, not an error: the program is well-formed and its matches
-/// are unchanged. It is the first non-fatal diagnostic the compiler produces,
-/// so it is also what makes `CompileOutput::diagnostics` non-empty.
-///
-/// Reachability is computed as a fixpoint from the definitions that can emit,
-/// so deleting a fragment's only consumer reports the whole orphaned cascade in
-/// one run rather than one link per run.
-///
-/// A declared anchor's `exclude` fragment seeds the walk as well. It *is*
-/// referenced — by the `anchor:` declaration rather than by a body — and both
-/// halves of "never referenced, so it can never match" are false of it.
-///
-/// Returns the warnings and the set of definitions that are actually
-/// evaluated. The internal `reachable` fixpoint holds *referenced fragments*;
-/// an emitting definition is excluded from the diagnostic by the visibility
-/// test below, not by absence from that set. A caller asking "is this
-/// definition evaluated?" therefore needs the union, and getting the raw set
-/// would answer `false` for every pattern.
+/// Reports unreferenced `fragment`, `set`, and `test` declarations and returns
+/// the set of evaluated definitions (emitting definitions plus fragments
+/// reachable from emitting definitions or declared anchor `exclude` targets).
 fn unused_fragment_warnings(
     bound: &BoundProgram,
     anchors: &std::collections::BTreeMap<CompactString, CompactString>,
 ) -> (Vec<Diagnostic>, BTreeSet<DefinitionId>) {
-    // Seeding from *every* definition — as this once did — lets an unreferenced
-    // fragment keep its own callees alive, so a deletion surfaces one link of
-    // the cascade per run instead of all of it at once.
     let by_id: HashMap<DefinitionId, &BoundDefinition> = bound
         .definitions
         .iter()
@@ -839,14 +781,6 @@ fn unused_fragment_warnings(
         })
         .collect();
 
-    // Every non-fragment definition always runs, so it is reachable on its own
-    // account — `reachable` above only tracks definitions *referenced from*
-    // an emitting body, not the emitting bodies themselves. A pattern's own
-    // direct `@SET` use would otherwise be invisible here.
-    //
-    // Collected rather than left as an iterator because both the set block and
-    // the test block below chain it onto `reachable`, and `Chain` consumes its
-    // second operand.
     let always_reachable: Vec<DefinitionId> = bound
         .definitions
         .iter()
@@ -854,10 +788,6 @@ fn unused_fragment_warnings(
         .map(|definition| definition.id)
         .collect();
 
-    // `reachable` is the fixpoint the fragment warning already computed, so
-    // this reuses the answer rather than re-deriving it. A set held only by an
-    // unreachable definition is therefore unused in the same run that reports
-    // the definition, avoiding a follow-on diagnostic in a later run.
     let used: BTreeSet<&CompactString> = reachable
         .iter()
         .copied()
@@ -881,11 +811,6 @@ fn unused_fragment_warnings(
             }),
     );
 
-    // Same shape as the set block above, over `bound.tests`/`bound.test_uses`
-    // instead of `bound.sets`/`bound.set_uses`, and sharing the same
-    // `reachable`/`always_reachable` fixpoint: a test held only by an
-    // unreachable definition is unused in the same run that reports the
-    // definition, exactly as for a set.
     let used_tests: BTreeSet<&str> = reachable
         .iter()
         .copied()
@@ -913,9 +838,6 @@ fn unused_fragment_warnings(
             }),
     );
 
-    // The set a *caller* means by "evaluated". `reachable` alone holds only
-    // definitions referenced from an emitting body, so it answers `false` for
-    // every pattern — see this function's doc comment.
     let evaluated: BTreeSet<DefinitionId> =
         reachable.iter().copied().chain(always_reachable).collect();
 
@@ -1111,10 +1033,8 @@ fn unverifiable_examples_warnings(bound: &BoundProgram) -> Vec<Diagnostic> {
     diagnostics
 }
 
-/// Collect every definition this expression references, walking the expression
-/// tree but not the referenced definitions' own bodies. The transitive closure
-/// is the caller's job — see `unused_fragment_warnings`, which needs it seeded
-/// from emitting definitions only.
+/// Collects direct definition references in `expr` without descending into
+/// referenced bodies.
 fn collect_references(expr: &BoundExpr, out: &mut BTreeSet<DefinitionId>) {
     out.extend(expr.descendants().filter_map(|node| match node {
         BoundExpr::Definition { id, .. } => Some(*id),
@@ -1122,12 +1042,6 @@ fn collect_references(expr: &BoundExpr, out: &mut BTreeSet<DefinitionId>) {
     }));
 }
 
-/// A catalog declaring two `policy` blocks.
-///
-/// Reported at `build` rather than at registration because the conflict is a
-/// property of the **accumulated catalog**, not of either call: each document
-/// is individually legal, and which one is "second" is decided by an order the
-/// caller chose.
 fn second_policy_block(
     sources: &SourceRegistry,
     first: SourceId,

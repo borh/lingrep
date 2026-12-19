@@ -1,11 +1,6 @@
 //! Contract tests for shared CLI corpus-input arguments and format resolution.
 //!
-//! The resolver is intentionally non-fallible: it inspects ONLY the path's
-//! extension and an explicit override, never opening the path. A directory
-//! (a path with no file extension) defaults to Markdown without an `is_dir()`
-//! I/O call. An explicit override on a directory-shaped path is not a resolver
-//! error; the resolver returns it and the eventual source consumer decides
-//! whether that format admits directories.
+//! `resolve_input_format` inspects only the path extension and explicit override without performing filesystem I/O; directory compatibility is validated by the downstream consumer.
 
 use std::path::Path;
 
@@ -25,8 +20,6 @@ fn parse(arguments: &[&str]) -> Result<Harness, clap::Error> {
     Harness::try_parse_from(full)
 }
 
-/// The shared arguments accept an input and a lowercase format, while both
-/// values remain optional for stdin format inference.
 #[test]
 fn corpus_input_arguments_parse_known_values_and_defaults() {
     for (case, arguments, expected_input, expected_format) in [
@@ -63,13 +56,13 @@ fn unknown_input_format_is_rejected() {
 fn input_format_resolution_follows_override_then_path_shape() {
     for (case, path, explicit, expected) in [
         (
-            "override wins for an extensionless path",
+            "override takes precedence for an extensionless path",
             Some(Path::new("data")),
             Some(CorpusFormat::Jsonl),
             CorpusFormat::Jsonl,
         ),
         (
-            "override wins over a Markdown extension",
+            "override takes precedence over a Markdown extension",
             Some(Path::new("notes.md")),
             Some(CorpusFormat::Plain),
             CorpusFormat::Plain,
