@@ -1,3 +1,4 @@
+import { preferences } from "../preferences.js";
 import { t, onLocaleChange, currentLocale } from "../i18n.js";
 import {
   PATTERN_ATTRIBUTES, setValueNames, patternDefinitions, definitionAtOffset,
@@ -120,14 +121,6 @@ export function storedDraft(seed: string, draft: string) {
   return JSON.stringify({ seed: seedIdentity(seed), draft });
 }
 
-function loadStored(key: string) {
-  try {
-    return localStorage.getItem(key);
-  } catch (_error) {
-    return null;
-  }
-}
-
 /**
  * The draft in `stored` (a `storedDraft` value, or null) to show instead of
  * `seed`, or null to show the seed. `followedLink` is a first navigation to a
@@ -155,15 +148,12 @@ function attachDraftPersistence(textarea: HTMLTextAreaElement) {
   textarea.dataset.lxDraft = "attached";
   const draft = draftToRestore({
     seed: textarea.defaultValue,
-    stored: loadStored(draftKey(textarea)),
+    stored: preferences.getItem(draftKey(textarea)),
     followedLink: followedLink(),
   });
   if (draft !== null) textarea.value = draft;
   textarea.addEventListener("input", () => {
-    try {
-      localStorage.setItem(draftKey(textarea), storedDraft(textarea.defaultValue, textarea.value));
-    } catch (_error) {
-    }
+    preferences.setItem(draftKey(textarea), storedDraft(textarea.defaultValue, textarea.value));
   });
 }
 

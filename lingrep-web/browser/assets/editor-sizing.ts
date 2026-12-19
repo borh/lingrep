@@ -1,3 +1,4 @@
+import { preferences } from "./preferences.js";
 import { localize } from "./i18n.js";
 
 export const EDITOR_HEIGHT_KEY = "lingrep-web:editor-height:v1";
@@ -15,22 +16,6 @@ export function parseEditorHeight(value: string | number | null, viewportHeight:
 
 export function editorExpanded(value: string | null) {
   return value === "true";
-}
-
-function read(storage: Storage, key: string) {
-  try {
-    return storage.getItem(key);
-  } catch (_error) {
-    return null;
-  }
-}
-
-function write(storage: Storage, key: string, value: string) {
-  try {
-    storage.setItem(key, value);
-  } catch (_error) {
-    // Sizing is a non-blocking preference.
-  }
 }
 
 /**
@@ -56,7 +41,6 @@ export function relocalize(element: HTMLElement, apply = localize) {
 
 export function initializeEditorSizing(
   root = document,
-  storage = localStorage,
 ) {
   const wrapper = root.querySelector<HTMLElement>("[data-editor-size]");
   const toggle = root.querySelector<HTMLElement>("[data-editor-toggle]");
@@ -67,7 +51,7 @@ export function initializeEditorSizing(
     getComputedStyle(root.documentElement).fontSize,
   );
   const storedHeight = parseEditorHeight(
-    read(storage, EDITOR_HEIGHT_KEY),
+    preferences.getItem(EDITOR_HEIGHT_KEY),
     innerHeight,
     rootFontSize,
   );
@@ -79,9 +63,9 @@ export function initializeEditorSizing(
     wrapper.dataset.editorExpanded = String(expanded);
     toggle.setAttribute("aria-expanded", String(expanded));
     relocalize(setToggleLabel(toggle, expanded));
-    write(storage, EDITOR_EXPANDED_KEY, String(expanded));
+    preferences.setItem(EDITOR_EXPANDED_KEY, String(expanded));
   };
-  applyExpanded(editorExpanded(read(storage, EDITOR_EXPANDED_KEY)));
+  applyExpanded(editorExpanded(preferences.getItem(EDITOR_EXPANDED_KEY)));
 
   toggle.addEventListener("click", () => {
     applyExpanded(toggle.getAttribute("aria-expanded") !== "true");
@@ -101,7 +85,7 @@ export function initializeEditorSizing(
     );
     if (height !== null && toggle.getAttribute("aria-expanded") !== "true") {
       wrapper.style.setProperty("--corpus-editor-height", `${height}px`);
-      write(storage, EDITOR_HEIGHT_KEY, String(height));
+      preferences.setItem(EDITOR_HEIGHT_KEY, String(height));
     }
   });
 }

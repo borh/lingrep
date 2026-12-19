@@ -12,6 +12,7 @@ const ASSETS: &[AssetEntry] = &[
     javascript!("/assets", "/frequency.js"),
     javascript!("/assets", "/i18n.js"),
     javascript!("/assets", "/numbers.js"),
+    javascript!("/assets", "/preferences.js"),
     javascript!("/assets", "/query-library.js"),
     javascript!("/assets", "/reader.js"),
     javascript!("/assets", "/results-explorer.js"),

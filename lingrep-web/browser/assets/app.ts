@@ -1,3 +1,4 @@
+import { preferences } from "./preferences.js";
 // Site-wide behavior for lingrep-web pages. Loaded as a module from layout.html;
 // keeping it out of the template lets the CSP forbid inline scripts and lets
 // the static-asset handler cache/revalidate it like every other asset.
@@ -705,25 +706,11 @@ if (typeof document !== "undefined") {
                     if (preview) preview.textContent = text;
                 });
             }
-            if (persist) {
-                try {
-                    localStorage.setItem(COLLAPSED_KEY, String(collapsed));
-                } catch (_error) {
-                    // Preference persistence is non-blocking.
-                }
-            }
-        };
-
-        const storedCollapsed = () => {
-            try {
-                return localStorage.getItem(COLLAPSED_KEY) === "true";
-            } catch (_error) {
-                return false;
-            }
+            if (persist) preferences.setItem(COLLAPSED_KEY, String(collapsed));
         };
 
         document.addEventListener("DOMContentLoaded", () => {
-            if (workspace()) setCollapsed(storedCollapsed(), { persist: false });
+            if (workspace()) setCollapsed(preferences.getItem(COLLAPSED_KEY) === "true", { persist: false });
             bar()?.addEventListener("click", () => setCollapsed(false));
         });
         document.addEventListener("click", (event) => {

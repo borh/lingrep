@@ -1,3 +1,4 @@
+import { initializeEditorSizing } from "../assets/editor-sizing.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -124,4 +125,19 @@ test("count table selection preserves explicit addresses and each view's default
   });
   assert.deepEqual(resolveCountTableSelection(meta, { bad: true }), { state: t("views.reason_address") });
   assert.deepEqual(resolveCountTableSelection({ pairs: [] }, {}), { state: t("views.no_tables") });
+});
+
+test("blocked site storage still allows workbench initialization", async () => {
+  await useJapanese();
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    get() { throw new DOMException("Blocked", "SecurityError"); },
+  });
+  try {
+    await initI18n();
+    initializeEditorSizing();
+  } finally {
+    Object.defineProperty(globalThis, "localStorage", previous);
+  }
 });

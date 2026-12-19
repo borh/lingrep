@@ -1,3 +1,4 @@
+import { preferences } from "./preferences.js";
 import { clearReading, loadReading, readerHistory, readingScope, readingTarget } from "./reader.js";
 import { t, localize, onLocaleChange } from "./i18n.js";
 import { count as formatCount } from "./numbers.js";
@@ -161,22 +162,6 @@ export function transitionPageState(state: {pageIndex: number; pageSize: number}
       action.pageCount - 1,
     ),
   };
-}
-
-function loadKwicPageSize(storage = localStorage) {
-  try {
-    return parseKwicPageSize(storage.getItem(KWIC_PAGE_SIZE_KEY));
-  } catch (_error) {
-    return DEFAULT_KWIC_PAGE_SIZE;
-  }
-}
-
-function saveKwicPageSize(value: number, storage = localStorage) {
-  try {
-    storage.setItem(KWIC_PAGE_SIZE_KEY, String(value));
-  } catch (_error) {
-    // Preference persistence is non-blocking.
-  }
 }
 
 export function visibleForVariation(rowVariation: string | undefined, selectedVariation: string) {
@@ -875,7 +860,7 @@ class KwicProjection {
   constructor(grid: HTMLTableElement) {
     this.#grid = grid;
     this.#pageSize = grid.matches("[data-kwic-pagination]")
-      ? loadKwicPageSize()
+      ? parseKwicPageSize(preferences.getItem(KWIC_PAGE_SIZE_KEY))
       : Math.max(1, grid.querySelectorAll<HTMLElement>(".kwic-row").length);
     const detail = grid.closest<HTMLElement>(".pattern-detail");
     for (const kind of filterKinds) {
@@ -2576,7 +2561,7 @@ if (typeof document !== "undefined") {
       const controller = controllerFor(grid);
       const pageSize = parseKwicPageSize(origin.value);
       controller.projection.changePage({ type: "page-size", value: pageSize });
-      saveKwicPageSize(pageSize);
+      preferences.setItem(KWIC_PAGE_SIZE_KEY, String(pageSize));
       applyRowFilters(detail);
     }
   });

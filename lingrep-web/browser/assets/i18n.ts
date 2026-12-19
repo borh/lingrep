@@ -1,3 +1,4 @@
+import { preferences } from "./preferences.js";
 // Client-side locale machinery for lingrep-web.
 //
 // Language model: the DOM as served is the English canonical. `localize`
@@ -23,14 +24,6 @@ const listeners: ((locale: Locale) => void)[] = [];
 
 const supported = (locale: unknown): locale is Locale => locale === "ja" || locale === "en";
 
-const save = (locale: Locale) => {
-  try {
-    globalThis.localStorage?.setItem(STORE_KEY, locale);
-  } catch (_error) {
-    // Preference persistence is non-blocking.
-  }
-};
-
 /**
  * The saved page language, shared with the question page: this key, else the
  * question page's former `ling-questions-locale` key, else the browser language.
@@ -46,7 +39,7 @@ export function storedLocale(storage: Pick<Storage,"getItem"> | null | undefined
   return (language || "").toLowerCase().startsWith("ja") ? "ja" : "en";
 }
 
-const read = () => storedLocale(globalThis.localStorage, globalThis.navigator?.language);
+const read = () => storedLocale(preferences, globalThis.navigator?.language);
 
 async function dictionary(locale: Locale) {
   if (dictionaries[locale]) return dictionaries[locale];
@@ -161,7 +154,7 @@ async function apply(locale: Locale, { persist = true } = {}) {
   document.documentElement.dataset.locale = locale;
   document.documentElement.lang = locale === "ja" ? "ja" : "en";
   localize();
-  if (persist) save(locale);
+  if (persist) preferences.setItem(STORE_KEY, locale);
   for (const listener of listeners) listener(locale);
   updateToggle();
 }
