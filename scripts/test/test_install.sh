@@ -226,12 +226,18 @@ for shell in "${shells[@]}"; do
     { sha256 "$home/custom/ling" | awk '{print $1}'; echo "$home/data"; } > "$home/custom/.ling-install"
     printf '#!/bin/sh\ncase "$*" in */.ling-install) exit 92;; esac\nexec "%s" "$@"\n' "$(command -v mv)" > "$stubs/mv"
     chmod +x "$stubs/mv"
+    echo previous >"$home/data/man/man1/ling.1"
+    echo previous >"$home/data/bash-completion/completions/ling"
+    rm "$home/data/licenses/lingrep/LICENSE"
     mkdir "$home/custom/.ling-upgrade.lock"
     if upgrade 9.8.6 apply >/dev/null; then fail "ignored installation lock"; fi
     rmdir "$home/custom/.ling-upgrade.lock"
     if upgrade 9.8.6 apply >/dev/null; then fail "receipt failure ignored"; fi
     rm "$stubs/mv"
     [[ $("$home/custom/ling" --version) == "ling 9.8.6" ]] || fail "receipt failure left new binary installed"
+    [[ $(cat "$home/data/man/man1/ling.1") == previous &&
+       $(cat "$home/data/bash-completion/completions/ling") == previous &&
+       ! -e "$home/data/licenses/lingrep/LICENSE" ]] || fail "receipt failure left new data installed"
     rm "$home/data/man/man1/ling.1"
     out=$(upgrade 9.8.6 apply) && [[ -f "$home/data/man/man1/ling.1" && ! -e "$home/.bashrc" ]] || fail "custom upgrade: $out"
     echo '# changed' >>"$home/custom/ling"

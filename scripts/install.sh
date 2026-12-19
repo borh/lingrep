@@ -168,11 +168,23 @@ add_to_path() { # dir
 }
 
 install_file() { # source destination mode
+    case "$2" in
+        *'
+'*) die "installation paths cannot contain newlines" ;;
+    esac
     mkdir -p "$(dirname "$2")"
-    staged=$(mktemp "$(dirname "$2")/.ling-install.XXXXXX")
-    cp "$1" "$staged"
-    chmod "$3" "$staged"
-    mv -f "$staged" "$2"
+    [ ! -d "$2" ] || die "expected a file at $2"
+    # Keep each backup on the destination filesystem, even with a separate XDG data mount.
+    slot=$(mktemp -d "$(dirname "$2")/.ling-install.XXXXXX")
+    pending=$slot
+    cp "$1" "$slot/next"
+    chmod "$3" "$slot/next"
+    if [ -e "$2" ] || [ -L "$2" ]; then
+        cp -pP "$2" "$slot/previous"
+    fi
+    printf '%s\n%s\n' "$slot" "$2" >>"$stage/files"
+    pending=
+    mv -f "$slot/next" "$2"
 }
 
 # Copies the manual pages and completions an archive carries; older archives
@@ -242,6 +254,19 @@ cleanup_install() {
     if [ -f "$stage/previous" ] && [ ! -e "$stage/ling" ] && [ -f "$stage/receipt" ]; then
         mv -f "$stage/previous" "$dir/ling" || die "restore $stage/previous to $dir/ling before retrying"
     fi
+    if [ -n "$pending" ]; then rm -rf "$pending"; fi
+    if [ -f "$stage/files" ]; then
+        while IFS= read -r slot && IFS= read -r destination; do
+            if [ -f "$stage/receipt" ] && [ ! -e "$slot/next" ]; then
+                if [ -e "$slot/previous" ] || [ -L "$slot/previous" ]; then
+                    mv -f "$slot/previous" "$destination" || die "restore $slot/previous to $destination"
+                else
+                    rm -f "$destination"
+                fi
+            fi
+            rm -rf "$slot"
+        done <"$stage/files"
+    fi
     rm -rf "$stage" "$tmp"
 }
 
@@ -308,6 +333,7 @@ main() {
     mkdir -p "$dir"
     stage="$dir/.ling-upgrade.lock"
     mkdir -m 700 "$stage" || die "cannot lock $dir for installation. Check for another installer or a stale $stage directory."
+    pending=
     trap cleanup_install EXIT
     candidate="$stage/ling"
     cp "$tmp/$name/bin/ling" "$candidate"
