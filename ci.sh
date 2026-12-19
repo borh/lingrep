@@ -307,6 +307,7 @@ run_release_checks() {
 
     echo "Checking locked dependencies for advisories and Git source policy"
     nix run .#dependency-audit
+    scripts/audit-python.sh --release
 }
 
 echo "Lingrep CI: $mode"

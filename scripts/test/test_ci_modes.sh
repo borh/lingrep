@@ -233,6 +233,8 @@ printf '# Release 1.2.3\n' >"$temporary/docs/release-notes/v1.2.3.md"
 run_mode --release v1.2.3
 [[ $(head -n 1 "$LINGREP_CI_TEST_LOG") == 'nix:run .#dependency-audit' ]]
 assert_full_contract " --tag v1.2.3"
+assert_has "script-args:audit-python.sh --release"
+assert_step_failure 'audit-python.sh --release' --release v1.2.3
 
 assert_step_failure "$full_test_command" --release v1.2.3
 assert_lacks_prefix "cargo:test --workspace --doc"

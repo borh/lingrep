@@ -40,13 +40,13 @@ jobs:
         run: nix run ../workflow#dependency-audit
 
   python-advisories:
-    if: inputs.ref == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
       - uses: cachix/install-nix-action@v31
       - name: Audit locked Python environments
-        run: nix develop .#ci --command scripts/audit-python.sh
+        run: nix develop .#ci --command scripts/audit-python.sh ${{ inputs.ref != '' && '--release' || '' }}
