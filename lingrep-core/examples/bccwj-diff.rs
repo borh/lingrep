@@ -23,7 +23,7 @@
 #[global_allocator]
 static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -97,42 +97,31 @@ fn select_order_key(seed: u64, basename: &str) -> [u8; 32] {
 
 fn select(root: &Path, seed: u64, out: &mut dyn Write) -> io::Result<()> {
     let inventory = BccwjInventory::discover(root, &TraversalLimits::default())?;
-    // Keyed by (subcorpus code, is_fixed); values are (basename, zip_logical, entry_name).
-    let mut by_tree: BTreeMap<(String, bool), Vec<(String, String, String)>> = BTreeMap::new();
+    let mut by_tree = BTreeMap::<_, BTreeSet<_>>::new();
     for zip in &inventory.zips {
-        let file = fs::File::open(&zip.path)?;
-        let archive = open_zip_archive(file)?;
-        let names = zip_entry_names(&archive)?;
-        let code = zip.subcorpus.as_code().to_owned();
-        let mut candidates: Vec<(String, String, String)> = names
-            .iter()
-            .map(|entry| {
-                (
-                    basename_from_entry(entry).to_owned(),
-                    zip.logical_name.clone(),
-                    entry.clone(),
-                )
-            })
-            .collect();
-        candidates.sort_by_key(|(basename, ..)| select_order_key(seed, basename));
-        by_tree
-            .entry((code, matches!(zip.sampling, Sampling::Fixed)))
-            .or_default()
-            .extend(
-                candidates
-                    .into_iter()
-                    .take(PER_TREE_QUOTA.max(DUAL_FIXED_QUOTA)),
-            );
+        let archive = open_zip_archive(fs::File::open(&zip.path)?)?;
+        let key = (zip.subcorpus.as_code(), zip.sampling == Sampling::Fixed);
+        let candidates = by_tree.entry(key).or_default();
+        for entry in zip_entry_names(&archive)? {
+            let basename = basename_from_entry(&entry);
+            let rank = select_order_key(seed, &basename);
+            candidates.insert((rank, &zip.logical_name, entry, basename));
+            if candidates.len() > PER_TREE_QUOTA {
+                candidates.pop_last();
+            }
+        }
     }
-    let mut rows: Vec<(String, String, String)> = Vec::new();
-    for ((_code, fixed), candidates) in &by_tree {
-        let quota = if *fixed {
+    let mut rows = Vec::new();
+    for (&(code, fixed), candidates) in &by_tree {
+        let quota = if !by_tree.contains_key(&(code, !fixed)) {
+            PER_TREE_QUOTA
+        } else if fixed {
             DUAL_FIXED_QUOTA
         } else {
             DUAL_VARIABLE_QUOTA
         };
-        for (basename, zip, entry) in candidates.iter().take(quota) {
-            rows.push((zip.clone(), entry.clone(), basename.clone()));
+        for (_, zip, entry, basename) in candidates.iter().take(quota) {
+            rows.push((zip, entry, basename));
         }
     }
     rows.sort();

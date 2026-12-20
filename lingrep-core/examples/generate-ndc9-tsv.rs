@@ -22,7 +22,7 @@ fn main() -> ExitCode {
 fn run() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [source, destination] = args.as_slice() else {
-        return Err("usage: generate-ndc9-tsv SOURCE.edn|- OUT.tsv".into());
+        return Err("usage: generate-ndc9-tsv SOURCE.edn|- OUT.tsv|-".into());
     };
     let (edn, source_digest) = if source == "-" {
         let mut buffer = String::new();
@@ -66,10 +66,10 @@ fn run() -> Result<(), String> {
             .map_err(|error| format!("writing {destination}: {error}"))?;
     }
 
-    println!("source blake3:  {}", hex(&source_digest));
-    println!("output blake3:  {}", hex(&out_digest));
-    println!("rows:           {}", table.len());
-    println!("labels:         {label_count}");
+    eprintln!("source blake3:  {}", hex(&source_digest));
+    eprintln!("output blake3:  {}", hex(&out_digest));
+    eprintln!("rows:           {}", table.len());
+    eprintln!("labels:         {label_count}");
     Ok(())
 }
 
