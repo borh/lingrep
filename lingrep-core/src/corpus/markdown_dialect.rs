@@ -470,6 +470,11 @@ pub struct MarkdownReaderConfig {
 /// Per-stream sink recording section labels observed during reading.
 ///
 /// Callers retain a clone and read [`Self::observed_labels`] after the stream finishes.
+///
+/// ```compile_fail,E0369
+/// use lingrep_core::corpus::MarkdownDiagnostics;
+/// let _ = MarkdownDiagnostics::default() == MarkdownDiagnostics::default();
+/// ```
 #[derive(Debug, Clone, Default)]
 pub struct MarkdownDiagnostics(ObservedLabels);
 

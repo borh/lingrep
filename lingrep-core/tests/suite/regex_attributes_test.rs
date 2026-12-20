@@ -1,57 +1,27 @@
-//! Smoke tests for regex token attribute predicates (`[attribute~/regex/]`).
-
+use crate::support::full_match;
 use lingrep_core::testing::{compile_test_pattern, tokenize_japanese};
 
 #[test]
-fn test_regex_lemma_simple() {
-    let matcher = compile_test_pattern("[lemma~/^(猫|犬)$/]");
-
-    let text = "猫";
-    let tokens = tokenize_japanese(text);
-    let _matches = matcher.find_matches(&tokens);
-}
-
-#[test]
-fn test_regex_lemma_alternation() {
-    let matcher = compile_test_pattern("[lemma~/^(食べる|行く)$/]");
-
-    let text = "食べる";
-    let tokens = tokenize_japanese(text);
-    let _matches = matcher.find_matches(&tokens);
-}
-
-#[test]
-fn test_regex_lemma_wildcard() {
-    let matcher = compile_test_pattern("[lemma~/.*る$/]");
-
-    let text = "食べる";
-    let tokens = tokenize_japanese(text);
-    let _matches = matcher.find_matches(&tokens);
+fn regex_attribute_matches_the_entire_token() {
+    for (pattern, text) in [
+        ("[lemma~/^(猫|犬)$/]", "猫"),
+        ("[lemma~/^(食べる|行く)$/]", "食べる"),
+        ("[lemma~/.*る$/]", "食べる"),
+        (r"[lemma~/^\w+$/]", "食べる"),
+        ("[upos~/^[NV]/]", "猫"),
+    ] {
+        let matcher = compile_test_pattern(pattern);
+        let matches = matcher.find_matches(&tokenize_japanese(text));
+        assert_eq!(matches, [full_match("test", 0, 1)], "{pattern}");
+    }
 }
 
 #[test]
 fn test_regex_orth_not_match() {
     let matcher = compile_test_pattern("[text~/^(猫|犬)$/]");
-
-    let text = "食べる";
-    let tokens = tokenize_japanese(text);
-    let _matches = matcher.find_matches(&tokens);
-}
-
-#[test]
-fn test_regex_special_chars() {
-    let matcher = compile_test_pattern("[lemma~/^\\w+$/]");
-
-    let text = "食べる";
-    let tokens = tokenize_japanese(text);
-    let _matches = matcher.find_matches(&tokens);
-}
-
-#[test]
-fn test_regex_character_class() {
-    let matcher = compile_test_pattern("[upos~/^[NV]/]");
-
-    let text = "猫";
-    let tokens = tokenize_japanese(text);
-    let _matches = matcher.find_matches(&tokens);
+    assert!(
+        matcher
+            .find_matches(&tokenize_japanese("食べる"))
+            .is_empty()
+    );
 }

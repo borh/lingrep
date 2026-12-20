@@ -418,12 +418,24 @@ fn window_summary_fits_its_merge_under_a_low_file_limit() {
     ];
     let knobs = [(ScaleKnob::WindowRunRecords, 2)];
     let expected = ling(directory.path(), &args, &knobs, 256);
-    let limited = ling(
-        directory.path(),
-        &args,
-        &knobs,
-        if cfg!(target_os = "linux") { 14 } else { 24 },
-    );
+    let limit = if cfg!(target_os = "linux") {
+        // Probe in a child so other tests' close-on-exec files stay out of the count.
+        let probe = std::process::Command::new("/bin/sh")
+            .args(["-c", "set -- /dev/fd/*; echo $#"])
+            .output()
+            .unwrap();
+        assert_success(&probe);
+        let open = String::from_utf8(probe.stdout)
+            .unwrap()
+            .trim()
+            .parse::<u64>()
+            .unwrap();
+        // Three more files open before planning. Leave seven for the narrowest merge.
+        open + 3 + 7
+    } else {
+        24
+    };
+    let limited = ling(directory.path(), &args, &knobs, limit);
     assert_success(&expected.output);
     assert_success(&limited.output);
     assert_eq!(

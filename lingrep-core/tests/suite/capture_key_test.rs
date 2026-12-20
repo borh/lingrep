@@ -149,11 +149,19 @@ fn a_missing_projected_attribute_unkeys_the_whole_record() {
 
 #[test]
 fn an_unknown_attribute_reports_a_syntax_error() {
-    let error = compile_err(
-        "key: [$noun.normm]\npattern np := (?<noun> [text=実験]).\n",
-        "normm is not an attribute",
-    );
-    assert_code(&error, DiagnosticCode::Syntax);
+    for (prefix, key) in [("$noun.", "normm"), ("$noun.", "unknown"), ("", "normm")] {
+        let source = format!("key: [{prefix}{key}]\npattern np := (?<noun> [text=実験]).\n");
+        let error = compile_err(&source, "an unknown attribute");
+        assert!(
+            error
+                .diagnostics
+                .iter()
+                .any(|d| d.code() == DiagnosticCode::Syntax
+                    && d.message.contains(key)
+                    && source.get(d.location().byte_range()) == Some(key)),
+            "{error:?}"
+        );
+    }
 }
 
 #[test]

@@ -4697,7 +4697,44 @@ impl<'a, 'src> Lowerer<'a, 'src> {
         }
     }
 
+    fn invalid_projection_attribute(&self, node: Node<'_>) -> Option<CompileError> {
+        if !node.is_error() || node.parent()?.kind() != "key_projection_list" {
+            return None;
+        }
+        let projection = node.prev_named_sibling()?;
+        if projection.end_byte() != node.start_byte() {
+            return None;
+        }
+        let start = match projection.kind() {
+            "count_key_projection" if self.text(node).ok()?.starts_with('.') => {
+                node.start_byte() + 1
+            }
+            "capture_key_projection" | "match_key_projection" => {
+                projection.child_by_field_name("attribute")?.start_byte()
+            }
+            _ => return None,
+        };
+        let range = start..node.end_byte();
+        let key = self.source.text.get(range.clone())?;
+        if !(1..=AttributeKey::MAX_BYTES).contains(&key.len())
+            || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        {
+            return None;
+        }
+        let reason = AttributeKey::new(key).err()?;
+        Some(error_at_range(
+            self.source,
+            Arc::clone(&self.source_label),
+            range,
+            DiagnosticCode::Syntax,
+            format!("invalid token attribute `{key}`: {reason}"),
+        ))
+    }
+
     fn recovery_error(&self, node: Node<'_>) -> CompileError {
+        if let Some(error) = self.invalid_projection_attribute(node) {
+            return error;
+        }
         let error = if let Some(offset) = self.unterminated_definition_offset(node) {
             error_at_offset(
                 self.source,

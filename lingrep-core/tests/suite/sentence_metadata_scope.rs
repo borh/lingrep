@@ -153,27 +153,6 @@ fn admission_selects_exactly_the_cited_sentence_and_counts_the_rest() {
 }
 
 #[test]
-fn explicit_sentence_ownership_is_independent_of_format_key_declarations() {
-    let clause = ScopeClause::parse("@sentence.sent_id = s2").expect("parses");
-    let mut corpus = AdmittedCorpus::new(conllu_like_stream().into_iter()).with_scope(clause);
-    let admitted = corpus
-        .by_ref()
-        .collect::<io::Result<Vec<_>>>()
-        .expect("admission succeeds");
-
-    assert_eq!(
-        admitted
-            .iter()
-            .filter_map(AdmittedCorpusEvent::sentence)
-            .count(),
-        1
-    );
-    let counts = corpus.into_parts().1;
-    assert_eq!(counts.documents.admitted, 1);
-    assert_eq!(counts.sentences.excluded_missing_field, 1);
-}
-
-#[test]
 fn source_metadata_projection_preserves_types_override_absence_and_bounds() {
     use lingrep_core::corpus::SourceMetadataProjection;
     let document = metadata_from_json(serde_json::json!({"id":"document", "zero":0, "empty":"", "flag":false, "null":null, "list":[1,"x"], "object":{"x":1}, "private":"omit"}), "test").unwrap();

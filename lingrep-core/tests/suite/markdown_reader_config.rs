@@ -1,7 +1,6 @@
 //! Isolation tests for `MarkdownReaderConfig` and per-stream
 //! `MarkdownDiagnostics` sinks.
 
-use std::collections::BTreeSet;
 use std::io::{BufReader, Cursor};
 
 use lingrep_core::corpus::markdown_dialect::{MarkdownDiagnostics, MarkdownReaderConfig};
@@ -98,12 +97,4 @@ fn a_config_without_observed_labels_is_equal_to_an_equivalent_one() {
             SectionPolicy::parse_labels("title,subtitle"),
         ),
     );
-}
-
-#[test]
-fn diagnostics_sinks_do_not_compare_equal_even_when_empty() {
-    let _a = MarkdownDiagnostics::default();
-    let _b = MarkdownDiagnostics::default();
-    let labels: BTreeSet<String> = MarkdownDiagnostics::default().observed_labels();
-    assert!(labels.is_empty());
 }

@@ -385,51 +385,36 @@ fn compact_failure_snapshot_precedes_drained_run_release() {
 
 const PARTIAL_FLUSH_KEYS: usize = 5_000;
 
-fn partial_flush_key(index: usize) -> String {
-    format!("{}{index:06}", "a".repeat(40))
-}
-
-#[test]
-fn partial_flush_failure_snapshot_precedes_reservation_release() {
-    let measurement_budget = Arc::new(TempBudget::new(u64::MAX));
-    let mut measured = SortedRunCounts::with_policy(
-        SpillPolicy {
-            max_pending_bytes: usize::MAX,
-            max_pending_keys: PARTIAL_FLUSH_KEYS,
-            merge_fan_in: 8,
-        },
-        measurement_budget.clone(),
-    )
-    .unwrap();
-    for index in 0..PARTIAL_FLUSH_KEYS {
-        measured.add(partial_flush_key(index), 1).unwrap();
-    }
-    measured.flush().unwrap();
-    let full_run_bytes = measurement_budget.used_bytes();
-    drop(measured);
-    assert!(full_run_bytes > 0, "a flushed run must charge something");
-
-    let budget = Arc::new(TempBudget::new(full_run_bytes / 2));
+fn pending_run(budget: &Arc<TempBudget>) -> SortedRunCounts<String> {
     let mut counts = SortedRunCounts::with_policy(
         SpillPolicy {
             max_pending_bytes: usize::MAX,
-            max_pending_keys: PARTIAL_FLUSH_KEYS,
+            max_pending_keys: PARTIAL_FLUSH_KEYS + 1,
             merge_fan_in: 8,
         },
         budget.clone(),
     )
     .unwrap();
-    let mut error = None;
     for index in 0..PARTIAL_FLUSH_KEYS {
-        if let Err(failure) = counts.add(partial_flush_key(index), 1) {
-            error = Some(failure);
-            break;
-        }
+        counts
+            .add(format!("{}{index:06}", "a".repeat(40)), 1)
+            .unwrap();
     }
-    let error = match error {
-        Some(error) => error,
-        None => counts.flush().expect_err("half a run cannot fit"),
-    };
+    counts
+}
+
+fn full_run_bytes() -> u64 {
+    let budget = Arc::new(TempBudget::new(u64::MAX));
+    let mut counts = pending_run(&budget);
+    counts.flush().unwrap();
+    budget.used_bytes()
+}
+
+#[test]
+fn partial_flush_failure_snapshot_precedes_reservation_release() {
+    let budget = Arc::new(TempBudget::new(full_run_bytes() / 2));
+    let mut counts = pending_run(&budget);
+    let error = counts.flush().expect_err("half a run cannot fit");
     let envelope = error
         .get_ref()
         .and_then(|source| source.downcast_ref::<SpillOperationError>())
@@ -776,36 +761,9 @@ fn persisted_runs_are_zstd_streams_and_cost_less_than_their_records() {
 
 #[test]
 fn budget_exhausted_during_the_frame_epilogue_still_reports_pre_drop_evidence() {
-    let measurement = Arc::new(TempBudget::new(u64::MAX));
-    let mut measured = SortedRunCounts::<String>::with_policy(
-        SpillPolicy {
-            max_pending_bytes: usize::MAX,
-            max_pending_keys: 64,
-            merge_fan_in: 4,
-        },
-        measurement.clone(),
-    )
-    .unwrap();
-    for index in 0..32u32 {
-        measured.add(format!("key-{index:04}"), 1).unwrap();
-    }
-    measured.flush().unwrap();
-    let exact = measurement.used_bytes();
-    assert!(exact > 0, "a flushed run must charge something");
-
+    let exact = full_run_bytes();
     let budget = Arc::new(TempBudget::new(exact - 1));
-    let mut counts = SortedRunCounts::<String>::with_policy(
-        SpillPolicy {
-            max_pending_bytes: usize::MAX,
-            max_pending_keys: 64,
-            merge_fan_in: 4,
-        },
-        budget.clone(),
-    )
-    .unwrap();
-    for index in 0..32u32 {
-        counts.add(format!("key-{index:04}"), 1).unwrap();
-    }
+    let mut counts = pending_run(&budget);
     let error = counts.flush().unwrap_err();
 
     assert_eq!(error.kind(), io::ErrorKind::StorageFull);
@@ -816,15 +774,18 @@ fn budget_exhausted_during_the_frame_epilogue_still_reports_pre_drop_evidence() 
         .expect("flush failure carries a spill operation envelope");
     assert_eq!(envelope.operation(), SpillOperation::Flush);
 
+    assert_eq!(
+        envelope.spill().records_written_total(),
+        PARTIAL_FLUSH_KEYS as u64
+    );
     let live_after_return = budget.used_bytes();
     assert_eq!(
         live_after_return, 0,
         "the failed run released its reservation on the way out"
     );
-    assert!(
-        envelope.budget().used_bytes() < exact,
-        "the rejection never exceeds the limit"
-    );
+    let before_drop = envelope.budget().used_bytes();
+    assert!(before_drop > live_after_return);
+    assert!(before_drop < exact);
 }
 
 #[test]
