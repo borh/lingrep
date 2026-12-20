@@ -5,7 +5,7 @@ We follow [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and
 
 ## [Unreleased]
 
-## [0.14.0]
+## [0.14.0] - 2026-12-20
 
 See the [release notes](docs/release-notes/v0.14.0.md) for installation
 instructions and known advisories for optional analyzers.
@@ -17,11 +17,10 @@ instructions and known advisories for optional analyzers.
   counts across releases.
 - Install TypeScript (`tsc`) to build the web interface from source. The Nix
   development shell includes it.
-- Expect more matches from catalogs that test `unidic.*` keys over CoNLL-U
-  input whose MISC column carries `UnidicInfo`, such as UD Japanese GSD. Those
-  keys are now read from `UnidicInfo`. In 0.13.1 they were absent and the
-  tests matched nothing. For example, `[unidic.orthbase in {言える, いえる}]`
-  now matches in GSD.
+- Recheck counts for patterns that use `unidic.*` on CoNLL-U treebanks
+  such as UD Japanese GSD. The reader now extracts these values from
+  `UnidicInfo` in the MISC column. For example, `[unidic.orthbase in {言える, いえる}]`
+  now matches in GSD, so its complement matches fewer tokens.
 - For saved questions, use `{"kind":"window","tokens":500}` to group results
   into windows of about 500 tokens. Older v2 files can still use `sentences`
   for the same token count.
