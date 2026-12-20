@@ -94,7 +94,8 @@ pub enum GroupBy {
     },
     /// Target window size in tokens, as for `--by-window`.
     Window {
-        sentences: u64,
+        #[serde(alias = "sentences")]
+        tokens: u64,
     },
     /// A metadata key such as `@document.year`, as for `--by-metadata`.
     Metadata {

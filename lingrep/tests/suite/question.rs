@@ -466,6 +466,14 @@ fn sample_exclusions_and_grouping_match_their_options() {
         counts(&direct("summarize", &["--by-document"]))
     );
     assert!(!counts(&grouped).is_empty());
+    let windows = ask(
+        serde_json::json!({"group_by": {"kind": "window", "tokens": 3}}),
+        &[],
+    );
+    assert_eq!(
+        counts(&windows),
+        counts(&direct("summarize", &["--by-window=3"]))
+    );
 }
 
 #[test]
@@ -551,6 +559,10 @@ fn a_question_without_a_corpus_runs_against_the_supplied_corpus() {
     assert!(!tied.status.success());
     let tied_error = String::from_utf8_lossy(&tied.stderr);
     assert!(tied_error.contains(&analyses[0]));
+    assert!(
+        tied_error.contains("ordinals can refer to different records"),
+        "{tied_error}"
+    );
     assert!(!tied_error.contains("--any-analysis"), "{tied_error}");
 
     let root = directory.path().join("cats.md");

@@ -1664,9 +1664,9 @@ fn the_attributes_stream_declares_one_scope_and_a_complete_schema_phase() {
         shape,
         vec![
             ("scope", 1, Some(1)),
-            ("projections", 0, None),
             ("coverage", 1, Some(u64::from(u8::MAX))),
             ("exclusions", 0, None),
+            ("projections", 0, None),
         ]
     );
 }

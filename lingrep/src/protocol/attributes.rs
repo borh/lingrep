@@ -1,5 +1,4 @@
-//! The `lingrep.attributes/v1` contract: attribute presence over admitted tokens and
-//! absence-exposed catalog exclusions.
+//! The `lingrep.attributes/v1` coverage stream.
 
 use super::query::AnalyzerRun;
 use serde::{Deserialize, Serialize};
@@ -82,12 +81,11 @@ pub(crate) fn contract() -> super::discovery::ContractSpec {
     json_contract::<AttributesEnvelope>(
         super::ContractId::Attributes,
         &["coverage"],
-        "Attribute presence over admitted tokens and catalog exclusions affected by attribute absence.",
+        "Attribute coverage, absence-sensitive exclusions and lexicon projections.",
         StreamShape::Phased {
             phases: const {
                 &[
                     StreamPhase::once("scope", &["scope"]),
-                    StreamPhase::many("projections", &["projection"]),
                     StreamPhase {
                         name: "coverage",
                         events: &["coverage"],
@@ -95,13 +93,15 @@ pub(crate) fn contract() -> super::discovery::ContractSpec {
                         max: Some(u8::MAX as u64),
                     },
                     StreamPhase::many("exclusions", &["exclusion"]),
+                    StreamPhase::many("projections", &["projection"]),
                 ]
             },
         },
         Channel::Stdout,
-        "One scope record, then every attribute in token-schema order, then \
-         exclusions by source, line, definition, attribute.",
-        "Every attribute is always reported; exclusions only when a catalog was supplied.",
+        "One scope record, coverage in token-schema order, then exclusions, then projections. \
+         Within each of the last two groups, records are sorted by source, line, definition and attribute.",
+        "Every schema attribute has a coverage record. With a catalog, the stream also includes \
+         absence-sensitive exclusions and one projection per attribute in each lexicon's `by` list.",
         "A closed pipe is a machine-output failure.",
         "0 complete, 1 runtime/output failure, 2 invocation failure, 128+signal on cancellation.",
         &["coverage/direct-root"],

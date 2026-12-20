@@ -318,15 +318,32 @@ fn closing_stdout_distinguishes_protocol_failure_tsv_and_human_output() {
 }
 
 #[test]
-fn both_contracts_are_discoverable_from_the_cli() {
+fn coverage_contracts_and_jsonl_event_order_match_cli_output() {
     let schema = lingrep()
         .args(["contracts", "lingrep.attributes/v1", "--json"])
         .output()
         .unwrap();
-    assert!(
-        String::from_utf8_lossy(&schema.stdout).contains("lingrep.attributes/v1"),
-        "{}",
-        String::from_utf8_lossy(&schema.stdout)
+    assert_success(&schema);
+    let detail = &parse_jsonl(&schema.stdout)[0]["data"];
+    assert_eq!(detail["id"], "lingrep.attributes/v1");
+    let phases = detail["stream"]["phases"].as_array().unwrap();
+    let catalog = r#"p := [unidic.pron!=ヨミ]. lexicon words by [text, norm] := {"x"}."#;
+    let output = run_on_text(
+        &["--json", "--pattern", catalog],
+        MiniDictionary::new().path(),
+    );
+    let records = parse_jsonl(output.as_bytes());
+    let mut events = records
+        .iter()
+        .map(|record| &record["type"])
+        .collect::<Vec<_>>();
+    events.dedup();
+    assert_eq!(
+        events,
+        phases
+            .iter()
+            .map(|phase| &phase["events"][0])
+            .collect::<Vec<_>>()
     );
 
     let described = lingrep()

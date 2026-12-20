@@ -1014,11 +1014,16 @@ questions that set any of them.
 |---|---|---|
 | `sample` | `{"rate_per_million": 100000, "seed": 7}`, optionally `"blocks": true` | `--sample`, `--sample-seed`, `--sample-blocks` |
 | `exclude_sentences` | Sentence ordinals to leave out; requires `corpus.analysis` | `--exclude-sentences` |
-| `group_by` | `{"kind": "document"}`, `"section"`, `"token_width"`, `{"kind": "span", "span": KIND}`, `{"kind": "window", "sentences": N}` (window size in tokens) or `{"kind": "metadata", "key": "@document.year"}` | `summarize --by-*` |
+| `group_by` | `{"kind": "document"}`, `{"kind": "section"}`, `{"kind": "token_width"}`, `{"kind": "span", "span": KIND}`, `{"kind": "window", "tokens": N}` or `{"kind": "metadata", "key": "@document.year"}` | `summarize --by-*` |
 | `contrast` | `{"versus": CLAUSE}`: compare the documents that `where` selects with those that `versus` selects; an absent clause selects every document | `ling contrast --where --versus` |
 
-With `group_by`, the CLI runs `summarize`. With `contrast`, it builds a
-temporary count table, runs `contrast`, and leaves `table` empty in the
+With `group_by`, the CLI runs `summarize`. For
+[window grouping](#counting-per-sentence-aligned-token-window), `tokens`
+sets the size of the window as in `--by-window N`. The CLI also accepts
+`sentences`, the name for the same token count in older v2 files.
+
+With `contrast`, the CLI builds a temporary count table, runs
+`contrast`, and leaves `table` empty in the
 run record. A contrast rejects `group_by`, `sample`, `exclude_sentences`,
 `--summarize`, and TSV output. Set overlap policy in the catalog for
 contrast questions. The `overlaps` field is available for matching and
@@ -1847,6 +1852,8 @@ and absence-sensitive exclusions together. An unspecified value such as
 UniDic's `*` is supplied by the analyzer. An absent value is unset.
 An exclusion marked `exposed` can encounter a missing value. The
 measurement alone cannot establish that an absent value changed a match.
+For each lexicon, the JSONL output also includes a `projection` record
+for each attribute in its `by` list, with counts of missing and empty values.
 
 ## Machine output
 

@@ -11,28 +11,39 @@ query. The complete workflow reference is the
 
 ## Command groups
 
-Corpus work:
+Search and analysis
 
 ```text
 ling matches
 ling summarize
 ling table
 ling contrast
+ling mine
+ling mine-significance
+ling question init|run
+ling report build|render
 ling tokenize
 ling coverage
 ling explore
 ling serve
-ling corpus build|inspect|inventory|variants|disk|prune|render
 ling diff
 ling neighbors
-ling dictionary install
-ling analyzer prepare
 ```
 
-Catalog and interface discovery:
+Corpora and installation
+
+```text
+ling corpus build|inspect|inventory|variants|disk|prune|render|list|history|name
+ling dictionary list|inspect|search|candidates|install
+ling analyzer packages|prepare
+ling self upgrade
+```
+
+Catalogs and command reference
 
 ```text
 ling check
+ling fmt
 ling doctor
 ling describe
 ling contracts

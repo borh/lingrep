@@ -344,8 +344,8 @@ fn matching_command(
             Some(GroupBy::Section) => command.push("--by-section".into()),
             Some(GroupBy::TokenWidth) => command.push("--by-token-width".into()),
             Some(GroupBy::Span { span }) => command.push(format!("--by-span={span}").into()),
-            Some(GroupBy::Window { sentences }) => {
-                command.push(format!("--by-window={sentences}").into());
+            Some(GroupBy::Window { tokens }) => {
+                command.push(format!("--by-window={tokens}").into());
             }
             Some(GroupBy::Metadata { key }) => command.push(format!("--by-metadata={key}").into()),
         }
@@ -452,8 +452,6 @@ fn reject_answer_options(subcommand: &str, options: &[String]) -> Result<(), Cli
     Ok(())
 }
 
-/// Rejects an artifact whose analysis differs from `required` and omits the
-/// `--any-analysis` hint when `ordinals` is true.
 fn require_analysis(
     artifact: &Path,
     corpus: &str,
@@ -475,15 +473,16 @@ fn require_analysis(
                 reference.name
             )
         });
-    let unpinned = if ordinals {
-        ""
+    let hint = if ordinals {
+        ". Use the recorded analysis. Document and sentence ordinals can refer to different \
+         records in another analysis"
     } else {
         ". Pass --any-analysis to ask this corpus anyway"
     };
     Err(CliError::Corpus(format!(
         "the question was asked of analysis {required}, but corpus '{corpus}' has analysis \
          {found}; its source or analysis settings differ from when the question was saved\
-         {elsewhere}{unpinned}"
+         {elsewhere}{hint}"
     )))
 }
 
