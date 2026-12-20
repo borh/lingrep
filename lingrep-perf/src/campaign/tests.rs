@@ -1076,6 +1076,28 @@ fn reselect_updates_effective_primary_metric_without_changing_manifest() {
 }
 
 #[test]
+fn after_reselection_a_late_clear_on_the_original_metric_requires_confirmation() {
+    let mut campaign = campaign_with(1.0);
+    let primary = &campaign.manifest.primary_catalog;
+    campaign.observations.retain(|o| o.catalog != *primary);
+    let mut observations = blocks_with_ratios(primary, &[0.98, 1.02, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]);
+    for observation in &mut observations {
+        if observation.arm == ArmId::B {
+            observation.user_s = 24.0;
+        }
+    }
+    campaign.observations.extend(observations);
+    let mut campaign = seal(campaign);
+    reselect(&mut campaign, Metric::User, "Compare CPU time").expect("reselect");
+    assert_eq!(
+        adjudicated(&campaign).verdict,
+        Verdict::WinPendingConfirmation {
+            unblocked_by: "patterns/primary.lx on wall".to_owned()
+        }
+    );
+}
+
+#[test]
 fn reselect_rejects_repeated_metric_and_blank_reason() {
     let mut campaign = campaign_with(0.9);
     assert_eq!(

@@ -1502,8 +1502,8 @@ fn cleared_by_escalation(
     {
         let earlier = build_streams(manifest, grouped, decisions, primary_metric, Some(*rung))?;
         for stream in &earlier.streams {
-            let is_primary_decision = stream.catalog == manifest.primary_catalog
-                && stream.metric == manifest.primary_metric;
+            let is_primary_decision =
+                stream.catalog == manifest.primary_catalog && stream.metric == primary_metric;
             if is_primary_decision || !blocked(stream.outcome) {
                 continue;
             }

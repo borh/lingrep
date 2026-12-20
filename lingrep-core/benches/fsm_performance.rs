@@ -139,19 +139,22 @@ fn capture_and_equality(c: &mut Criterion) {
     let mut rows = (0..999).map(|_| row(&[("text", "a")])).collect::<Vec<_>>();
     rows.push(row(&[("text", "z")]));
     let mut group = c.benchmark_group("pattern_capture_and_equality");
-    group.throughput(Throughput::Elements(1_000));
+    // Both runs must fit the named capture's candidate budget.
+    let suffix = &rows[750..];
+    group.throughput(Throughput::Elements(suffix.len() as u64));
     bench_case(
         &mut group,
-        "plain",
+        "plain-250",
         compile("p := [text=a]+ [text=z]."),
-        &rows,
+        suffix,
     );
     bench_case(
         &mut group,
-        "named",
+        "named-250",
         compile("p := (?<unit> [text=a]+) [text=z]."),
-        &rows,
+        suffix,
     );
+    group.throughput(Throughput::Elements(rows.len() as u64));
     for width in [1_usize, 4, 8] {
         let source = format!("p := (?<unit> [text=a]{{{width}}}) same_as($unit).");
         bench_case(

@@ -3,19 +3,18 @@
 #
 # Usage: ./scripts/profile_memory.sh [benchmark_name] [--quick]
 #
-# Requires `valgrind` and `ms_print` on PATH. Writes
+# Requires `jq`, `valgrind`, and `ms_print` on PATH. Writes
 # target/profiling/memory/<benchmark_name>.{massif,txt}.
 
 set -euo pipefail
 
 BENCHMARK="${1:-fsm_performance}"
-QUICK_MODE=""
+ARGS=(--bench)
 OUTPUT_DIR="target/profiling/memory"
-BINARY_PATTERN="target/release/deps/${BENCHMARK}-*"
 
 if [ "${2:-}" == "--quick" ]; then
-    QUICK_MODE="-- --test"
-    echo "Quick mode: Running subset of benchmark tests"
+    ARGS=(--test)
+    echo "Quick mode runs each benchmark once."
 fi
 
 RED='\033[0;31m'
@@ -36,11 +35,12 @@ fi
 mkdir -p "${OUTPUT_DIR}"
 
 echo -e "${YELLOW}1. Building benchmark...${NC}"
-cargo build --release --bench "${BENCHMARK}"
+BINARY=$(cargo build --release --bench "${BENCHMARK}" --message-format=json-render-diagnostics |
+    jq -r --arg name "${BENCHMARK}" '
+        select(.reason == "compiler-artifact" and .target.name == $name and .target.kind == ["bench"])
+        | .executable // empty')
 
-BINARY=$(ls ${BINARY_PATTERN} 2>/dev/null | grep -v "\.d$" | head -1)
-
-if [ ! -f "${BINARY}" ]; then
+if [ ! -f "${BINARY}" ] || [ ! -x "${BINARY}" ]; then
     echo -e "${RED}Error: Benchmark binary not found for ${BENCHMARK}${NC}"
     echo "Available benchmarks:"
     ls lingrep-core/benches/*.rs 2>/dev/null | sed 's|lingrep-core/benches/||' | sed 's|.rs$||' || echo "  (none found)"
@@ -59,9 +59,7 @@ valgrind --tool=massif \
     --time-unit=ms \
     --stacks=yes \
     --depth=100 \
-    "${BINARY}" \
-    ${QUICK_MODE} \
-    2>&1 | tee /dev/tty | grep -E "(Massif|running|test result)" || true
+    "${BINARY}" "${ARGS[@]}"
 
 if [ ! -f "${OUTPUT_DIR}/${BENCHMARK}.massif" ]; then
     echo -e "${RED}Error: Massif file not created${NC}"
@@ -72,36 +70,9 @@ echo ""
 echo -e "${YELLOW}3. Converting massif output to text format...${NC}"
 ms_print "${OUTPUT_DIR}/${BENCHMARK}.massif" > "${OUTPUT_DIR}/${BENCHMARK}.txt"
 
-PEAK_MEMORY=$(grep "mem_heap_B" "${OUTPUT_DIR}/${BENCHMARK}.massif" | grep -v "^#" | awk '{print $2}' | sort -n | tail -1)
-
-if [ -n "${PEAK_MEMORY}" ]; then
-    PEAK_MB=$(echo "scale=2; ${PEAK_MEMORY} / 1024 / 1024" | bc)
-    PEAK_DISPLAY="${PEAK_MEMORY} bytes (${PEAK_MB} MB)"
-else
-    PEAK_DISPLAY="N/A"
-fi
-
-echo ""
-echo -e "${GREEN}Profiling complete${NC}"
-echo ""
-echo "Results:"
-echo "  Massif file: ${OUTPUT_DIR}/${BENCHMARK}.massif"
-echo "  Text output: ${OUTPUT_DIR}/${BENCHMARK}.txt"
-echo ""
-echo -e "Peak heap memory: ${PEAK_DISPLAY}"
-echo ""
-
-if [ -f "${OUTPUT_DIR}/${BENCHMARK}.txt" ]; then
-    echo "Memory usage snapshot (peak and surroundings):"
-    echo ""
-    grep -A 5 -B 5 "mem_heap_B" "${OUTPUT_DIR}/${BENCHMARK}.txt" | grep -E "(^=|mem_heap_B|Detailed snapshots)" | head -30
-fi
-
-echo ""
-echo -e "${YELLOW}To view full results:${NC}"
-echo "  cat ${OUTPUT_DIR}/${BENCHMARK}.txt"
-echo "  less ${OUTPUT_DIR}/${BENCHMARK}.txt"
-echo ""
-echo -e "${YELLOW}To compare multiple runs:${NC}"
-echo "  ms_print ${OUTPUT_DIR}/${BENCHMARK}.massif | less"
-echo ""
+awk -F= '
+    $1 == "mem_heap_B" && $2 > peak { peak = $2 }
+    END { printf "Peak heap memory: %.0f bytes (%.2f MiB)\n", peak, peak / 1048576 }
+' "${OUTPUT_DIR}/${BENCHMARK}.massif"
+echo "Massif file: ${OUTPUT_DIR}/${BENCHMARK}.massif"
+echo "Text output: ${OUTPUT_DIR}/${BENCHMARK}.txt"
