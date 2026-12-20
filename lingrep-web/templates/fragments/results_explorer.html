@@ -76,9 +76,10 @@
       <button type="button" role="tab" data-detail-tab="concordance" aria-selected="true"
               data-i18n="results.tab_concordance">Concordance</button>
       <button type="button" role="tab" data-detail-tab="sections" aria-selected="false"
-              tabindex="-1" data-i18n="results.tab_sections">Sections</button>
+              tabindex="-1" data-i18n="results.tab_sections">Distributions</button>
       <button type="button" role="tab" data-detail-tab="clusters" aria-selected="false"
               tabindex="-1" data-i18n="results.tab_clusters">Clusters &amp; correspondence</button>
+      <button type="button" role="tab" data-detail-tab="stylometry" aria-selected="false" tabindex="-1" data-i18n="style.title">Stylometry</button>
       <button type="button" role="tab" data-detail-tab="definition" aria-selected="false"
               tabindex="-1" data-i18n="results.tab_definition">Definition</button>
       <button type="button" role="tab" data-detail-tab="chains" aria-selected="false"
@@ -94,9 +95,15 @@
       <p data-i18n="results.empty_next">Test the pattern on a sentence where you expect a match. Inspect the first failing test and the token’s value.</p>
       <button type="button" class="btn btn-primary" data-sample-drawer-open><span data-i18n="editor.test_sample">Test on sample</span></button>
     </section>{% endif %}
+    {% if has_results %}
+    {% include "partials/style_form.html" %}
+    <form class="analysis-axis" data-detail-view="sections" hidden hx-disinherit="hx-include hx-sync" hx-include="#comparison-axis, #section-cluster-distance select, #section-cluster-distance input[type=number]" hx-post="api/section-analysis/{{ workbench_id }}/{{ revision }}" hx-target="#section-analysis" hx-trigger="change" hx-swap="outerHTML" hx-sync="closest .detail-panel:replace">
+      <div hx-get="api/section-analysis/{{ workbench_id }}/{{ revision }}" hx-trigger="intersect once" hx-target="this" hx-swap="innerHTML"></div>
+    </form>
+    {% endif %}
     {% match section_analysis %}{% when Some with (section_analysis) %}
     {{ section_analysis|safe }}
-    {% when None %}{% endmatch %}
+    {% when None %}<div id="section-analysis" data-section-analysis></div>{% endmatch %}
   </div>
   {% if has_results %}
   <aside class="inspector-dock" id="inspector-dock" hidden aria-label="Match inspector" data-i18n-aria-label="inspector.aria">

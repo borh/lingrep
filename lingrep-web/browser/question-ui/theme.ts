@@ -9,7 +9,7 @@
       const value = localStorage.getItem(KEY);
       return value === "light" || value === "dark" ? value : null;
     } catch {
-      return null;
+      return undefined;
     }
   };
   const current = () => root.dataset.theme ?? (system.matches ? "dark" : "light");
@@ -23,13 +23,21 @@
       button.title = text;
     }
   };
+  let lastSaved: string | null | undefined;
   function restore() {
     const choice = stored();
+    if (choice === undefined || choice === lastSaved) return;
+    lastSaved = choice;
     if (choice) root.dataset.theme = choice;
     else delete root.dataset.theme;
     describe();
   }
   restore();
+  window.addEventListener("pageshow", restore);
+  window.addEventListener("focus", restore);
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) restore();
+  });
   window.addEventListener("storage", event => {
     if (event.key === KEY || event.key === null) restore();
   });
@@ -39,6 +47,7 @@
     root.dataset.theme = next;
     try {
       localStorage.setItem(KEY, next);
+      lastSaved = next;
     } catch {
       // The choice then lasts for this page only.
     }

@@ -71,6 +71,7 @@ const TICK_LABEL_GAP: i64 = 12;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClusterOptions {
     pub distance: DistanceMetric,
+    pub density: Option<DensityOptions>,
     /// A pattern with fewer occurrences in the displayed sections is left out
     /// of both trees. `1` leaves every pattern in.
     pub minimum_occurrences: u64,
@@ -79,6 +80,7 @@ pub struct ClusterOptions {
 impl Default for ClusterOptions {
     fn default() -> Self {
         Self {
+            density: None,
             distance: DistanceMetric::default(),
             minimum_occurrences: 1,
         }
@@ -90,6 +92,7 @@ impl ClusterOptions {
     #[must_use]
     pub fn from_form(distance: Option<&str>, minimum_occurrences: Option<&str>) -> Self {
         Self {
+            density: None,
             distance: DistanceMetric::from_form_value(distance),
             minimum_occurrences: minimum_occurrences
                 .and_then(|value| value.trim().parse().ok())
@@ -193,6 +196,119 @@ enum Node {
     },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DensityOptions {
+    pub size: usize,
+    pub samples: usize,
+    pub leaf: bool,
+}
+
+#[derive(serde::Serialize)]
+pub(crate) struct DensityFit {
+    #[serde(skip)]
+    pub labels: Vec<i32>,
+    links: Vec<(usize, usize, f64)>,
+    branches: Vec<(usize, usize, f64)>,
+    selected: Vec<usize>,
+    pub persistence: Vec<f64>,
+    size: usize,
+}
+
+impl DensityFit {
+    pub fn hierarchy(
+        &self,
+        names: Vec<String>,
+        features: &[String],
+        values: &[Vec<f64>],
+    ) -> String {
+        serde_json::json!({"fit":self,"names":names,"features":features,"values":values})
+            .to_string()
+    }
+}
+
+impl DensityOptions {
+    pub(crate) fn fit(
+        self,
+        distances: &ndarray::Array2<f64>,
+    ) -> Result<DensityFit, hdbscan_rs::HdbscanError> {
+        use hdbscan_rs::{
+            ClusterSelectionMethod, Metric, cluster_selection, condensed_tree, core_distance,
+            distance, labels, linkage, mst,
+        };
+        let data = distances.view();
+        distance::precomputed::validate_precomputed(&data)?;
+        let n = data.nrows();
+        let metric = Metric::Precomputed;
+        let (core, nearest) =
+            core_distance::compute_core_distances_with_nn(&data, &metric, self.samples);
+        let edges = mst::auto_mst(&data, &core.view(), &metric, 1.0, Some(&nearest));
+        let mut tree = linkage::mst_to_single_linkage(&edges, n);
+        let links = tree.iter().map(|m| (m.left, m.right, m.distance)).collect();
+        // hdbscan-rs 0.6.1 takes max(parent lambda, internal lambda) inside a
+        // pruned branch. Its points all leave at the parent split (sklearn
+        // _condense_tree). Zero these internal lambdas after linkage is fixed.
+        for merge in &mut tree {
+            if merge.size < self.size {
+                merge.distance = f64::INFINITY;
+            }
+        }
+        let condensed = condensed_tree::build_condensed_tree(&tree, n, self.size);
+        let selection = cluster_selection::select_clusters(
+            &condensed,
+            n,
+            if self.leaf {
+                ClusterSelectionMethod::Leaf
+            } else {
+                ClusterSelectionMethod::Eom
+            },
+            0.,
+            false,
+        );
+        let mut selected: Vec<_> = selection
+            .selected_clusters
+            .iter()
+            .copied()
+            .filter(|&id| id != n)
+            .collect();
+        selected.sort_unstable();
+        let persistence = if selected.is_empty() {
+            Vec::new()
+        } else {
+            selection.cluster_persistence
+        };
+        let branches = condensed
+            .iter()
+            .map(|e| (e.parent, e.child, e.lambda_val.recip()))
+            .collect();
+        let labels = labels::assign_labels(&condensed, &selection.selected_clusters, n, false, 0.);
+        Ok(DensityFit {
+            labels,
+            links,
+            branches,
+            selected,
+            persistence,
+            size: self.size,
+        })
+    }
+}
+
+pub struct DensityResult {
+    pub hierarchy: String,
+    pub groups: Vec<Vec<String>>,
+    pub noise: Vec<String>,
+    pub excluded: usize,
+    pub insufficient: bool,
+    pub failed: bool,
+}
+
+pub(crate) struct Profiles {
+    features: Vec<String>,
+    values: Vec<Vec<f64>>,
+    entities: Vec<Entity>,
+    distances: Vec<Vec<f64>>,
+    excluded: usize,
+}
+
 impl SectionDendrogram {
     /// Clusters comparable patterns; returns `None` when there is no comparison.
     #[must_use]
@@ -202,6 +318,34 @@ impl SectionDendrogram {
 
     #[must_use]
     pub fn with_distance(comparison: &SectionComparison, metric: DistanceMetric) -> Option<Self> {
+        Profiles::patterns(comparison, metric).tree()
+    }
+
+    /// The same comparison read down its columns: sections clustered by which
+    /// patterns occur in them.
+    ///
+    /// The transpose of [`new`](Self::new), and normalized the same way with
+    /// the roles exchanged. Each count is divided by its *pattern's* total
+    /// over the displayed sections, so a frequent pattern does not dominate
+    /// every section's profile, and the vector is then renormalized. A section
+    /// whose composition matches the catalog's overall one is uniform, exactly
+    /// as a pattern tracking section sizes is uniform in the other tree.
+    #[must_use]
+    pub fn by_pattern_profile(comparison: &SectionComparison) -> Option<Self> {
+        Self::by_pattern_profile_with_distance(comparison, DistanceMetric::JensenShannon)
+    }
+
+    #[must_use]
+    pub fn by_pattern_profile_with_distance(
+        comparison: &SectionComparison,
+        metric: DistanceMetric,
+    ) -> Option<Self> {
+        Profiles::sections(comparison, metric).tree()
+    }
+}
+
+impl Profiles {
+    pub(crate) fn patterns(comparison: &SectionComparison, metric: DistanceMetric) -> Self {
         // A pattern is profiled by its occurrence rate per million sentences
         // in each section. Not by its share of its own hits: a section holding
         // ten times the sentences collects ten times the hits from a pattern
@@ -224,28 +368,15 @@ impl SectionDendrogram {
                 counts: row.cells.iter().map(|cell| cell.count).collect(),
             })
             .collect::<Vec<_>>();
-        Self::cluster(entities, &denominators, metric)
+        Self::cluster(
+            entities,
+            &denominators,
+            metric,
+            comparison.columns.iter().map(|c| c.label.clone()).collect(),
+        )
     }
 
-    /// The same comparison read down its columns: sections clustered by which
-    /// patterns occur in them.
-    ///
-    /// The transpose of [`new`](Self::new), and normalized the same way with
-    /// the roles exchanged. Each count is divided by its *pattern's* total
-    /// over the displayed sections, so a frequent pattern does not dominate
-    /// every section's profile, and the vector is then renormalized. A section
-    /// whose composition matches the catalog's overall one is uniform, exactly
-    /// as a pattern tracking section sizes is uniform in the other tree.
-    #[must_use]
-    pub fn by_pattern_profile(comparison: &SectionComparison) -> Option<Self> {
-        Self::by_pattern_profile_with_distance(comparison, DistanceMetric::JensenShannon)
-    }
-
-    #[must_use]
-    pub fn by_pattern_profile_with_distance(
-        comparison: &SectionComparison,
-        metric: DistanceMetric,
-    ) -> Option<Self> {
+    pub(crate) fn sections(comparison: &SectionComparison, metric: DistanceMetric) -> Self {
         let denominators = comparison
             .rows
             .iter()
@@ -271,19 +402,24 @@ impl SectionDendrogram {
                     .collect(),
             })
             .collect::<Vec<_>>();
-        Self::cluster(entities, &denominators, metric)
+        Self::cluster(
+            entities,
+            &denominators,
+            metric,
+            comparison
+                .rows
+                .iter()
+                .map(|r| r.pattern_name.clone())
+                .collect(),
+        )
     }
 
-    /// Data availability, profile, distance, tree, drawing — shared by both
-    /// orientations so the two trees cannot diverge in method.
     fn cluster(
         mut entities: Vec<Entity>,
         denominators: &[u64],
         metric: DistanceMetric,
-    ) -> Option<Self> {
-        if entities.len() < 2 {
-            return None;
-        }
+        features: Vec<String>,
+    ) -> Self {
         // Largest first. `key` breaks the tie, so the selection is a function
         // of the run and not of the sort's stability.
         entities.sort_by(|left, right| {
@@ -293,27 +429,79 @@ impl SectionDendrogram {
                 .then_with(|| left.key.cmp(&right.key))
         });
 
-        let with_data = entities
-            .iter()
-            .filter(|entity| entity.observations > 0)
-            .count();
-        let without_observations = entities.len() - with_data;
+        let total = entities.len();
         entities.retain(|entity| entity.observations > 0);
-        if entities.len() < 2 {
-            return Some(Self::insufficient(without_observations));
-        }
-
+        let excluded = total - entities.len();
         let profiles = entities
             .iter()
             .map(|entity| profile(&entity.counts, denominators))
             .collect::<Vec<_>>();
 
         let distances = distance_matrix_with_metric(&profiles, metric);
-        let tree = agglomerate(&distances);
-
-        Self::draw(&entities, tree, without_observations)
+        Self {
+            features,
+            values: profiles,
+            entities,
+            distances,
+            excluded,
+        }
     }
 
+    pub(crate) fn tree(&self) -> Option<SectionDendrogram> {
+        if self.entities.len() + self.excluded < 2 {
+            return None;
+        }
+        if self.entities.len() < 2 {
+            return Some(SectionDendrogram::insufficient(self.excluded));
+        }
+        SectionDendrogram::draw(&self.entities, agglomerate(&self.distances), self.excluded)
+    }
+
+    pub(crate) fn density(&self, options: DensityOptions) -> DensityResult {
+        let n = self.entities.len();
+        let mut result = DensityResult {
+            hierarchy: String::new(),
+            groups: Vec::new(),
+            noise: Vec::new(),
+            excluded: self.excluded,
+            insufficient: n / 2 < options.size || n < options.samples,
+            failed: false,
+        };
+        if result.insufficient {
+            return result;
+        }
+        let distances =
+            ndarray::Array2::from_shape_fn(
+                (n, n),
+                |(i, j)| if i == j { 0.0 } else { self.distances[i][j] },
+            );
+        let fit = match options.fit(&distances) {
+            Ok(labels) => labels,
+            Err(error) => {
+                tracing::warn!(%error, "HDBSCAN failed");
+                result.failed = true;
+                return result;
+            }
+        };
+        let mut groups = std::collections::BTreeMap::<i32, Vec<String>>::new();
+        result.hierarchy = fit.hierarchy(
+            self.entities.iter().map(|e| e.name.clone()).collect(),
+            &self.features,
+            &self.values,
+        );
+        for (item, label) in self.entities.iter().zip(fit.labels) {
+            if label < 0 {
+                result.noise.push(item.name.clone());
+            } else {
+                groups.entry(label).or_default().push(item.name.clone());
+            }
+        }
+        result.groups = groups.into_values().collect();
+        result
+    }
+}
+
+impl SectionDendrogram {
     /// The band with no tree in it, carrying only what it excluded and why.
     fn insufficient(entities_without_observations: usize) -> Self {
         Self {
@@ -469,7 +657,7 @@ fn jensen_shannon(left: &[f64], right: &[f64]) -> f64 {
     divergence.clamp(0.0, 1.0).sqrt()
 }
 
-fn cosine_distance(left: &[f64], right: &[f64]) -> f64 {
+pub(crate) fn cosine_distance(left: &[f64], right: &[f64]) -> f64 {
     let left_norm = left.iter().map(|value| value * value).sum::<f64>().sqrt();
     let right_norm = right.iter().map(|value| value * value).sum::<f64>().sqrt();
     if left_norm <= f64::EPSILON || right_norm <= f64::EPSILON {
@@ -484,7 +672,7 @@ fn cosine_distance(left: &[f64], right: &[f64]) -> f64 {
         .zip(right)
         .map(|(left, right)| left * right)
         .sum::<f64>();
-    (1.0 - (dot / (left_norm * right_norm)).clamp(0.0, 1.0)).clamp(0.0, 1.0)
+    1.0 - (dot / (left_norm * right_norm)).clamp(-1.0, 1.0)
 }
 
 /// `p * log2(p / mean)`, and `0` where `p` is, since `0 log 0` is `0`.
@@ -763,6 +951,100 @@ mod tests {
             rows,
             hidden_sections: 0,
             max_count: 0,
+        }
+    }
+
+    #[test]
+    fn a_pruned_pair_leaves_at_the_split_without_inflating_child_stability() {
+        let x: [f64; 9] = [0., 0.1, 1.1, 2.6, 3.6, 3.7, 13.7, 14., 14.3];
+        let distances = ndarray::Array2::from_shape_fn((9, 9), |(i, j)| (x[i] - x[j]).abs());
+        let labels = DensityOptions {
+            leaf: false,
+            size: 3,
+            samples: 2,
+        }
+        .fit(&distances)
+        .unwrap()
+        .labels;
+        assert!(labels.iter().all(|&l| l >= 0));
+        assert_ne!(labels[0], labels[6]);
+        assert_eq!(labels[..6], [labels[0]; 6]);
+        assert_eq!(labels[6..], [labels[6]; 3]);
+    }
+
+    #[test]
+    fn leaf_selection_splits_a_persistent_parent_and_keeps_the_same_tree() {
+        let x: [f64; 9] = [0., 1., 2., 3.2, 4.2, 5.2, 20., 21., 22.];
+        let d = ndarray::Array2::from_shape_fn((9, 9), |(i, j)| (x[i] - x[j]).abs());
+        let options = DensityOptions {
+            size: 3,
+            samples: 2,
+            leaf: false,
+        };
+        let eom = options.fit(&d).unwrap();
+        let leaf = DensityOptions {
+            leaf: true,
+            ..options
+        }
+        .fit(&d)
+        .unwrap();
+        assert_eq!(eom.labels[0], eom.labels[5]);
+        assert_ne!(leaf.labels[0], leaf.labels[5]);
+        assert_eq!(eom.selected.len(), 2);
+        assert_eq!(leaf.selected.len(), 3);
+        assert_eq!(leaf.links, eom.links);
+        assert_eq!(leaf.links.len(), 8);
+        assert_eq!(leaf.links[0].2, 1.);
+        assert_eq!(leaf.branches, eom.branches);
+    }
+
+    #[test]
+    fn density_matches_sklearn_1_7_2_precomputed_eom() {
+        let counts = [
+            [90, 3, 7],
+            [86, 5, 9],
+            [84, 9, 7],
+            [1, 93, 6],
+            [3, 94, 3],
+            [5, 94, 1],
+            [1, 0, 99],
+            [0, 0, 0],
+        ];
+        let table = comparison(
+            counts
+                .iter()
+                .enumerate()
+                .map(|(i, r)| row(i, &i.to_string(), r))
+                .collect(),
+        );
+        for metric in [DistanceMetric::Cosine, DistanceMetric::JensenShannon] {
+            let matrix = Profiles::patterns(&table, metric);
+            let result = matrix.density(DensityOptions {
+                leaf: false,
+                size: 3,
+                samples: 3,
+            });
+            assert_eq!(result.excluded, 1);
+            assert_eq!(result.noise, ["6"]);
+            let mut groups = result.groups;
+            groups.sort();
+            assert_eq!(groups, [["0", "1", "2"], ["3", "4", "5"]]);
+            let sparse = matrix.density(DensityOptions {
+                leaf: false,
+                size: 3,
+                samples: 4,
+            });
+            assert!(sparse.groups.is_empty());
+            assert_eq!(sparse.noise.len(), 7);
+            assert!(
+                matrix
+                    .density(DensityOptions {
+                        leaf: false,
+                        size: 4,
+                        samples: 2
+                    })
+                    .insufficient
+            );
         }
     }
 

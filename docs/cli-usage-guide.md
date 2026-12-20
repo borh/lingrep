@@ -1867,6 +1867,104 @@ normalization, and segmentation used for the build.
 `--corpus NAME=PATH` and preparation behavior, see
 [multiple corpora](deployment-guide.md#multiple-corpora).
 
+### Compare patterns across sections or document fields
+
+In **Analysis tools**, run a search and open **Distributions**. Under **Compare
+by**, choose Section or a document field such as author or NDC. Use **Rows and
+columns** to select values. The table and plots use up to 12 selected values,
+largest first by admitted sentence count. Documents without a value drop out.
+A work with two NDC codes contributes to both columns.
+
+Each cell counts sentences that match a pattern. A group’s count is the sum
+of its patterns’ counts. A sentence that matches two patterns in the same
+group counts twice.
+
+In **Clusters & correspondence**, nearby circles represent rows with similar
+distributions across columns. Nearby squares represent columns with similar
+distributions across rows. Each axis shows the percentage of the total
+variation (inertia) it explains. Overlapping columns and patterns can share
+sentences, so use the map to explore differences.
+
+Select **Full screen** to enlarge the map. Hover, tap or focus a point to see
+its name and coordinates. Use the arrow keys to move between points. The map
+labels up to 12 points of each kind, starting with those farthest from the
+origin.
+
+The two trees use the displayed counts in different ways.
+
+- **Patterns or groups** — Divide each count by the number of sentences in
+  its column. Scale the rates in each row to sum to 1. Equal rates across
+  columns give a uniform profile, even when column sizes differ.
+- **Columns** — Divide each count by its row total across the displayed
+  columns. Scale the shares in each column to sum to 1. A column with the
+  same share of every nonempty row has a uniform profile.
+
+**Average linkage** (UPGMA) uses the mean distance between members of two
+clusters. Choose Jensen–Shannon distance or cosine distance (1 − cosine
+similarity). Both range from 0 for identical profiles to 1 for no overlap.
+
+Choose **HDBSCAN** to explore density. Minimum cluster size counts profiles.
+Minimum samples includes the profile itself. Neither setting changes the map.
+
+In both **Clusters & correspondence** and **Stylometry**, **EOM** (excess of
+mass) selects stable groups. **Leaf** selects the finest surviving groups.
+Check marks identify selected clusters in the condensed tree. Each branch
+shows its initial membership and the mutual reachability distance at which
+it splits or ends. Select a branch to inspect its members and mean profile.
+Persistence (Δd) is the distance span from birth to end, in the chosen
+metric. It measures a different property from recovery under resampling.
+
+Switch to **Single linkage** to see individual profiles. Move **Cut distance**
+to group profiles connected at or below that distance. The arrow keys step
+between merge distances. Groups below the minimum size count as noise.
+Cut groups have their own numbering and leave the automatic clusters and
+stability scores unchanged.
+
+### Compare works with Stylometry
+
+Run a search with **Count documents reached** enabled. Open **Stylometry**,
+choose features and select **Analyze works**. Each work is one document
+within the search scope. The analysis accepts up to 1,024 patterns and 256
+distinct pattern–measure pairs.
+
+**Dispersion** covers every work with admitted tokens, including those with
+no hits. For each pattern, [Gries’s DP](https://www.stgries.info/research/2016_STG_QCLWR2.pdf#page=191)
+is half the sum of absolute differences between each work’s share of hits
+and its share of tokens. A DP of zero means hits follow work lengths exactly.
+Read it alongside the hit count and number of works reached. A single rare
+hit can give a high DP.
+
+**Cosine Delta** and **HDBSCAN** use a uniform sample without replacement of
+up to 128 works with hits. Include works without hits to sample the entire
+scope. Many identical zero profiles can form a cluster of their own. Keep the
+seed and search unchanged to repeat the sample. Expand a work to see its
+token count and feature values.
+
+- **Hits per 1,000 tokens** uses all published occurrences of each pattern.
+- **LX measures** averages each named measurement over occurrences with an
+  observed value in a work. For example, the word profile in
+  [occurrence measures](../examples/occurrence-measures.lx) gives each sentence
+  equal weight when averaging dependency depth. The summary gives each
+  observed work equal weight. Missing values stay missing.
+- **Rates and measures** combines both sets. Distance calculations use only
+  works with observations for every included measure.
+
+[Cosine Delta](https://doi.org/10.1093/llc/fqx023) standardizes each feature
+across complete works, then subtracts the cosine similarity from one.
+Distances range from 0 to 2. The calculation needs at least two varying
+features and no all-zero standardized profiles. Each row shows one nearest
+work, with ties broken by document order.
+
+**Stability** measures how well clusters survive changes to the sample.
+Each of 30 trials keeps 80% of the works or 80% of the varying features
+(rounded down, with at least two features). Each trial repeats standardization
+and clustering. For each original cluster restricted to retained works,
+the score is the largest [Jaccard similarity](https://search.r-project.org/CRAN/refmans/fpc/html/clusterboot.html)
+with any new cluster. An all-noise fit scores zero. Parentheses show how
+many trials contributed to the mean. Invalid fits and trials with no surviving
+members are skipped. Stability alone cannot distinguish style from topic,
+genre or shared preprocessing.
+
 ### Frequency view from count tables
 
 [Install count tables and metadata labels](deployment-guide.md#frequencies-view).

@@ -2638,7 +2638,7 @@ async fn frequency_profiles_explain_overlapping_values_and_help_covers_analysis_
             .await?
             .text()
             .await?;
-        assert!(note.contains("sum can exceed"), "{note}");
+        assert!(note.contains("more than the entry total"), "{note}");
         assert!(
             driver
                 .find_all(By::Css(".fq-chart[data-key=genre] .fq-multivalue-note"))

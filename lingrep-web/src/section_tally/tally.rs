@@ -1,3 +1,4 @@
+pub(crate) mod document;
 use lingrep_corpus::{SectionCoverage, SectionOverlap, SectionSweep, SectionSweepError};
 
 use crate::section_tally::span_events::{SpanEvents, SpanStreamError};

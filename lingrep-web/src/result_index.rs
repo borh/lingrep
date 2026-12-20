@@ -1,3 +1,4 @@
+pub(crate) mod stylometry;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::io::Write;
@@ -176,6 +177,7 @@ pub struct DocumentPage {
 
 #[derive(Debug)]
 pub struct ResultIndex {
+    groups: crate::section_tally::DocumentGroups,
     pool: SqlitePool,
     pub(crate) workbench: tokio::sync::Mutex<Option<WorkbenchRanking>>,
     pub(crate) sorted: tokio::sync::Mutex<VecDeque<SortedIndex>>,
@@ -379,6 +381,24 @@ impl PartialEq for ResultIndex {
 impl Eq for ResultIndex {}
 
 impl ResultIndex {
+    pub(crate) async fn document_groups(
+        &self,
+        provenance: &lingrep_corpus::ProvenanceView,
+        snapshot: &crate::snapshot::CompletedSnapshot,
+        field: &str,
+    ) -> Result<Arc<crate::section_tally::SectionAvailability>, &'static str> {
+        use futures::TryStreamExt;
+        // Scan in publication order to join hits to document ranges without sorting.
+        let hits = sqlx::query_as::<_, (i64, i64)>(
+            "SELECT sentence, pattern FROM matches ORDER BY sequence",
+        )
+        .fetch(&self.pool)
+        .map_err(|_| "match index");
+        self.groups
+            .for_field(hits, provenance, snapshot, field)
+            .await
+    }
+
     pub fn publication_attributes(&self) -> &[AttributeKey] {
         &self.publication_attributes
     }
@@ -935,8 +955,43 @@ impl ResultIndexWriter {
         Ok(())
     }
 
-    pub(crate) fn record_length(&mut self, document: u64, tokens: u64) {
-        self.lengths.push((document as i64, tokens as i64));
+    pub(crate) fn record_length(
+        &mut self,
+        document: u64,
+        tokens: u64,
+    ) -> Result<(), ResultIndexError> {
+        self.lengths.push((integer(document)?, integer(tokens)?));
+        if self.lengths.len() >= BUFFER_ROWS {
+            self.flush_lengths()?;
+        }
+        Ok(())
+    }
+
+    fn flush_lengths(&mut self) -> Result<(), ResultIndexError> {
+        if self.lengths.is_empty() {
+            return Ok(());
+        }
+        self.runtime
+            .block_on(async {
+                make_room(
+                    &mut self.connection,
+                    &mut self.reservation,
+                    64 * self.lengths.len() as u64,
+                )
+                .await?;
+                let mut lengths =
+                    QueryBuilder::<Sqlite>::new("INSERT INTO lengths (document,tokens) ");
+                lengths.push_values(self.lengths.drain(..), |mut values, (document, tokens)| {
+                    values.push_bind(document).push_bind(tokens);
+                });
+                lengths
+                    .build()
+                    .persistent(false)
+                    .execute(&mut self.connection)
+                    .await
+            })
+            .map_err(database)?;
+        Ok(())
     }
 
     fn flush(&mut self) -> Result<(), ResultIndexError> {
@@ -976,21 +1031,6 @@ impl ResultIndexWriter {
                     (2 * bytes) as u64,
                 )
                 .await?;
-                if !self.lengths.is_empty() {
-                    let mut lengths =
-                        QueryBuilder::<Sqlite>::new("INSERT INTO lengths (document,tokens) ");
-                    lengths.push_values(
-                        self.lengths.drain(..),
-                        |mut values, (document, tokens)| {
-                            values.push_bind(document).push_bind(tokens);
-                        },
-                    );
-                    lengths
-                        .build()
-                        .persistent(false)
-                        .execute(&mut self.connection)
-                        .await?;
-                }
                 matches
                     .build()
                     .persistent(false)
@@ -1010,6 +1050,7 @@ impl ResultIndexWriter {
 
     pub(crate) fn finish(mut self) -> Result<Arc<ResultIndex>, ResultIndexError> {
         self.flush()?;
+        self.flush_lengths()?;
         self.runtime
             .block_on(async { sqlx::query("COMMIT").execute(&mut self.connection).await })
             .map_err(database)?;
@@ -1061,6 +1102,7 @@ impl ResultIndex {
             )
             .map_err(database)?;
         Ok(Arc::new(ResultIndex {
+            groups: Default::default(),
             pool,
             workbench: Default::default(),
             sorted: tokio::sync::Mutex::new(VecDeque::new()),
@@ -1257,7 +1299,7 @@ mod tests {
     use lingrep_core::corpus::conllu::EnhancedNodeId;
     use lingrep_core::fsm::{GraphBinding, GraphNodeAttribute};
 
-    fn reference(sentence: u64, pattern: usize) -> MatchRef {
+    pub(super) fn reference(sentence: u64, pattern: usize) -> MatchRef {
         MatchRef {
             basic_dependency: Some(Box::new(lingrep_core::fsm::BasicDependency {
                 head: 1,
@@ -1320,7 +1362,7 @@ mod tests {
         }
     }
 
-    fn test_budget() -> Arc<TempBudget> {
+    pub(super) fn test_budget() -> Arc<TempBudget> {
         Arc::new(TempBudget::new(SERVER_DISK_BUDGET))
     }
 
@@ -1378,7 +1420,7 @@ mod tests {
         let index = tokio::task::spawn_blocking(|| {
             let mut writer = ResultIndexWriter::new(Arc::from([]), &test_budget()).unwrap();
             for doc in [9, 2, 7, 5, 4, 3, 1] {
-                writer.record_length(doc, 10);
+                writer.record_length(doc, 10).unwrap();
             }
             for (sentence, doc) in [9, 2, 9, 7, 9, 2, 5, 9, 4, 3, 1].into_iter().enumerate() {
                 writer.append(doc, &reference(sentence as u64, 0)).unwrap();

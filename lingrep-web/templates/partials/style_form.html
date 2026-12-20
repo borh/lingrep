@@ -1,0 +1,22 @@
+<section class="detail-view stylometry" data-detail-view="stylometry" hidden>
+  <form hx-post="api/stylometry/{{ workbench_id }}/{{ revision }}" hx-target="#style-report" hx-sync="this:replace" hx-disabled-elt="find fieldset">
+    <fieldset class="cluster-controls">
+    <label class="section-distance"><span data-i18n="style.features">Features</span>
+      <select name="mode">
+        <option value="rates" data-i18n="style.rates">Hits per 1,000 tokens</option>
+        <option value="measures" data-i18n="style.measures">LX measures</option>
+        <option value="both" data-i18n="style.both">Rates and measures</option>
+      </select>
+    </label>
+    <label class="section-distance"><span data-i18n="style.seed">Seed</span> <input type="number" name="seed" value="42" min="0" max="4294967295" required></label>
+    <label class="section-distance"><span data-i18n="results.cluster_size">Minimum cluster size</span> <input type="number" name="size" value="3" min="2" max="64" required></label>
+    <label class="section-distance"><span data-i18n="results.cluster_samples">Minimum samples (including self)</span> <input type="number" name="samples" value="2" min="1" max="128" required></label>
+    {% let leaf = false %}
+    {% let selection_id = "style-selection" %}{% include "partials/selection.html" %}
+    <label><input type="checkbox" name="include_zero" value="true"> <span data-i18n="style.include">Include works without hits in the sample</span></label>
+    <button type="submit" class="btn btn-primary" data-i18n="style.run">Analyze works</button>
+    </fieldset>
+  </form>
+  <p class="comparison-note" data-i18n="style.scope">Cosine Delta and HDBSCAN use a random sample of up to 128 works. Both exclude works missing any selected measure.</p>
+  <div id="style-report"></div>
+</section>

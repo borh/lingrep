@@ -1,0 +1,8 @@
+{% if !fields.is_empty() %}
+<label class="section-distance"><span data-i18n="results.axis">Compare by</span>
+<select name="axis" id="comparison-axis">
+  {% if sections %}<option value="" data-i18n="results.axis_section">Section</option>{% else %}<option value="" disabled selected data-i18n="results.axis_choose">Choose document field</option>{% endif %}
+  {% for field in fields %}<option value="{{ field.key }}"{% if field.list %} data-list{% endif %}>{{ field.key }}</option>{% endfor %}
+</select></label>
+<span class="comparison-note" data-i18n="results.axis_list">A document counts once under each distinct value. Columns may overlap.</span>
+{% else if !sections %}<span data-i18n="results.axis_empty">No values in the current scope.</span>{% endif %}

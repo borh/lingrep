@@ -1321,7 +1321,7 @@ function trackKwicHeader(root: ParentNode = document) {
  * run, and stacking them above the table put ~600px of them between the editor
  * and the first hit.
  */
-export const DETAIL_VIEWS = ["concordance", "sections", "clusters", "definition", "chains", "published-overlaps"];
+export const DETAIL_VIEWS = ["concordance", "sections", "clusters", "stylometry", "definition", "chains", "published-overlaps"];
 
 export function compareChainRows(left: DOMStringMap, right: DOMStringMap, sort: string) {
   const score = (row: DOMStringMap) => row[sort] ? Number(row[sort]) : -Infinity;
@@ -1395,8 +1395,9 @@ function applyDetailView() {
   for (const [name, views] of panels) {
     for (const view of views) view.hidden = name !== shown;
   }
-  const inputs = tabs.parentElement!.querySelector<HTMLElement>(".analysis-inputs");
-  if (inputs) inputs.hidden = shown !== "sections" && shown !== "clusters";
+  for (const inputs of tabs.parentElement!.querySelectorAll<HTMLElement>(".analysis-inputs, .analysis-axis, #section-analysis")) {
+    inputs.hidden = shown !== "sections" && shown !== "clusters";
+  }
 }
 
 function selectDetailView(name: string, { focus = false } = {}) {
@@ -2527,6 +2528,17 @@ if (typeof document !== "undefined") {
   document.addEventListener("input", (event) => {
     const origin = event.target;
     if (!(origin instanceof HTMLInputElement || origin instanceof HTMLSelectElement)) return;
+    if (origin.closest(".stylometry form")) {
+      document.getElementById("style-report")?.replaceChildren();
+      return;
+    }
+    if (origin.matches("[data-axis-find]")) {
+      const term = origin.value.trim().toLowerCase();
+      for (const value of origin.closest("form")!.querySelectorAll<HTMLElement>(".section-scope-option")) {
+        value.hidden = !value.querySelector("input")!.value.toLowerCase().includes(term);
+      }
+      return;
+    }
     if (origin instanceof HTMLInputElement && origin.matches("[data-pattern-rail-filter]")) {
       applyRailFilter(origin);
       return;

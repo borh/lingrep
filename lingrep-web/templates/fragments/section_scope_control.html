@@ -1,7 +1,7 @@
 <div id="comparison-section-control" class="corpus-context-sections analysis-inputs" hidden{% if oob %} hx-swap-oob="outerHTML"{% endif %}>
   {% if !options.is_empty() %}
   <details class="corpus-analysis-scope">
-    <summary><span data-i18n="results.analysis_scope">Section analysis inputs</span>
+    <summary><span data-i18n="results.analysis_scope">Rows and columns</span>
       <span class="scope-count">{{ selected_count }} / {{ total_count }}</span>
       <span class="scope-summary"{% if summary_empty %} data-i18n="results.scope_empty">None selected{% else %}>{{ summary }}{% endif %}</span>
       {% if named_groups_selected %}
@@ -13,11 +13,11 @@
       <span class="analysis-setting"><span data-i18n="results.pattern_filter">Patterns</span> · {{ option.label }}</span>
       {% endif %}{% endfor %}
     </summary>
-    <form class="section-scope-form" hx-post="api/section-analysis/{{ workbench_id }}/{{ revision }}"
+    <form class="section-scope-form" hx-sync="closest .detail-panel:replace" hx-include=".analysis-axis" hx-post="api/section-analysis/{{ workbench_id }}/{{ revision }}"
           hx-target="#section-analysis" hx-swap="outerHTML">
       <fieldset aria-describedby="analysis-scope-help">
-        <legend data-i18n="results.analysis_scope_legend">Sections and rows</legend>
-        <p class="scope-help" id="analysis-scope-help" data-i18n="results.analysis_scope_help">Choose sections for comparison, clustering, and correspondence analysis within the current scope.</p>
+        <legend data-i18n="results.analysis_scope_legend">Comparison inputs</legend>
+        <p class="scope-help" id="analysis-scope-help" data-i18n="results.analysis_scope_help">The table, clusters and map use the 12 largest selected columns by sentence count.</p>
         {% if !metadata_filters.is_empty() %}
         <label><span data-i18n="results.pattern_filter">Patterns</span>
           <select name="pattern_filter"><option value="" data-i18n="results.pattern_filter_all">All patterns</option>{% for option in metadata_filters %}<option value="{{ option.value }}"{% if option.selected %} selected{% endif %}>{{ option.label }}</option>{% endfor %}</select>
@@ -33,6 +33,7 @@
           <button type="submit" name="selection_action" value="all" data-i18n="results.scope_all">Select all</button>
           <button type="submit" name="selection_action" value="none" data-i18n="results.scope_none">Clear</button>
         </div>
+        {% if total_count > 12 %}<label><span data-i18n="results.axis_find">Find a value</span> <input type="search" data-axis-find></label>{% endif %}
         <div class="scope-options">
           {% for option in options %}
           <label class="section-scope-option">
@@ -48,6 +49,7 @@
       <input type="hidden" name="submitted" value="1">
       <input type="hidden" name="distance" value="{{ distance_value }}">
       <input type="hidden" name="cluster_minimum" value="{{ cluster_minimum }}">
+      {% include "partials/density_inputs.html" %}
       <input type="hidden" name="contrast_reference" value="{{ contrast.reference_label() }}">
       <input type="hidden" name="contrast_comparison" value="{{ contrast.comparison_label() }}">
       <input type="hidden" name="contrast_order" value="{{ contrast.order.form_value() }}">

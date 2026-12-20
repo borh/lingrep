@@ -1,0 +1,16 @@
+{% if partition.failed %}
+<p role="alert" data-i18n="results.cluster_failed">HDBSCAN could not fit these profiles.</p>
+{% else if partition.insufficient %}
+<p class="comparison-note" data-i18n="results.cluster_few">Too few profiles for two clusters or the requested sample size.</p>
+{% else %}
+<density-tree data-tree="{{ partition.hierarchy }}" data-normalized></density-tree>
+<ol>
+  {% for group in partition.groups %}
+  <li>{% for name in group %}<span>{{ name }}</span>{% if !loop.last %} · {% endif %}{% endfor %}</li>
+  {% endfor %}
+</ol>
+{% if !partition.noise.is_empty() %}
+<p><strong data-i18n="results.cluster_noise">Unassigned (noise)</strong> · {% for name in partition.noise %}<span>{{ name }}</span>{% if !loop.last %} · {% endif %}{% endfor %}</p>
+{% endif %}
+{% endif %}
+{% if partition.excluded > 0 %}<p class="comparison-note"><span data-i18n="results.cluster_empty">Empty profiles excluded</span> · {{ partition.excluded }}</p>{% endif %}

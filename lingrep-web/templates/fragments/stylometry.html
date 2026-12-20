@@ -1,0 +1,27 @@
+<p>{{ documents }} <span data-i18n="style.works">works</span> · {{ eligible }} <span data-i18n="style.eligible">eligible</span> · {{ sampled }} <span data-i18n="style.sampled">sampled</span> · {{ complete }} <span data-i18n="style.complete">complete</span> · {{ used }} <span data-i18n="style.varying">varying features</span></p>
+{% if !measures.is_empty() %}
+<h3 data-i18n="style.means">LX measures · mean of work means</h3>
+<table><thead><tr><th data-i18n="style.measure">Measure</th><th data-i18n="style.observed">Observed</th><th data-i18n="style.mean">Mean</th></tr></thead>
+<tbody>{% for feature in measures %}<tr><th>{{ feature.name }}</th><td>{{ feature.observed }}</td><td>{{ feature.mean }}</td></tr>{% endfor %}</tbody></table>
+{% endif %}
+{% if missing_measures %}
+<p role="note" class="alert alert-note" data-i18n="style.missing">No LX measures in this sample. Add a measure clause to the pattern or choose hit rates.</p>
+{% else if neighbors.is_empty() %}
+<p data-i18n="style.insufficient">Use at least two features that vary across works with complete data. Cosine Delta is undefined if a work matches the sample mean on every feature.</p>
+{% else %}
+{% if !hierarchy.is_empty() %}<density-tree data-tree="{{ hierarchy }}"></density-tree>{% endif %}
+{% if !stability.is_empty() %}
+<h3 data-i18n="style.stability">Cluster stability · mean Jaccard</h3>
+<p class="comparison-note">{{ repeats }} <span data-i18n="style.repeats">trials per column. Each trial uses a subset of works or features. Parentheses show the number of valid trials.</span></p>
+<table><thead><tr><th data-i18n="style.cluster">Cluster</th><th data-i18n="style.size">Size</th><th data-i18n="tree.persistence">Persistence (Δd)</th><th data-i18n="style.resample_works">Vary works</th><th data-i18n="style.resample_features">Vary features</th></tr></thead>
+<tbody>{% for s in stability %}<tr><td>{{ s.cluster }}</td><td>{{ s.size }}</td><td>{{ s.persistence }}</td><td>{{ s.works.label() }} ({{ s.works.n }})</td><td>{{ s.features.label() }} ({{ s.features.n }})</td></tr>{% endfor %}</tbody></table>
+{% else %}<p data-i18n="style.no_clusters">No clusters resolved with these settings.</p>{% endif %}
+<h3 data-i18n="style.neighbors">Closest works · Cosine Delta</h3>
+<div class="style-works" tabindex="0"><table><thead><tr><th data-i18n="style.cluster">Cluster</th><th data-i18n="style.work">Work</th><th data-i18n="style.closest">Closest work</th><th>Δ</th></tr></thead>
+<tbody>{% for w in neighbors %}<tr><td>{% if w.cluster > 0 %}{{ w.cluster }}{% else %}<span data-i18n="style.noise">Noise</span>{% endif %}</td><td><details><summary>{{ w.name }}</summary><small>#{{ w.id }} · {{ w.tokens }} <span data-i18n="style.tokens">tokens</span></small>
+{% for v in w.values %}<div>{{ names[loop.index0] }} · {{ v }}</div>{% endfor %}</details></td><td>{{ w.nearest }}</td><td>{{ w.distance }}</td></tr>{% endfor %}</tbody></table></div>
+{% endif %}
+<h3 data-i18n="style.dispersion">Dispersion · all works</h3>
+<p class="comparison-note" data-i18n="style.dp">A low DP means each work’s share of hits is close to its share of tokens.</p>
+<table><thead><tr><th data-i18n="style.pattern">Pattern</th><th data-i18n="style.hits">Hits</th><th data-i18n="style.reach">Works reached</th><th>DP</th></tr></thead>
+<tbody>{% for d in dispersion %}<tr><th>{{ d.name }}</th><td>{{ d.hits }}</td><td>{{ d.reach }}</td><td>{{ d.dp }}</td></tr>{% endfor %}</tbody></table>

@@ -317,7 +317,6 @@ button.export-download:disabled {
 #pattern-table .pattern-selector {
   padding: 0.2rem var(--space-1);
   border-radius: 3px;
-  font-family: var(--font-mono);
   font-size: var(--text-sm);
 }
 #pattern-table .pattern-selector[aria-pressed="true"] {
@@ -546,7 +545,6 @@ code { background: var(--code-bg); padding: 0.1rem 0.3rem; border-radius: 3px; f
 .token-field dd {
   min-width: 0;
   margin: 0;
-  font-family: var(--font-mono);
   font-size: inherit;
   overflow-wrap: anywhere;
 }
@@ -577,6 +575,9 @@ code { background: var(--code-bg); padding: 0.1rem 0.3rem; border-radius: 3px; f
    produced it and every chart was scrolled past rather than read. The charts
    answer questions asked once per run; the concordance is what the edit loop
    is about, so it is the default view and the rest are one click away. */
+@media (max-width: 640px) {
+  .detail-panel .detail-tabs { flex-wrap: nowrap; overflow-x: auto; white-space: nowrap; }
+}
 .detail-tabs {
   display: flex;
   flex-wrap: wrap;
@@ -612,7 +613,7 @@ code { background: var(--code-bg); padding: 0.1rem 0.3rem; border-radius: 3px; f
   border-radius: 999px;
   background: var(--bar-fill);
 }
-.detail-panel:has([data-detail-tab="clusters"][aria-selected="true"]) > #detail-body { display: none; }
+.detail-panel:has(:is([data-detail-tab="clusters"],[data-detail-tab="stylometry"])[aria-selected="true"]) > #detail-body { display: none; }
 .detail-view[hidden] { display: none; }
 
 .surface-overview { list-style: none; padding: 0; }
@@ -762,7 +763,6 @@ code { background: var(--code-bg); padding: 0.1rem 0.3rem; border-radius: 3px; f
 }
 .kwic-quick-chip small {
   color: var(--text-muted);
-  font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
 }
 /* Sticky control strip: what is being shown, and the pager that changes it.
@@ -796,7 +796,6 @@ code { background: var(--code-bg); padding: 0.1rem 0.3rem; border-radius: 3px; f
 .corpus-context:has(#corpus-select) .corpus-context-name { display: none; }
 /* The name the rest of the strip is about. */
 .kwic-pane-pattern {
-  font-family: var(--font-mono);
   font-size: var(--text-sm);
   font-weight: 600;
   white-space: nowrap;
@@ -947,7 +946,7 @@ td.neighbors-similarity { display: flex; align-items: center; gap: var(--space-3
 .neighbors-table th.neighbors-similarity { inline-size: 16rem; }
 .neighbors-bar { flex: 1 1 auto; block-size: 0.5rem; background: var(--bar-track); border-radius: 2px; overflow: hidden; }
 .neighbors-bar > span { display: block; block-size: 100%; background: var(--bar-fill); }
-.neighbors-number { font-variant-numeric: tabular-nums; font-family: var(--font-mono); font-size: var(--text-sm); }
+.neighbors-number { font-variant-numeric: tabular-nums; font-size: var(--text-sm); }
 .neighbors-file { margin-block-start: var(--space-6); padding-block-start: var(--space-3); border-block-start: 1px solid var(--border-light); font-size: var(--text-md); }
 .neighbors-file p { margin: 0 0 var(--space-1); }
 @media (max-width: 40rem) {
@@ -1045,10 +1044,9 @@ td.neighbors-similarity { display: flex; align-items: center; gap: var(--space-3
   color: var(--text-muted);
 }
 .kwic-concordance th:first-child,
-.kwic-concordance td:first-child { width: max(3.5rem, var(--kwic-digits, 0ch) + 1rem); font-family: var(--font-mono); }
+.kwic-concordance td:first-child { width: max(3.5rem, var(--kwic-digits, 0ch) + 1rem); }
 .kwic-ordinal {
   color: var(--text-muted);
-  font-family: var(--font-mono);
   font-size: var(--text-sm);
   font-variant-numeric: tabular-nums;
   text-align: end;
@@ -1266,7 +1264,6 @@ td.neighbors-similarity { display: flex; align-items: center; gap: var(--space-3
   background: transparent;
   color: var(--link-color);
   font: inherit;
-  font-family: var(--font-mono);
   font-weight: 600;
   text-align: start;
   cursor: pointer;
@@ -1338,6 +1335,13 @@ td.neighbors-similarity { display: flex; align-items: center; gap: var(--space-3
   overflow-y: auto;
 }
 .section-scope-option { display: flex; align-items: center; gap: var(--space-1); min-width: 0; }
+.section-scope-option[hidden],
+.detail-panel:has(#comparison-axis option:checked:not([value=""])) :is(.section-distribution, [value="imrad"]) { display: none; }
+.analysis-axis:has(select) { margin-block: var(--space-1); }
+.analysis-axis select { max-width: min(14rem, 50vw); }
+.analysis-axis:not(:has(option[data-list]:checked)) .comparison-note { display: none; }
+.analysis-axis.htmx-request ~ #section-analysis { visibility: hidden; }
+[data-density] { overflow-wrap: anywhere; }
 .section-scope-option input { flex: none; }
 .section-scope-option small { margin-inline-start: auto; color: var(--text-muted); }
 .scope-actions { justify-content: flex-end; }
@@ -1367,7 +1371,7 @@ td.neighbors-similarity { display: flex; align-items: center; gap: var(--space-3
 :is(.correspondence-pan, .section-matrix-pan) { display: none; }
 @media (max-width: 34rem) { :is(.correspondence-pan, .section-matrix-pan) { display: block; } }
 .correspondence-key { display: flex; flex-wrap: wrap; gap: var(--space-3); font-size: var(--text-sm); }
-.correspondence-key span::before { content: ""; display: inline-block; margin-inline-end: .45em; width: .55em; height: .55em; background: currentColor; }
+.correspondence-key > span:is(.correspondence-row,.correspondence-section)::before { content: ""; display: inline-block; margin-inline-end: .45em; width: .55em; height: .55em; background: currentColor; }
 .correspondence-key .correspondence-row::before { border-radius: 50%; }
 .correspondence-plot { display: block; width: 100%; min-width: 32rem; font-size: .85rem; }
 .correspondence-plot .correspondence-leader { stroke: var(--border-light); }
@@ -1613,7 +1617,6 @@ button.sample-bar { display: grid; align-items: center; min-inline-size: 0; padd
   padding-inline: 0.3rem;
   overflow: hidden;
   text-overflow: ellipsis;
-  font-family: var(--font-mono);
   font-size: var(--text-sm);
   line-height: 1.2;
   white-space: nowrap;
@@ -2316,7 +2319,6 @@ html { scroll-padding-block-start: calc(var(--sticky-top) + var(--space-2)); }
 .corpus-section small {
   color: var(--text-muted);
   font-size: inherit;
-  font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -2450,7 +2452,6 @@ html { scroll-padding-block-start: calc(var(--sticky-top) + var(--space-2)); }
   background: var(--token-bg);
   color: var(--link-color);
   font: inherit;
-  font-family: var(--font-mono);
   font-size: var(--text-sm);
   text-align: left;
   cursor: pointer;
@@ -2593,7 +2594,6 @@ html { scroll-padding-block-start: calc(var(--sticky-top) + var(--space-2)); }
   border-radius: 3px;
   background: transparent;
   color: var(--link-color);
-  font-family: var(--font-mono);
   font-size: var(--text-sm);
   cursor: pointer;
   text-align: start;
@@ -2952,7 +2952,7 @@ html { scroll-padding-block-start: calc(var(--sticky-top) + var(--space-2)); }
   & th { position: sticky; top: 0; background: var(--surface); color: var(--text-muted); font-size: var(--text-sm); }
   & tr > :nth-child(-n+2) { text-align: start; overflow-wrap: anywhere; }
   & tr.de-elsewhere td { border-top: 2px solid var(--text-muted); }
-  & #de-choices button { border-color: var(--border-light); color: var(--link-color); font-family: var(--font-mono); scroll-margin-top: 2.4rem; }
+  & #de-choices button { border-color: var(--border-light); color: var(--link-color); scroll-margin-top: 2.4rem; }
   & #de-choices button:disabled { opacity: .6; cursor: default; }
   & :is(#de-tree, #de-sentence, #de-choices, #de-trail) button:hover:enabled { border-color: var(--link-color); }
   & #de-filters fieldset { border: 0; padding: 0; margin: 0; min-inline-size: 0; }
@@ -3039,3 +3039,52 @@ html { scroll-padding-block-start: calc(var(--sticky-top) + var(--space-2)); }
   [data-scope-preset="all"], [data-scope-preset="main"]) { display: none; }
 
 .kwic-pager [data-page-jump] { width: 8ch; text-align: end; }
+
+.stylometry table { width: 100%; font-variant-numeric: tabular-nums; border-collapse: collapse; }
+.stylometry :is(th,td) { text-align: start; padding: var(--space-1); border-bottom: 1px solid var(--border-light); vertical-align: top; overflow-wrap: anywhere; }
+.stylometry summary { cursor: pointer; }
+.stylometry fieldset { min-width: 0; padding: 0; border: 0; }
+.stylometry .style-works { max-height: 45vh; overflow: auto; }
+.stylometry .style-works thead { position: sticky; top: 0; background: var(--surface); }
+.stylometry :is(td,th):last-child { text-align: end; }
+.stylometry td { font-variant-numeric: tabular-nums; }
+.stylometry h3 { margin-block: var(--space-3) var(--space-1); }
+.stylometry form:has(:invalid) ~ #style-report, .stylometry form.htmx-request ~ #style-report { opacity: .55; }
+
+.correspondence-figure:fullscreen { max-width: none; margin: 0; }
+.correspondence-figure:fullscreen .correspondence-plot { height: 100%; }
+@media (min-width: 50rem) and (min-height: 38rem) {
+  .correspondence-figure:fullscreen .correspondence-plot { font-size: .65rem; }
+  .correspondence-figure:fullscreen line { vector-effect: non-scaling-stroke; }
+  .correspondence-figure:fullscreen .correspondence-axis { stroke-width: 1; stroke-dasharray: 3 5; }
+  .correspondence-figure:fullscreen circle { r: 2px; stroke-width: 10; }
+  .correspondence-figure:fullscreen rect { width: 5px; height: 5px; transform: translate(-2.5px, -2.5px); stroke-width: 10; }
+  .correspondence-figure:fullscreen .active :is(circle,rect) { stroke-width: 1.5; }
+}
+.correspondence-key { align-items: center; }
+.correspondence-key [data-dendrogram-fullscreen] { margin-inline-start: auto; }
+.ca-readout { display: block; min-height: 1.6em; max-height: 4.8em; overflow: auto; overflow-wrap: anywhere; font-size: var(--text-sm); }
+.correspondence-plot g { cursor: pointer; }
+.correspondence-plot :is(circle,rect) { stroke: transparent; stroke-width: 7; }
+.correspondence-plot .active :is(circle,rect) { stroke: var(--link-color); stroke-width: 3; }
+.correspondence-plot .active text { text-decoration: underline; font-weight: 700; }
+.correspondence-plot .correspondence-leader { pointer-events: none; }
+
+density-tree { display: block; margin-block: var(--space-2); font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
+density-tree :is(.cluster-controls,label,.density-partition) { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+density-tree output { min-width: 6ch; }
+density-tree small { color: var(--text-muted); font-size: inherit; }
+.density-plot { max-height: min(40vh,22rem); overflow: auto; border-block: 1px solid var(--border-light); }
+.density-plot svg { display: block; width: 100%; }
+.density-plot g { cursor: pointer; color: var(--text-muted); }
+.density-plot .selected { color: var(--link-color); font-weight: 700; }
+.density-plot rect { fill: transparent; }
+.density-plot :is(g:hover,g:focus,g[aria-pressed=true]) rect { fill: color-mix(in srgb,var(--link-color) 15%,transparent); }
+.density-plot :is(text,circle) { fill: currentColor; }
+.density-plot line { stroke: currentColor; }
+.density-plot .connector { stroke: var(--border-light); }
+.density-plot .density-cut { stroke: var(--text); stroke-dasharray: 4 3; pointer-events: none; }
+.density-info { margin-block: var(--space-2); overflow-wrap: anywhere; }
+.density-info > :is(div,details), .density-partition { max-height: 10rem; overflow: auto; }
+.density-info summary { cursor: pointer; color: var(--link-color); }
+.stylometry .alert-note { border-inline-start-width: 3px; margin-block: var(--space-2); padding: var(--space-2) var(--space-3); }

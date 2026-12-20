@@ -382,7 +382,7 @@ async fn the_theme_switch_overrides_the_system_theme_and_is_kept_across_pages()
             "the question page's header",
         )
         .await?;
-        observed(&driver, theme, dark, "the same choice on the question page").await?;
+        observed(&driver, theme, dark.clone(), "the same choice on the question page").await?;
         driver
             .find(By::Css("[data-theme-toggle]"))
             .await?
@@ -395,6 +395,11 @@ async fn the_theme_switch_overrides_the_system_theme_and_is_kept_across_pages()
             "the choice applied to the open sample tab",
         )
         .await?;
+        driver.execute(
+            "localStorage.setItem('lingrep:theme','dark'); window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}));",
+            vec![],
+        ).await?;
+        observed(&driver, theme, dark, "a restored tab reads the current theme even after a missed storage event").await?;
         Ok(())
     }
     .await;
@@ -1398,6 +1403,17 @@ async fn command_summaries_keep_kwic_wide_and_cluster_controls_preserve_focus()
         assert_eq!(driver.execute("return document.activeElement.id", vec![]).await?.json(), &json!("cluster-minimum"));
         let note = driver.find(By::Css("[data-cluster-below-minimum]")).await?.text().await?;
         assert!(note.starts_with("2 patterns"), "{note}");
+        driver.execute("const method=document.querySelector('#cluster-method'); method.value='hdbscan'; method.dispatchEvent(new Event('change',{bubbles:true}));",vec![]).await?;
+        wait_for(&driver, "return document.querySelector('#cluster-size') && !document.querySelector('.section-dendrogram') && document.querySelector('[data-density]') && document.querySelector('#cluster-minimum').value==='3' && !document.querySelector('.htmx-settling')", "HDBSCAN replaces the trees and preserves the pattern filter").await?;
+        let selection = driver.find(By::Id("cluster-selection")).await?;
+        thirtyfour::components::SelectElement::new(&selection).await?.select_by_value("true").await?;
+        wait_for(&driver, "return document.querySelector('.section-scope-form input[name=leaf]')?.value==='true' && __clusterPending===0", "leaf selection persists across section changes").await?;
+        driver.find(By::Css("[data-detail-tab=stylometry]")).await?.click().await?;
+        let mode = driver.find(By::Css(".stylometry select[name=mode]")).await?;
+        thirtyfour::components::SelectElement::new(&mode).await?.select_by_value("measures").await?;
+        driver.find(By::Css(".stylometry button[type=submit]")).await?.click().await?;
+        wait_for(&driver, "return !!document.querySelector('#style-report .alert-note[role=note][data-i18n=\"style.missing\"]')", "missing LX measures appear as a note").await?;
+        wait_for(&driver, "return document.querySelector('#style-report [data-i18n=\"style.dispersion\"]') && document.querySelector('#style-report tbody td:last-child')?.textContent === '0.0000'", "one work has no cross-document dispersion").await?;
         driver.execute("const bar = document.querySelector('[data-editor-collapsed-bar]'); if (!bar.hidden) bar.click();", vec![]).await?;
         hover_lint_warning(&driver).await?;
         wait_for(&driver, "return document.querySelector('.cm-tooltip-lint')?.textContent.includes('A fragment is never referenced.')", "the English lint diagnostic").await?;
@@ -1690,4 +1706,46 @@ async fn live_workbench_waits_for_composition_and_keeps_the_editor_focused() -> 
     driver.quit().await?;
     served.server.abort();
     result
+}
+
+#[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
+async fn density_cuts_include_tied_merges_and_the_last_member() -> WebDriverResult<()> {
+    let driver = driver().await?;
+    let served = serve_sectioned(true).await;
+    driver
+        .goto(format!(
+            "{}workbench",
+            served.base.trim_end_matches("sample")
+        ))
+        .await?;
+    let groups = driver.execute(r#"
+        const tree = document.createElement('density-tree');
+        tree.dataset.tree = JSON.stringify({
+            names:['a','b','c','d'], features:['x'], values:[[1],[2],[3],[4]],
+            fit:{size:2, links:[[0,1,.1],[2,3,.1],[0,2,.31595954768625434]],
+                 branches:[[4,5,.31595954768625434],[4,6,.31595954768625434],[5,0,.1],[5,1,.1],[6,2,.1],[6,3,.1]],
+                 selected:[5,6], persistence:[.21595954768625434,.21595954768625434]}
+        });
+        document.body.append(tree);
+        const slider = tree.querySelector('input');
+        return [0,1,2].map(i => {
+            slider.value = i;
+            slider.dispatchEvent(new Event('input'));
+            return [...tree.querySelectorAll('.density-partition button:enabled')].map(button => {
+                button.click();
+                return button.textContent.split(' ')[0] + ' ' + tree.querySelector('.density-info > div').textContent;
+            });
+        });
+    "#, vec![]).await?;
+    driver.quit().await?;
+    assert_eq!(
+        groups.json(),
+        &json!([
+            ["Noise a · b · c · d"],
+            ["1 a · b", "2 c · d"],
+            ["1 a · b · c · d"]
+        ])
+    );
+    Ok(())
 }

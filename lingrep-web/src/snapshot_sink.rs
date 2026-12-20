@@ -141,6 +141,15 @@ enum ResultIndexState {
     },
 }
 
+fn index_error(error: crate::result_index::ResultIndexError) -> ExecutionError {
+    match error {
+        crate::result_index::ResultIndexError::BudgetExceeded => {
+            ExecutionError::SinkLimit(error.to_string())
+        }
+        other => ExecutionError::Sink(other.to_string()),
+    }
+}
+
 impl ResultIndexState {
     fn open(
         publication_attributes: Arc<[AttributeKey]>,
@@ -197,12 +206,7 @@ impl ResultIndexState {
         recorder
             .journal
             .append_occurrence(&mut occurrence)
-            .map_err(|error| match error {
-                crate::result_index::ResultIndexError::BudgetExceeded => {
-                    ExecutionError::SinkLimit(error.to_string())
-                }
-                other => ExecutionError::Sink(other.to_string()),
-            })?;
+            .map_err(index_error)?;
         let preview_bytes = occurrence_bytes(&occurrence);
         if seen <= 30 && recorder.preview_bytes.saturating_add(preview_bytes) <= 4 * 1024 * 1024 {
             recorder.preview.push(occurrence);
@@ -821,7 +825,7 @@ impl SnapshotSink {
         if let Some(tally) = &mut self.document_tally
             && tally.current.is_some()
         {
-            tally.close_document(&self.catalog.patterns, &mut self.result_index);
+            tally.close_document(&self.catalog.patterns, &mut self.result_index)?;
         }
         self.sections.finish()?;
         self.reservoir.sort_corpus_order();
@@ -1063,12 +1067,18 @@ impl DocumentTally {
         }
     }
 
-    fn close_document(&mut self, patterns: &[PatternDescriptor], index: &mut ResultIndexState) {
+    fn close_document(
+        &mut self,
+        patterns: &[PatternDescriptor],
+        index: &mut ResultIndexState,
+    ) -> Result<(), ExecutionError> {
         if let Some(document) = self.current.take()
-            && !self.touched.is_empty()
             && let ResultIndexState::Recording(recorder) = index
         {
-            recorder.journal.record_length(document, self.tokens);
+            recorder
+                .journal
+                .record_length(document, self.tokens)
+                .map_err(index_error)?;
         }
         self.tokens = 0;
         for key in self.touched.drain(..) {
@@ -1089,6 +1099,7 @@ impl DocumentTally {
                 *slot = count;
             }
         }
+        Ok(())
     }
 
     fn summary(&self, pattern_count: usize) -> crate::snapshot::DocumentSummary {
@@ -1249,7 +1260,7 @@ impl SnapshotSink {
                         location.document_ordinal
                     )));
                 }
-                tally.close_document(&self.catalog.patterns, &mut self.result_index);
+                tally.close_document(&self.catalog.patterns, &mut self.result_index)?;
             }
             tally.current = Some(location.document_ordinal);
             tally.documents_scanned += 1;

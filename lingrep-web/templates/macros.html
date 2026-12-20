@@ -7,11 +7,7 @@
               <option value="vertical" data-i18n="results.cluster_vertical">Vertical</option>
             </select>
           </label>
-          <button type="button" class="btn btn-secondary" data-dendrogram-fullscreen aria-pressed="false">
-            <span class="dendrogram-enter" data-i18n="results.cluster_fullscreen">Full screen</span>
-            <span class="dendrogram-exit" data-i18n="results.cluster_exit_fullscreen">Exit full screen</span>
-          </button>
-          <span class="dendrogram-status" role="status" data-dendrogram-status></span>
+          {% include "partials/plot_fullscreen.html" %}
         </div>
       <div class="section-dendrogram-scroll">
         <svg class="section-dendrogram" viewBox="0 0 {{ tree.width }} {{ tree.height }}"

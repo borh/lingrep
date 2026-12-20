@@ -4,7 +4,7 @@ use std::collections::{BTreeSet, HashSet};
 use crate::section_comparison::SectionComparison;
 use crate::section_contrast::{ContrastSelection, SectionContrast};
 use crate::section_correspondence::CorrespondencePlot;
-use crate::section_dendrogram::{ClusterOptions, DistanceMetric, SectionDendrogram};
+use crate::section_dendrogram::{ClusterOptions, DistanceMetric, Profiles};
 use crate::section_tally::{SectionAvailability, SectionSlot};
 use crate::snapshot::CompletedSnapshot;
 use crate::templates::{SectionAnalysis, SectionOption, SectionScopeControl, TrustedFragmentHtml};
@@ -51,10 +51,10 @@ fn is_preferred_label(label: &str) -> bool {
 }
 
 fn available_options(
-    snapshot: &CompletedSnapshot,
+    sections: &SectionAvailability,
     selected_labels: &[String],
 ) -> Vec<SectionOption> {
-    let SectionAvailability::Available(tally) = &snapshot.sections else {
+    let SectionAvailability::Available(tally) = sections else {
         return Vec::new();
     };
     let mut options = tally
@@ -81,8 +81,8 @@ fn available_options(
     options
 }
 
-pub(crate) fn available_section_labels(snapshot: &CompletedSnapshot) -> Vec<String> {
-    let SectionAvailability::Available(tally) = &snapshot.sections else {
+pub(crate) fn available_section_labels(sections: &SectionAvailability) -> Vec<String> {
+    let SectionAvailability::Available(tally) = sections else {
         return Vec::new();
     };
     let mut labels = tally
@@ -90,12 +90,14 @@ pub(crate) fn available_section_labels(snapshot: &CompletedSnapshot) -> Vec<Stri
         .iter()
         .enumerate()
         .filter_map(|(slot, descriptor)| match descriptor {
-            SectionSlot::Label(label) if tally.universe(slot) > 0 => Some(label.clone()),
+            SectionSlot::Label(label) if tally.universe(slot) > 0 => {
+                Some((std::cmp::Reverse(tally.universe(slot)), label.clone()))
+            }
             SectionSlot::Label(_) | SectionSlot::None => None,
         })
         .collect::<Vec<_>>();
     labels.sort();
-    labels
+    labels.into_iter().map(|(_, label)| label).collect()
 }
 
 fn selected_section_labels(labels: Vec<String>, selected_labels: Option<&[String]>) -> Vec<String> {
@@ -110,8 +112,8 @@ fn selected_section_labels(labels: Vec<String>, selected_labels: Option<&[String
     }
 }
 
-pub(crate) fn imrad_section_labels(snapshot: &CompletedSnapshot) -> Vec<String> {
-    let labels = available_section_labels(snapshot);
+pub(crate) fn imrad_section_labels(sections: &SectionAvailability) -> Vec<String> {
+    let labels = available_section_labels(sections);
     labels
         .into_iter()
         .filter(|label| is_preferred_label(label))
@@ -128,7 +130,7 @@ pub(crate) fn render_scope_control(
     oob: bool,
 ) -> Option<TrustedFragmentHtml> {
     render_metadata_scope_control(
-        snapshot,
+        (snapshot, &snapshot.sections),
         workbench_id,
         selected_labels,
         cluster,
@@ -139,7 +141,7 @@ pub(crate) fn render_scope_control(
 }
 
 fn render_metadata_scope_control(
-    snapshot: &CompletedSnapshot,
+    (snapshot, sections): (&CompletedSnapshot, &SectionAvailability),
     workbench_id: &str,
     selected_labels: Option<&[String]>,
     cluster: ClusterOptions,
@@ -147,8 +149,8 @@ fn render_metadata_scope_control(
     oob: bool,
     metadata: &lingrep_core::fsm::metadata_projection::PatternMetadataSelection,
 ) -> Option<TrustedFragmentHtml> {
-    let selected = selected_section_labels(available_section_labels(snapshot), selected_labels);
-    let options = available_options(snapshot, &selected);
+    let selected = selected_section_labels(available_section_labels(sections), selected_labels);
+    let options = available_options(sections, &selected);
     if options.is_empty() {
         return None;
     }
@@ -214,6 +216,7 @@ fn render_metadata_scope_control(
         summary_empty: selected.is_empty(),
         distance_value: cluster.distance.form_value(),
         cluster_minimum: cluster.minimum_occurrences,
+        density: cluster.density,
         contrast,
         oob,
     }
@@ -230,7 +233,7 @@ pub fn render(
     contrast_selection: &ContrastSelection,
 ) -> Option<TrustedFragmentHtml> {
     render_metadata(
-        snapshot,
+        (snapshot, &snapshot.sections),
         workbench_id,
         selected_labels,
         cluster,
@@ -282,7 +285,7 @@ fn project_patterns(
 }
 
 pub(crate) fn render_metadata(
-    snapshot: &CompletedSnapshot,
+    (snapshot, sections): (&CompletedSnapshot, &SectionAvailability),
     workbench_id: &str,
     selected_labels: Option<&[String]>,
     cluster: ClusterOptions,
@@ -291,14 +294,14 @@ pub(crate) fn render_metadata(
 ) -> Result<Option<TrustedFragmentHtml>, lingrep_core::fsm::metadata_projection::PatternMetadataError>
 {
     let projection = project_patterns(snapshot, metadata)?;
-    let labels = available_section_labels(snapshot);
+    let labels = available_section_labels(sections);
     if labels.is_empty() {
         return Ok(None);
     }
     let selected = selected_section_labels(labels, selected_labels);
     let has_selection = !selected.is_empty();
     let comparison = has_selection
-        .then(|| SectionComparison::projected(&snapshot.sections, Some(&selected), &projection))
+        .then(|| SectionComparison::projected(sections, Some(&selected), &projection))
         .flatten()
         .map(|mut comparison| {
             if metadata.group_by.is_some() {
@@ -324,13 +327,24 @@ pub(crate) fn render_metadata(
         .as_ref()
         .is_some_and(|(comparison, _)| comparison.rows.len() > PATTERN_DENDROGRAM_ROW_LIMIT)
         .then_some(PATTERN_DENDROGRAM_ROW_LIMIT);
-    let dendrogram = clustered
+    let patterns = clustered
         .as_ref()
         .filter(|_| pattern_dendrogram_limit.is_none())
-        .and_then(|(comparison, _)| SectionDendrogram::with_distance(comparison, distance));
-    let section_dendrogram = clustered.as_ref().and_then(|(comparison, _)| {
-        SectionDendrogram::by_pattern_profile_with_distance(comparison, distance)
-    });
+        .map(|(comparison, _)| Profiles::patterns(comparison, distance));
+    let column_profiles = clustered
+        .as_ref()
+        .map(|(comparison, _)| Profiles::sections(comparison, distance));
+    let tree = |p: &Option<Profiles>| {
+        p.as_ref()
+            .filter(|_| cluster.density.is_none())
+            .and_then(Profiles::tree)
+    };
+    let density = |p: &Option<Profiles>| {
+        cluster
+            .density
+            .zip(p.as_ref())
+            .map(|(options, profiles)| profiles.density(options))
+    };
     let correspondence = has_selection.then(|| {
         let (table, omitted) = clustered
             .as_ref()
@@ -343,7 +357,7 @@ pub(crate) fn render_metadata(
         .and_then(|comparison| SectionContrast::new(comparison, contrast_selection));
     Ok(SectionAnalysis {
         comparison_control: render_metadata_scope_control(
-            snapshot,
+            (snapshot, sections),
             workbench_id,
             selected_labels,
             cluster,
@@ -369,13 +383,16 @@ pub(crate) fn render_metadata(
         distance_jensen_shannon: distance == DistanceMetric::JensenShannon,
         distance_cosine: distance == DistanceMetric::Cosine,
         cluster_minimum: cluster.minimum_occurrences,
+        density: cluster.density,
         below_minimum,
         pattern_dendrogram_limit,
         comparison: comparison.as_ref(),
         contrast_selection,
         contrast: contrast.as_ref(),
-        dendrogram: dendrogram.as_ref(),
-        section_dendrogram: section_dendrogram.as_ref(),
+        dendrogram: tree(&patterns).as_ref(),
+        density_patterns: density(&patterns),
+        section_dendrogram: tree(&column_profiles).as_ref(),
+        density_sections: density(&column_profiles),
     }
     .render()
     .ok()
@@ -383,7 +400,7 @@ pub(crate) fn render_metadata(
 }
 
 pub(crate) fn render_metadata_error(
-    snapshot: &CompletedSnapshot,
+    (snapshot, sections): (&CompletedSnapshot, &SectionAvailability),
     workbench_id: &str,
     selected_labels: Option<&[String]>,
     cluster: ClusterOptions,
@@ -400,7 +417,7 @@ pub(crate) fn render_metadata_error(
     };
     crate::templates::SectionMetadataError {
         control: render_metadata_scope_control(
-            snapshot,
+            (snapshot, sections),
             workbench_id,
             selected_labels,
             cluster,
@@ -498,7 +515,7 @@ mod tests {
             },
         ] {
             let html = super::render_metadata_error(
-                &snapshot,
+                (&snapshot, &snapshot.sections),
                 "wb",
                 None,
                 ClusterOptions::default(),
@@ -562,7 +579,7 @@ mod tests {
             );
         }
         let html = super::render_metadata(
-            &snapshot,
+            (&snapshot, &snapshot.sections),
             "wb",
             None,
             ClusterOptions::default(),
@@ -578,7 +595,7 @@ mod tests {
         assert!(!html.contains("data-select-pattern="));
         let selection = PatternMetadataSelection::parse(Some("aspect=progressive"), None).unwrap();
         let html = super::render_metadata(
-            &snapshot,
+            (&snapshot, &snapshot.sections),
             "wb",
             None,
             ClusterOptions::default(),
@@ -659,7 +676,7 @@ group derived := layer = "upper".
 
         let labels = ["methods", "results", "data"].map(str::to_owned);
         let html = super::render_metadata(
-            &snapshot,
+            (&snapshot, &snapshot.sections),
             "wb",
             Some(&labels),
             ClusterOptions::default(),

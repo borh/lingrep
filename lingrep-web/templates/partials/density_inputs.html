@@ -1,0 +1,6 @@
+{% if let Some(options) = density %}
+<input type="hidden" name="method" value="hdbscan">
+<input type="hidden" name="cluster_size" value="{{ options.size }}">
+<input type="hidden" name="min_samples" value="{{ options.samples }}">
+<input type="hidden" name="leaf" value="{{ options.leaf }}">
+{% endif %}

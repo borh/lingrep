@@ -91,9 +91,7 @@ impl CorrespondencePlot {
             .collect::<Vec<_>>();
         let (patterns, sections) = points.split_at_mut(row_count);
         place_labels(sections);
-        if row_count <= 12 {
-            place_labels(patterns);
-        }
+        place_labels(patterns);
         Ok(Self {
             axis_x: format!("{:.1}", fit.inertia_share[0] * 100.0),
             axis_y: format!("{:.1}", fit.inertia_share[1] * 100.0),
@@ -106,6 +104,9 @@ impl CorrespondencePlot {
 
 fn place_labels(points: &mut [PlotPoint]) {
     let mut order = points.iter_mut().collect::<Vec<_>>();
+    let radius = |p: &PlotPoint| (p.x - 340.).hypot(p.y - 185.);
+    order.sort_by(|a, b| radius(b).total_cmp(&radius(a)));
+    order.truncate(12);
     order.sort_by(|a, b| a.y.total_cmp(&b.y));
     const LINE_HEIGHT: f64 = 17.0;
     let mut next_y = 30.0;
@@ -268,6 +269,56 @@ fn jacobi_axes(matrix: &mut [Vec<f64>], tolerance: f64) -> Option<Vec<Vec<f64>>>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn crowded_maps_label_outer_points_without_moving_or_hiding_the_rest() {
+        let mut points = (0..24)
+            .map(|i| PlotPoint {
+                label: i.to_string(),
+                x: 340. + f64::from(i),
+                y: 185.,
+                section: false,
+                coordinate_x: String::new(),
+                coordinate_y: String::new(),
+                caption: None,
+            })
+            .collect::<Vec<_>>();
+        place_labels(&mut points);
+        assert_eq!(points.iter().filter(|p| p.caption.is_some()).count(), 12);
+        assert!(points[23].caption.is_some());
+        assert!(points[0].caption.is_none());
+    }
+    #[test]
+    fn unequal_margins_match_direct_svd_up_to_a_shared_axis_sign() {
+        // NumPy SVD of (P - r cᵀ) / sqrt(r cᵀ), with principal scaling on both sides.
+        let result = fit(&[
+            vec![20, 4, 6, 2],
+            vec![2, 15, 2, 1],
+            vec![5, 2, 12, 7],
+            vec![4, 7, 8, 19],
+            vec![3, 0, 2, 8],
+        ])
+        .unwrap();
+        let expected = [
+            [0.089020181184, 0.836179706434],
+            [-1.288072915774, -0.148308367823],
+            [0.331895592216, -0.05656278452],
+            [0.166689224212, -0.469429764338],
+            [0.611487430763, -0.344816908234],
+            [0.173002139990, 0.771600342913],
+            [-1.069699861101, -0.161376419979],
+            [0.262043354448, -0.026657643438],
+            [0.438060073452, -0.565301151257],
+        ];
+        assert_eq!((result.rows.len(), result.columns.len()), (5, 4));
+        for (axis, share) in [0.506284319795, 0.393554304740].into_iter().enumerate() {
+            assert!((result.inertia_share[axis] - share).abs() < 1e-10);
+            let sign = result.rows[0].1[axis].signum();
+            for ((_, point), reference) in result.rows.iter().chain(&result.columns).zip(expected) {
+                assert!((sign * point[axis] - reference[axis]).abs() < 1e-10);
+            }
+        }
+    }
 
     #[test]
     fn correspondence_inertia_and_coordinates_for_known_margins() {

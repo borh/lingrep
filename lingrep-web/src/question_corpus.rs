@@ -334,8 +334,8 @@ impl MetadataQuery {
 }
 #[derive(Clone, Serialize)]
 pub(crate) struct Field {
-    key: String,
-    list: bool,
+    pub(crate) key: String,
+    pub(crate) list: bool,
     numeric: bool,
     min: Option<f64>,
     max: Option<f64>,
@@ -348,7 +348,7 @@ pub(crate) struct Field {
 /// a corrupt artifact automatically invalidates it.
 #[derive(Clone)]
 pub(crate) struct CachedMetadataSummary {
-    fields: Arc<[Field]>,
+    pub(crate) fields: Arc<[Field]>,
     documents: u64,
     oversized_fields: Arc<BTreeSet<String>>,
 }
@@ -589,7 +589,7 @@ fn unreadable_metadata(message: &str) -> lingrep_corpus::CorpusError {
 
 /// Holds a reading permit for the scan only, so a request waiting on another
 /// request's scan holds none.
-async fn load_metadata_summary(
+pub(crate) async fn load_metadata_summary(
     store: &RequestStore,
     ready: &ReadyCorpus,
     provenance: Arc<lingrep_corpus::ProvenanceView>,

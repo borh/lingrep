@@ -14,6 +14,9 @@ description = "Browser front end over an immutable prepared corpus"
 testing = []
 
 [dependencies]
+fastrand = "2.5"
+hdbscan-rs = "0.6.1"
+ndarray = "0.16.1"
 sqlx.workspace = true
 rmp-serde.workspace = true
 icu_collator = "~2.4.0"

@@ -5,6 +5,7 @@ use crate::state::RequestStore;
 
 const ASSETS: &[AssetEntry] = &[
     javascript!("/assets", "/app.js"),
+    javascript!("/assets", "/cluster-plots.js"),
     javascript!("/assets", "/compare.js"),
     javascript!("/assets", "/condition-picker.js"),
     javascript!("/assets", "/dependency-explorer.js"),

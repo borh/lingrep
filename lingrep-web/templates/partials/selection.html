@@ -1,0 +1,6 @@
+<label class="section-distance"><span data-i18n="tree.selection">Cluster selection</span>
+  <select name="leaf" id="{{ selection_id }}">
+    <option value="false" data-i18n="tree.eom">EOM · stable groups</option>
+    <option value="true"{% if leaf %} selected{% endif %} data-i18n="tree.leaf">Leaf · finer groups</option>
+  </select>
+</label>

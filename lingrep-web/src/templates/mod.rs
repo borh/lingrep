@@ -241,6 +241,7 @@ pub struct SectionScopeControl<'a> {
     pub summary_empty: bool,
     pub distance_value: &'a str,
     pub cluster_minimum: u64,
+    pub density: Option<crate::section_dendrogram::DensityOptions>,
     pub contrast: &'a crate::section_contrast::ContrastSelection,
     pub oob: bool,
 }
@@ -278,8 +279,11 @@ pub struct SectionAnalysis<'a> {
     pub distance_jensen_shannon: bool,
     pub distance_cosine: bool,
     pub cluster_minimum: u64,
+    pub density: Option<crate::section_dendrogram::DensityOptions>,
     /// Patterns the occurrence threshold left out of the trees.
     pub below_minimum: usize,
+    pub density_patterns: Option<crate::section_dendrogram::DensityResult>,
+    pub density_sections: Option<crate::section_dendrogram::DensityResult>,
     pub pattern_dendrogram_limit: Option<usize>,
     pub comparison: Option<&'a crate::section_comparison::SectionComparison>,
     pub contrast_selection: &'a crate::section_contrast::ContrastSelection,
@@ -569,6 +573,9 @@ mod tests {
             distance_jensen_shannon: true,
             distance_cosine: false,
             cluster_minimum: 1,
+            density: None,
+            density_patterns: None,
+            density_sections: None,
             below_minimum: 0,
             pattern_dendrogram_limit: None,
             comparison,
@@ -1076,7 +1083,7 @@ message_args: None,
             "{html}"
         );
         assert!(html.contains("title=\"4 · 20.0%\""), "{html}");
-        assert!(html.contains("3 smaller sections are not shown"), "{html}");
+        assert!(html.contains("3 smaller columns omitted"), "{html}");
     }
 
     /// The tree is drawn server-side, so the geometry is the contract: every
@@ -1170,7 +1177,7 @@ message_args: None,
             "{html}"
         );
         assert!(
-            !html.contains("are omitted"),
+            !html.contains("results.cluster_no_data"),
             "all profiles in this comparison have observations: {html}"
         );
         assert!(
@@ -1228,7 +1235,7 @@ message_args: None,
             "{html}"
         );
         assert!(
-            html.contains("Sections clustered by pattern profile"),
+            html.contains("Columns clustered by pattern profile"),
             "{html}"
         );
         assert_eq!(

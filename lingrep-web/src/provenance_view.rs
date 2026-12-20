@@ -122,7 +122,7 @@ fn metadata_fields_value(value: serde_json::Value) -> Box<[ProvenanceField]> {
     fields.into_boxed_slice()
 }
 
-fn metadata_values(value: serde_json::Value) -> Box<[String]> {
+pub(crate) fn metadata_values(value: serde_json::Value) -> Box<[String]> {
     match value {
         serde_json::Value::Array(values) => values
             .into_iter()

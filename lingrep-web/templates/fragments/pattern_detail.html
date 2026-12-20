@@ -3,7 +3,7 @@
       <h2>{{ pattern_name }}</h2>
       {% if self.sampled() %}<p data-i18n="detail.counts_sampled" data-i18n-args='{"exact": "{{ exact_total_label }}", "retained": "{{ crate::templates::grouped(retained_count as u64) }}"}'>{{ exact_total_label }} corpus matches · {{ crate::templates::grouped(retained_count as u64) }} shown, sampled at random</p>{% else %}<p data-i18n="detail.counts" data-i18n-args='{"exact": "{{ exact_total_label }}", "retained": "{{ crate::templates::grouped(retained_count as u64) }}"}'>{{ exact_total_label }} corpus matches</p>{% endif %}
       {% match chained %}{% when Some with (chained) %}<p class="chain-share" data-chain-share data-i18n="detail.chain_share" data-i18n-args='{"chained": "{{ chained.chained_label }}", "exact": "{{ exact_total_label }}", "pct": "{{ chained.percent_label }}"}'>{{ chained.chained_label }} of {{ exact_total_label }} ({{ chained.percent_label }}%) adjacent to another published match</p>{% when None %}{% endmatch %}
-      {% match documents %}{% when Some with (documents) %}<p class="document-share" data-document-share data-i18n="detail.document_share" data-i18n-args='{"documents": "{{ documents.documents_label }}", "scanned": "{{ documents.scanned_label }}", "top": "{{ documents.top_one_label }}", "top_five": "{{ documents.top_five_label }}"}' title="Shares are each document’s contribution to the occurrences, not a length-adjusted preference." data-i18n-title="detail.document_share_note">In {{ documents.documents_label }} of {{ documents.scanned_label }} documents · top document {{ documents.top_one_label }}%, top five {{ documents.top_five_label }}% of occurrences</p>{% when None %}{% endmatch %}
+      {% match documents %}{% when Some with (documents) %}<p class="document-share" data-document-share data-i18n="detail.document_share" data-i18n-args='{"documents": "{{ documents.documents_label }}", "scanned": "{{ documents.scanned_label }}", "top": "{{ documents.top_one_label }}", "top_five": "{{ documents.top_five_label }}"}' title="Shares show how many of the pattern’s matches come from each document. They do not adjust for document length." data-i18n-title="detail.document_share_note">In {{ documents.documents_label }} of {{ documents.scanned_label }} documents · top document {{ documents.top_one_label }}%, top five {{ documents.top_five_label }}% of occurrences</p>{% when None %}{% endmatch %}
     </div>
     {% if projection.overlap_hits > 0 %}<div role="note" class="alert alert-note overlap-warning" data-overlap-warning aria-label="Overlapping pattern candidates" data-i18n-aria-label="detail.overlaps_title">
       <p data-i18n="detail.overlaps_summary" data-i18n-args='{"hits": {{ projection.overlap_hits }}, "shown": {{ projection.hits.len() }}}'>{{ projection.overlap_hits }} of {{ projection.hits.len() }} shown matches overlap before resolution.</p>
@@ -90,7 +90,7 @@
         <h3 id="section-heading"><span data-i18n="detail.section_heading">Section distribution — scope</span></h3>
         <button type="button" class="btn btn-compact btn-secondary" data-view-filtered-concordance="section" hidden></button>
       </div>
-      <p class="section-rate-note" data-i18n="detail.section_rate">Each sentence with a match counts once per section. Rates are per million sentences in the section.</p>
+      <p class="section-rate-note" data-i18n="detail.section_rate">Each matching sentence counts once per section. Rates are per million sentences in that section.</p>
       {# Both notes are hidden until a surface filter is pressed, and exactly
          one of them is shown then: the counts either narrowed to the selection
          or they did not, and a reader cannot tell which from the numbers. #}
@@ -136,7 +136,7 @@
     {% when crate::pattern_detail::ChainSectionComparison::Counted with (rows) %}
     <section class="detail-view section-distribution" data-detail-view="sections" data-chain-section-comparison aria-labelledby="chain-section-heading">
       <h3 id="chain-section-heading" data-i18n="detail.chain_section_heading">Section rates for in-chain matches</h3>
-      <p class="section-rate-note" data-i18n="detail.chain_section_rate">Both rates are per million sentences in the section. Overall counts sentences with this pattern. In-chain counts sentences where at least one match of this pattern is adjacent to another match.</p>
+      <p class="section-rate-note" data-i18n="detail.chain_section_rate">Overall counts sentences with at least one match of this pattern. In-chain counts only those where a match is adjacent to another match. Both rates are per million sentences in the section.</p>
       <div class="section-comparison-scroll">
         <table class="section-comparison">
           <thead><tr>
@@ -163,7 +163,7 @@
     {% match chains %}{% when Some with (chains) %}
     <section class="detail-view chain-panel" data-detail-view="chains" aria-labelledby="chains-heading">
       <h3 id="chains-heading"><span data-i18n="detail.chains">Chains</span></h3>
-      <p class="chain-note" data-i18n="detail.chains_note">Each row is a derived compound item containing this pattern, with that compound's own corpus count. Nested chains share occurrences: one sentence with A ＋ B ＋ C also counts under A ＋ B and B ＋ C.</p>
+      <p class="chain-note" data-i18n="detail.chains_note">Each row counts a compound that includes this pattern. A sentence with A ＋ B ＋ C also counts toward A ＋ B and B ＋ C.</p>
       {% if chains.has_association() %}
       <label class="retained-control"><span data-i18n="detail.chains_sort">Sort neighbours by</span>
         <select data-chain-sort>
@@ -172,7 +172,7 @@
           <option value="likelihood">G²</option>
         </select>
       </label>
-      <p class="chain-note" data-i18n="detail.chains_association_note">Join support counts distinct boundaries shared by the two patterns. ΔP is directional. G² ranks departures from independence.</p>
+      <p class="chain-note" data-i18n="detail.chains_association_note">Join support counts the places where the two patterns meet. ΔP depends on their order. Higher G² means a larger departure from independence.</p>
       {% endif %}
       <div class="chain-groups{% if chains.has_association() %} chain-groups-association{% endif %}">
       {% if !chains.before.is_empty() %}
