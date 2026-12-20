@@ -426,7 +426,8 @@ def main():
     counters = None
     if not args.no_counters:
         stat = subprocess.run(pin + ["perf", "stat", "-x,", "-r", "3", "-e", ",".join(STAT_EVENTS),
-                                     "--", *argv], capture_output=True, text=True)
+                                     "--", *argv], stdout=subprocess.DEVNULL,
+                              stderr=subprocess.PIPE, text=True)
         (out / "perf-stat.csv").write_text(stat.stderr)
         if stat.returncode != 0:
             warnings.append(f"perf stat exited with status {stat.returncode}; see perf-stat.csv")

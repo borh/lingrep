@@ -48,6 +48,11 @@ perf-work *args:
 profile *args:
     python3 scripts/profile_cpu.py "$@"
 
+# Report per-worker throughput of each tracked catalog over a prepared corpus against the performance bars.
+[positional-arguments]
+throughput *args:
+    python3 scripts/throughput.py "$@"
+
 # Run a paired campaign (`new` initializes, `suite` measures each catalog to its tier coverage, `verdict` adjudicates).
 [positional-arguments]
 perf-campaign *args:

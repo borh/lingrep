@@ -43,6 +43,28 @@ correctness is the main risk. Characterize and test:
 Trust weakening, concurrency, unsafe code, and caching or freshness changes do
 not qualify for Tier 1 even when a local benchmark shows a large gain.
 
+### Check throughput against the per-worker bars
+
+`just throughput` runs each tracked catalog over one prepared artifact on one
+pinned core and compares tokens per second with the
+[prepared-artifact query bars](PERFORMANCE_REQUIREMENTS.md#performance-bars).
+
+```bash
+just throughput --corpus target/soranoha/akutagawa-vibrato.lingcorpus
+just throughput --corpus gsd.lingcorpus --template matches patterns/dependency-structure/*.lx
+```
+
+Without catalog arguments the sweep covers every `.lx` file under `patterns/`.
+A catalog that `ling` rejects for the artifact, such as a dependency catalog
+over a morphology artifact, is listed as skipped with the diagnostic. The
+report lists the slowest catalog first and is written with `throughput.json` to
+`target/throughput/<time>`. Pass `--binary` to measure an existing executable
+instead of building the release profile.
+
+Both templates emit every row, so a catalog with one row per distinct key
+measures output volume as well as matching. Use
+[`just profile`](#profile-cpu-time) on a catalog below its bar to attribute the time.
+
 ### Count pipeline work in one CLI process
 
 Use an instrumented build to check which operations a query performs. Give
