@@ -1558,6 +1558,20 @@ pub trait SummaryRows {
         top: Option<u64>,
         visitor: impl FnMut(SummaryRow) -> Result<(), E>,
     ) -> Result<u64, VisitError<E>>;
+
+    /// Calls `sink` with the rows that `visit` would yield, encoded as
+    /// consecutive newline-terminated `lingrep.query/v2` summary lines, and
+    /// returns their number. Returns `None` without consuming the rows when
+    /// they have no direct encoding. `pattern_names` is indexed by pattern
+    /// ordinal.
+    fn visit_json_lines<E>(
+        &mut self,
+        _top: Option<u64>,
+        _pattern_names: &[&str],
+        _sink: impl FnMut(&[u8]) -> Result<(), E>,
+    ) -> Result<Option<u64>, VisitError<E>> {
+        Ok(None)
+    }
 }
 
 // A pruned stream can only be published with the limit used to prepare it.
@@ -1587,6 +1601,14 @@ impl<R: SummaryRows> RankedRows<R> {
         visitor: impl FnMut(SummaryRow) -> Result<(), E>,
     ) -> Result<u64, VisitError<E>> {
         self.rows.visit(self.top, visitor)
+    }
+
+    pub(crate) fn visit_json_lines<E>(
+        &mut self,
+        pattern_names: &[&str],
+        sink: impl FnMut(&[u8]) -> Result<(), E>,
+    ) -> Result<Option<u64>, VisitError<E>> {
+        self.rows.visit_json_lines(self.top, pattern_names, sink)
     }
 }
 

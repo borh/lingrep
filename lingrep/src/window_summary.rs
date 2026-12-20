@@ -17,6 +17,9 @@ use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use tempfile::TempPath;
 
+use crate::protocol::query::summary::{
+    write_key_field_head, write_key_summary_head, write_key_summary_tail,
+};
 use crate::summary::{
     AggregationGroup, RankedRows, SummaryOrder, SummaryPartition, SummaryRow, SummaryRows,
     VisitError, rank_counts,
@@ -29,6 +32,7 @@ const RUN_RECORDS: usize = 1 << 22;
 #[cfg(test)]
 const RUN_RECORDS: usize = 8;
 const RUN_PREFIX: &str = ".lingrep-window-run";
+const JSON_LINES_BYTES: usize = 1 << 18;
 
 const PAD: u32 = 0;
 const ABSENT: u32 = 1;
@@ -795,6 +799,100 @@ impl FinalizedWindows {
     }
 }
 
+/// The constant parts of one group's summary lines.
+struct GroupLines {
+    patterns: Vec<PatternLines>,
+    /// Each entry of `FinalizedGroup::values` as a JSON string followed by `}`.
+    values: Vec<Box<[u8]>>,
+}
+
+struct PatternLines {
+    head: Vec<u8>,
+    field_heads: Vec<Vec<u8>>,
+}
+
+impl FinalizedGroup {
+    fn lines(&self, pattern_names: &[&str]) -> io::Result<GroupLines> {
+        let patterns = self
+            .patterns
+            .iter()
+            .map(|pattern| {
+                let name = pattern_names
+                    .get(pattern.ordinal as usize)
+                    .ok_or_else(|| io::Error::other("unknown window pattern"))?;
+                let mut head = Vec::new();
+                write_key_summary_head(
+                    &mut head,
+                    name,
+                    SummaryPartition::pattern(u64::from(pattern.ordinal)),
+                )?;
+                let field_heads = pattern
+                    .names
+                    .iter()
+                    .enumerate()
+                    .map(|(index, name)| {
+                        let mut field = Vec::new();
+                        write_key_field_head(&mut field, index, name)?;
+                        Ok(field)
+                    })
+                    .collect::<io::Result<_>>()?;
+                Ok(PatternLines { head, field_heads })
+            })
+            .collect::<io::Result<_>>()?;
+        let values = self
+            .values
+            .iter()
+            .map(|value| {
+                let mut json = serde_json::to_vec(&**value)?;
+                json.push(b'}');
+                Ok(json.into_boxed_slice())
+            })
+            .collect::<io::Result<_>>()?;
+        Ok(GroupLines { patterns, values })
+    }
+}
+
+/// The position in a locally sorted row stream: the pattern of the last
+/// record and that record's rank within the pattern.
+#[derive(Default)]
+struct LocalCursor {
+    current: Option<(usize, usize)>,
+    rank: u64,
+}
+
+impl LocalCursor {
+    /// The next record ranked at most `top` within its pattern, with the
+    /// indexes of its group and pattern and its rank.
+    fn next(
+        &mut self,
+        groups: &[FinalizedGroup],
+        ordered: &mut Sorted<ORDER_WORDS>,
+        top: Option<u64>,
+    ) -> io::Result<Option<(usize, usize, u64, [u32; ORDER_WORDS])>> {
+        while let Some(record) = ordered.next()? {
+            let ordinal = self.current.map(|(gi, pi)| groups[gi].patterns[pi].ordinal);
+            if ordinal != Some(record[0]) {
+                self.current = groups.iter().enumerate().find_map(|(gi, group)| {
+                    group
+                        .patterns
+                        .iter()
+                        .position(|pattern| pattern.ordinal == record[0])
+                        .map(|pi| (gi, pi))
+                });
+                self.rank = 0;
+            }
+            let (gi, pi) = self
+                .current
+                .ok_or_else(|| io::Error::other("unknown window pattern"))?;
+            self.rank += 1;
+            if top.is_none_or(|limit| self.rank <= limit) {
+                return Ok(Some((gi, pi, self.rank, record)));
+            }
+        }
+        Ok(None)
+    }
+}
+
 impl SummaryRows for FinalizedWindows {
     fn visit<E>(
         &mut self,
@@ -847,28 +945,11 @@ impl SummaryRows for FinalizedWindows {
             }
             WindowRows::Local { groups, ordered } => (groups, ordered),
         };
-        let mut current: Option<(usize, usize)> = None;
-        let mut rank = 0_u64;
+        let mut cursor = LocalCursor::default();
         let mut emitted = 0_u64;
-        while let Some(record) = ordered.next()? {
-            let current_ordinal = current.map(|(gi, pi)| groups[gi].patterns[pi].ordinal);
-            if current_ordinal != Some(record[0]) {
-                current = groups.iter().enumerate().find_map(|(gi, group)| {
-                    group
-                        .patterns
-                        .iter()
-                        .position(|pattern| pattern.ordinal == record[0])
-                        .map(|pi| (gi, pi))
-                });
-                rank = 0;
-            }
-            let (gi, pi) = current.ok_or_else(|| io::Error::other("unknown window pattern"))?;
+        while let Some((gi, pi, rank, record)) = cursor.next(groups, ordered, top)? {
             let group = &groups[gi];
             let pattern = &group.patterns[pi];
-            rank += 1;
-            if top.is_some_and(|limit| rank > limit) {
-                continue;
-            }
             let mut fields = Vec::with_capacity(pattern.names.len());
             for (symbol, names) in record[3..]
                 .iter()
@@ -898,6 +979,62 @@ impl SummaryRows for FinalizedWindows {
             emitted += 1;
         }
         Ok(emitted)
+    }
+
+    fn visit_json_lines<E>(
+        &mut self,
+        top: Option<u64>,
+        pattern_names: &[&str],
+        mut sink: impl FnMut(&[u8]) -> Result<(), E>,
+    ) -> Result<Option<u64>, VisitError<E>> {
+        let WindowRows::Local { groups, ordered } = &mut self.rows else {
+            return Ok(None);
+        };
+        let encoded = groups
+            .iter()
+            .map(|group| group.lines(pattern_names))
+            .collect::<io::Result<Vec<_>>>()?;
+        let mut lines = Vec::with_capacity(2 * JSON_LINES_BYTES);
+        let mut cursor = LocalCursor::default();
+        let mut emitted = 0_u64;
+        while let Some((gi, pi, rank, record)) = cursor.next(groups, ordered, top)? {
+            let attributes = groups[gi].attributes;
+            let pattern = &encoded[gi].patterns[pi];
+            lines.extend_from_slice(&pattern.head);
+            for (symbol, heads) in record[3..]
+                .iter()
+                .zip(pattern.field_heads.chunks(attributes))
+            {
+                let first = *symbol as usize * attributes;
+                for (head, value) in heads.iter().zip(&encoded[gi].values[first..]) {
+                    lines.extend_from_slice(head);
+                    lines.extend_from_slice(value);
+                }
+            }
+            write_key_summary_tail(
+                &mut lines,
+                SummaryPartition::pattern(u64::from(groups[gi].patterns[pi].ordinal)),
+                !(u64::from(record[1]) << 32 | u64::from(record[2])),
+                rank,
+            )
+            .map_err(io::Error::from)?;
+            lines.push(b'\n');
+
+            #[cfg(feature = "bench-instrumentation")]
+            lingrep_core::pipeline_work::add(
+                lingrep_core::pipeline_work::Counter::WindowRowsMaterialized,
+                1,
+            );
+            emitted += 1;
+            if lines.len() >= JSON_LINES_BYTES {
+                sink(&lines).map_err(VisitError::Visitor)?;
+                lines.clear();
+            }
+        }
+        if !lines.is_empty() {
+            sink(&lines).map_err(VisitError::Visitor)?;
+        }
+        Ok(Some(emitted))
     }
 }
 
@@ -1294,5 +1431,87 @@ mod tests {
         assert_eq!(rows[1].3, 1);
         assert_eq!(rows[2].0, SummaryPartition::pattern(1));
         assert_eq!(rows[2].3, 2);
+    }
+
+    #[test]
+    fn directly_encoded_lines_equal_the_lines_serialized_from_visited_rows() {
+        use lingrep_core::fsm::WindowKeyField;
+        use lingrep_core::token_match::{
+            AttributeKind, BoundTokenSentence, SchemaAttribute, TokenSchema,
+        };
+
+        let text = AttributeKey::new("text").unwrap();
+        let upos = AttributeKey::new("upos").unwrap();
+        let key = |width: usize| {
+            (0..width)
+                .flat_map(|position| {
+                    [("text", &text), ("upos", &upos)].map(|(name, attribute)| WindowKeyField {
+                        name: format!("$t{}.{name}", position + 1).into(),
+                        position,
+                        attribute: attribute.clone(),
+                    })
+                })
+                .collect()
+        };
+        let windows = [("uni\"gram", 1), ("bigram", 2)].map(|(name, width)| TokenWindow {
+            name: name.into(),
+            width,
+            key: key(width),
+        });
+        let ordinals = BTreeMap::from([("uni\"gram".to_string(), 0), ("bigram".to_string(), 1)]);
+        let names = ["uni\"gram", "bigram"];
+        let schema = TokenSchema::new([
+            SchemaAttribute::new("text", AttributeKind::Scalar).unwrap(),
+            SchemaAttribute::new("upos", AttributeKind::Scalar).unwrap(),
+        ])
+        .unwrap();
+        let projection = schema.bind_projection([text, upos]).unwrap();
+        let tokens = ["猫", "a\"b", "c\\d", "tab\there", "猫", "a\"b", "\u{1}"];
+        let sentence = BoundTokenSentence::from_projected_values(
+            &projection,
+            tokens.len(),
+            tokens
+                .iter()
+                .flat_map(|token| [Some((*token).into()), Some("X".into())])
+                .collect(),
+        )
+        .unwrap();
+        let pool = pool();
+        let finalize = |top| {
+            let mut tally = WindowPlan::new(&windows, &ordinals, &projection)
+                .unwrap()
+                .tally(Arc::new(TempBudget::new(u64::MAX)), 4);
+            tally.push(&pool, &sentence).unwrap();
+            tally.finalize(&pool, top).unwrap()
+        };
+
+        for top in [None, Some(2)] {
+            let mut serialized = Vec::new();
+            let visited = finalize(top)
+                .visit(|mut row| {
+                    let pattern = names[row.partition.pattern_ordinal as usize];
+                    crate::protocol::query::summary::write_summary_json(
+                        &mut serialized,
+                        pattern,
+                        &mut row,
+                    )?;
+                    serialized.push(b'\n');
+                    Ok::<_, serde_json::Error>(())
+                })
+                .unwrap();
+            let mut direct = Vec::new();
+            let emitted = finalize(top)
+                .visit_json_lines(&names, |lines| {
+                    direct.extend_from_slice(lines);
+                    Ok::<_, std::convert::Infallible>(())
+                })
+                .unwrap();
+            assert_eq!(emitted, Some(visited));
+            assert_eq!(
+                String::from_utf8(direct).unwrap(),
+                String::from_utf8(serialized).unwrap()
+            );
+            assert_eq!(visited, if top.is_some() { 4 } else { 5 + 5 });
+        }
     }
 }

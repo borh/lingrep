@@ -177,12 +177,11 @@ impl<W: Write> SummaryOutput<'_, W> {
     }
 }
 
-fn publish_summary_rows_and_complete(
-    mut finalized: RankedRows<impl SummaryRows>,
+fn publish_summary_rows(
+    finalized: &mut RankedRows<impl SummaryRows>,
     pattern_names: &[&str],
-    mut complete: QueryComplete,
     writer: &mut SummaryOutput<'_, impl Write>,
-) -> Result<u64, CliError> {
+) -> Result<u64, VisitError<ExecutionError>> {
     let batch_rows = summary_batch_rows(writer.pool.current_num_threads());
     let mut batch = Vec::with_capacity(batch_rows);
     let mut publish = |batch: &mut Vec<SummaryRow>| -> Result<(), ExecutionError> {
@@ -190,18 +189,46 @@ fn publish_summary_rows_and_complete(
         batch.clear();
         written
     };
-    let emitted = match finalized.visit(|row| {
+    let emitted = finalized.visit(|row| {
         batch.push(row);
         if batch.len() == batch_rows {
             publish(&mut batch)
         } else {
             Ok(())
         }
-    }) {
-        Ok(emitted) => {
-            publish(&mut batch)?;
-            emitted
-        }
+    })?;
+    publish(&mut batch).map_err(VisitError::Visitor)?;
+    Ok(emitted)
+}
+
+fn publish_summary_rows_and_complete(
+    mut finalized: RankedRows<impl SummaryRows>,
+    pattern_names: &[&str],
+    mut complete: QueryComplete,
+    writer: &mut SummaryOutput<'_, impl Write>,
+) -> Result<u64, CliError> {
+    let direct = if writer.output == OutputMode::Jsonl {
+        let output = &mut *writer.writer;
+        finalized
+            .visit_json_lines(pattern_names, |lines| {
+                output.write_all(lines).map_err(execution_output_io)
+            })
+            .and_then(|emitted| {
+                output
+                    .flush()
+                    .map_err(|error| VisitError::Visitor(execution_output_io(error)))?;
+                Ok(emitted)
+            })
+    } else {
+        Ok(None)
+    };
+    let visited = match direct {
+        Ok(Some(emitted)) => Ok(emitted),
+        Ok(None) => publish_summary_rows(&mut finalized, pattern_names, writer),
+        Err(error) => Err(error),
+    };
+    let emitted = match visited {
+        Ok(emitted) => emitted,
         Err(VisitError::Visitor(error)) => return Err(CliError::Execution(error)),
         Err(VisitError::Storage(error)) => return Err(CliError::Aggregation(error)),
     };
