@@ -81,7 +81,7 @@ async fn complete_with_compounds(
             RevisionRequest {
                 source: source.into(),
                 run_options: RunOptions {
-                    compounds: Compounds::Derive(CompoundCategory::Compound),
+                    compounds: Compounds::Derive(CompoundCategory::Compound, Default::default()),
                     ..RunOptions::default()
                 },
                 ..RevisionRequest::default()

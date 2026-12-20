@@ -363,8 +363,9 @@ impl PatternCatalog {
         if let Some(key) = self.compound_ids.get(components) {
             return Ok(*key);
         }
-        if self.compound_ids.len() >= max_derived_patterns() {
-            return Err(compound_limit(CompoundLimitExceeded));
+        let limit = max_derived_patterns();
+        if self.compound_ids.len() >= limit {
+            return Err(compound_limit(CompoundLimitExceeded::Patterns(limit)));
         }
         let component_names = components
             .iter()
@@ -383,7 +384,7 @@ impl PatternCatalog {
         }
         let source_category = source_categories.join(" ＋ ");
         let category = match self.compounds {
-            Compounds::Derive(CompoundCategory::SourceCategories)
+            Compounds::Derive(CompoundCategory::SourceCategories, _)
                 if !source_category.is_empty() =>
             {
                 source_category.clone()
@@ -896,7 +897,11 @@ impl SnapshotSink {
                 Ok((key, matched.start, matched.end))
             })
             .collect::<Result<Vec<_>, ExecutionError>>()?;
-        let derived = contiguous_chains(&component_matches).map_err(compound_limit)?;
+        let derived = contiguous_chains(
+            &component_matches,
+            self.meta.run_options.compounds.max_length(),
+        )
+        .map_err(compound_limit)?;
         // Policy trims can reorder spans. Derive first so in_chain still
         // indexes the input records, then order the coincidence lookup.
         if !derived.chains.is_empty() {
@@ -1724,7 +1729,7 @@ mod tests {
                 }),
                 RunOptions {
                     compounds: if derive_compounds {
-                        Compounds::Derive(CompoundCategory::Compound)
+                        Compounds::Derive(CompoundCategory::Compound, Default::default())
                     } else {
                         Compounds::Off
                     },
@@ -1811,7 +1816,7 @@ mod tests {
             vec![("p".into(), Box::default()), ("q".into(), Box::default())],
             SectionScanState::Building(Box::new(builder)),
             RunOptions {
-                compounds: Compounds::Derive(CompoundCategory::Compound),
+                compounds: Compounds::Derive(CompoundCategory::Compound, Default::default()),
                 ..RunOptions::default()
             },
         )
@@ -1916,7 +1921,7 @@ mod tests {
             ],
             SectionScanState::Building(Box::new(builder)),
             RunOptions {
-                compounds: Compounds::Derive(CompoundCategory::Compound),
+                compounds: Compounds::Derive(CompoundCategory::Compound, Default::default()),
                 ..RunOptions::default()
             },
         )
@@ -2005,7 +2010,7 @@ mod tests {
                 patterns: 3,
             }),
             RunOptions {
-                compounds: Compounds::Derive(CompoundCategory::Compound),
+                compounds: Compounds::Derive(CompoundCategory::Compound, Default::default()),
                 ..RunOptions::default()
             },
         )
@@ -2098,7 +2103,7 @@ mod tests {
             patterns(),
             unavailable(),
             RunOptions {
-                compounds: Compounds::Derive(CompoundCategory::Compound),
+                compounds: Compounds::Derive(CompoundCategory::Compound, Default::default()),
                 ..RunOptions::default()
             },
         )
@@ -2189,7 +2194,7 @@ mod tests {
                 }),
                 RunOptions {
                     compounds: if derive_compounds {
-                        Compounds::Derive(CompoundCategory::Compound)
+                        Compounds::Derive(CompoundCategory::Compound, Default::default())
                     } else {
                         Compounds::Off
                     },
@@ -2223,7 +2228,10 @@ mod tests {
                         .iter()
                         .map(|m| (sink.catalog.pattern_ids[m.pattern.as_str()], m.start, m.end))
                         .collect::<Vec<_>>();
-                    for chain in contiguous_chains(&component_matches).unwrap().chains {
+                    for chain in contiguous_chains(&component_matches, usize::MAX)
+                        .unwrap()
+                        .chains
+                    {
                         let name = sink.patterns()
                             [sink.catalog.compound_ids[&chain.components].index()]
                         .name
@@ -2387,7 +2395,10 @@ mod tests {
                 patterns: 2,
             }),
             RunOptions {
-                compounds: Compounds::Derive(CompoundCategory::SourceCategories),
+                compounds: Compounds::Derive(
+                    CompoundCategory::SourceCategories,
+                    Default::default(),
+                ),
                 ..RunOptions::default()
             },
         )
@@ -2512,7 +2523,7 @@ mod tests {
                 patterns: 0,
             }),
             RunOptions {
-                compounds: Compounds::Derive(CompoundCategory::Compound),
+                compounds: Compounds::Derive(CompoundCategory::Compound, Default::default()),
                 ..RunOptions::default()
             },
         )
@@ -2556,7 +2567,9 @@ mod tests {
 
     #[test]
     fn deriving_compounds_fails_a_run_registering_too_many_derived_patterns() {
-        let names = (0..65).map(|index| format!("p{index}")).collect::<Vec<_>>();
+        let names = (0..129)
+            .map(|index| format!("p{index}"))
+            .collect::<Vec<_>>();
         let mut sink = compound_sink(&names);
         let sentence = vec![TokenInfo::default().with_orth("語"); 2];
         let mut ordinal = 0;
@@ -2571,7 +2584,7 @@ mod tests {
                 ordinal += 1;
             }
         }
-        let error = failure.expect("65 × 65 distinct pairs exceed the derived-pattern limit");
+        let error = failure.expect("129 × 129 distinct pairs exceed the derived-pattern limit");
         assert!(error.to_string().contains("Derive compounds"), "{error}");
         assert_eq!(
             sink.patterns().len(),
@@ -2615,7 +2628,7 @@ mod tests {
                     .collect(),
                 SectionScanState::Building(Box::new(sections)),
                 RunOptions {
-                    compounds: Compounds::Derive(CompoundCategory::Compound),
+                    compounds: Compounds::Derive(CompoundCategory::Compound, Default::default()),
                     ..RunOptions::default()
                 },
             )

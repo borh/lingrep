@@ -406,7 +406,17 @@ Sampling is allowed. Omit `--limit` and `--retain`.
 For counts of several endings per sentence, see
 [Python observation tables](python-guide.md#count-features-in-each-unit).
 
-### Open Analysis tools without compound derivation
+### Choose compound length in Analysis tools
+
+Under **Run options**, enable **Derive compounds**. Choose **Pairs** to find
+every pair of adjacent matches or **Pairs and triples** to include three-part
+chains. **All lengths** includes every longer chain in the sentence too.
+With two definitions matching every token, a 30-token sentence alone has
+over a billion full-length combinations. Start with pairs for dense catalogs.
+
+The server stops the run if it exceeds 16,384 distinct compound patterns or
+the 128 MiB chain budget for one sentence. Shorten the chains or narrow the
+catalog before retrying.
 
 If an Analysis tools run reaches the compound limit, pass `--no-compounds` to
 `ling summarize` or `ling matches` when using `--serve` or `--link`. The page

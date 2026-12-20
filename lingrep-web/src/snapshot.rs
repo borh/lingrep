@@ -32,18 +32,36 @@ pub enum CompoundCategory {
     SourceCategories,
 }
 
-/// Whether a run derives a compound pattern from every chain of adjacent
-/// matches, and which category a derived compound carries.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub enum CompoundLength {
+    #[serde(rename = "2")]
+    Pairs,
+    #[serde(rename = "3")]
+    ThroughThree,
+    #[default]
+    #[serde(rename = "all")]
+    All,
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Compounds {
     #[default]
     Off,
-    Derive(CompoundCategory),
+    Derive(CompoundCategory, CompoundLength),
 }
 
 impl Compounds {
     pub fn derived(self) -> bool {
-        matches!(self, Self::Derive(_))
+        !matches!(self, Self::Off)
+    }
+
+    pub(crate) fn max_length(self) -> usize {
+        match self {
+            Self::Off => 0,
+            Self::Derive(_, CompoundLength::Pairs) => 2,
+            Self::Derive(_, CompoundLength::ThroughThree) => 3,
+            Self::Derive(_, CompoundLength::All) => usize::MAX,
+        }
     }
 }
 

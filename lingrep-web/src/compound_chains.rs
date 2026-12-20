@@ -292,7 +292,7 @@ mod tests {
             named_groups: Default::default(),
             run_options: RunOptions {
                 compounds: if derive_compounds {
-                    Compounds::Derive(CompoundCategory::Compound)
+                    Compounds::Derive(CompoundCategory::Compound, Default::default())
                 } else {
                     Compounds::Off
                 },

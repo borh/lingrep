@@ -68,7 +68,6 @@ EXPECTED_FILE = Path(__file__).resolve().with_name("student-scenario.expected.js
 EXPECTED = json.loads(EXPECTED_FILE.read_text(encoding="utf-8"))
 QUESTION_CORPUS = "natsume"
 QUESTION_PATTERN = "npv_adjacent"
-COMPOUND_LIMIT_MESSAGES = ["Derive compounds", "The server could not store all matches"]
 STREAM_DEADLINE_SECONDS = 300
 
 
@@ -249,6 +248,7 @@ def workbench_search(server, workbench, corpus, derive_compounds):
             "pattern": CATALOG,
             "corpus": corpus,
             "derive_compounds": "true" if derive_compounds else "false",
+            "compound_length": "2",
         }
     ).encode()
     server.read(f"/api/search/{workbench}", form)
@@ -315,15 +315,18 @@ def question_run(server):
 
 
 def workbench_compounds(server):
-    started = step("6. Analysis tools search of the catalog with compound derivation (d=1)")
-    for corpus in EXPECTED:
+    started = step("6. Analysis tools search of the catalog with adjacent pairs")
+    for corpus, expected in EXPECTED.items():
         name, body = workbench_search(server, f"compounds-{corpus}", corpus, True)
-        limited = name == "error" and any(message in body for message in COMPOUND_LIMIT_MESSAGES)
-        print(f"    {corpus}: {'result_limit' if limited else name}", flush=True)
         check(
-            name == "result" or limited,
+            name == "result",
             f"{corpus}: compound search ended with {name}: {re.sub(r'<[^>]+>', ' ', body)[:500]}",
         )
+        # Both definitions match every token, so each sentence loses exactly one boundary.
+        pairs = expected["tokens"] - expected["sentences"]
+        totals = re.findall(r'data-exact-total="([0-9]+)"', body)
+        check(totals.count(str(pairs)) == 4, f"{corpus}: expected four pos/tags pairs with {pairs} matches each, got {totals}")
+        print(f"    {corpus}: {pairs} adjacent positions", flush=True)
     done(started)
 
 

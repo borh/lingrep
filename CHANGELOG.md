@@ -107,6 +107,12 @@ instructions and known advisories for optional analyzers.
 
 ### Changed
 
+- **Derive compounds** starts with adjacent pairs in new searches. Select
+  **Pairs and triples** or **All lengths** for longer chains. Existing links
+  keep their original behavior. A search can now produce 16,384 distinct
+  compounds, up from 4,096.
+- Temporary result indexes share up to 8 GiB of disk by default. Set
+  `--result-storage-mib 2048` to keep the previous 2 GiB limit.
 - Text output from `ling matches` shows graph bindings above each match.
   Use JSON or `--tsv --evidence` for scripts that need these bindings.
 - Matching and mining each allow up to 4 billion work steps per sentence.

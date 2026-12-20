@@ -32,6 +32,8 @@ pub struct SearchForm {
     #[serde(default)]
     pub compound_category: Option<String>,
     #[serde(default)]
+    pub compound_length: Option<crate::snapshot::CompoundLength>,
+    #[serde(default)]
     pub document_reach: Option<bool>,
     pub policy_drops: Option<bool>,
     #[serde(default)]
@@ -107,10 +109,15 @@ pub async fn search(
         );
     };
     slot.runtime.start_or_observe().await;
-    let compounds = match (form.derive_compounds, form.compound_category.as_deref()) {
-        (Some(true), Some("source")) => Compounds::Derive(CompoundCategory::SourceCategories),
-        (Some(true), _) => Compounds::Derive(CompoundCategory::Compound),
-        (None | Some(false), _) => Compounds::Off,
+    let compounds = if form.derive_compounds == Some(true) {
+        let category = if form.compound_category.as_deref() == Some("source") {
+            CompoundCategory::SourceCategories
+        } else {
+            CompoundCategory::Compound
+        };
+        Compounds::Derive(category, form.compound_length.unwrap_or_default())
+    } else {
+        Compounds::Off
     };
     if let Err(error) = store
         .coordinators

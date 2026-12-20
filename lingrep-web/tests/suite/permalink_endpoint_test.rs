@@ -428,6 +428,7 @@ async fn a_link_carries_the_run_options_the_sender_changed() {
             ("pattern", SEEDED),
             ("derive_compounds", "false"),
             ("compound_category", "source"),
+            ("compound_length", "3"),
             ("document_reach", "false"),
             ("overlaps", "keep"),
         ],
@@ -437,13 +438,14 @@ async fn a_link_carries_the_run_options_the_sender_changed() {
     let path = body["path"].as_str().unwrap();
     let plain =
         lingrep_web::permalink::encode_query_only(SEEDED, "default", Some(&digest), None).unwrap();
-    assert_eq!(path, format!("{plain}&d=0&g=source&n=0&o=keep"));
+    assert_eq!(path, format!("{plain}&d=0&g=source&l=3&n=0&o=keep"));
 
     let (status, html) = get_index(store, &format!("/{path}")).await;
     assert_eq!(status, StatusCode::OK);
     assert!(html.contains("data-autorun"));
     assert!(html.contains(DERIVE_UNCHECKED), "{html}");
     assert!(html.contains(REACH_UNCHECKED), "{html}");
+    assert!(html.contains(r#"<option value="3" selected"#));
     assert!(html.contains(SOURCE_SELECTED), "{html}");
     assert!(html.contains(r#"<option value="keep" selected"#), "{html}");
     assert!(!html.contains(DERIVE_CHECKED) && !html.contains(REACH_CHECKED));

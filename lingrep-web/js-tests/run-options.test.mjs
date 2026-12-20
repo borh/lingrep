@@ -11,8 +11,8 @@ test("the summary only lists changes from the default run", () => {
     "editor.run_options_retained(1000)",
   );
   assert.equal(
-    runOptionsSummary({ retained: "50", deriveCompounds: true, documentReach: false, policyDrops: true, overlaps: "longest" }, translate),
-    "editor.run_options_retained(50) · editor.derive_compounds · editor.no_document_reach · editor.policy_drops · editor.overlaps_longest",
+    runOptionsSummary({ retained: "50", deriveCompounds: true, compoundLength: "2", documentReach: false, policyDrops: true, overlaps: "longest" }, translate),
+    "editor.run_options_retained(50) · editor.compound_pairs · editor.no_document_reach · editor.policy_drops · editor.overlaps_longest",
   );
   assert.equal(
     runOptionsSummary({ retained: "50", deriveCompounds: false, documentReach: true, overlaps: "keep" }, translate),

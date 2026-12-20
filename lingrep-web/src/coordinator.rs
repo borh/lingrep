@@ -1622,8 +1622,9 @@ mod tests {
 
     #[test]
     fn compound_limit_failure_is_a_result_limit_naming_the_option() {
-        let error =
-            ExecutionError::SinkLimit(crate::derived_patterns::CompoundLimitExceeded.to_string());
+        let error = ExecutionError::SinkLimit(
+            crate::derived_patterns::CompoundLimitExceeded::Sentence.to_string(),
+        );
         let failure = classify_execution_error(&error);
         assert_eq!(failure.category, ErrorCategory::ResultLimit);
         assert!(failure.message.contains("Derive compounds"));
@@ -1853,7 +1854,10 @@ mod tests {
         let (progress_tx, _) = watch::channel(None::<ScanProgress>);
         let request = RevisionRequest {
             run_options: RunOptions {
-                compounds: Compounds::Derive(CompoundCategory::SourceCategories),
+                compounds: Compounds::Derive(
+                    CompoundCategory::SourceCategories,
+                    Default::default(),
+                ),
                 policy_drops: false,
                 document_reach: true,
                 overlaps: Overlaps::Keep,
@@ -1902,7 +1906,7 @@ mod tests {
         let (progress_tx, _) = watch::channel(None::<ScanProgress>);
         let request = RevisionRequest {
             run_options: RunOptions {
-                compounds: Compounds::Derive(CompoundCategory::Compound),
+                compounds: Compounds::Derive(CompoundCategory::Compound, Default::default()),
                 ..RunOptions::default()
             },
             ..RevisionRequest::default()

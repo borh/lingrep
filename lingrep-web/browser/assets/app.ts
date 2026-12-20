@@ -20,10 +20,11 @@ export function matchTotal(counts: readonly string[]) {
     return counts.reduce((total, count) => total + BigInt(count), 0n);
 }
 
-export function runOptionsSummary({ retained, deriveCompounds, documentReach, policyDrops, overlaps }: RunOptions, translate: typeof t) {
+export function runOptionsSummary({ retained, deriveCompounds, compoundLength, documentReach, policyDrops, overlaps }: RunOptions, translate: typeof t) {
     return [
         retained && retained !== "0" && translate("editor.run_options_retained", { n: retained }),
-        deriveCompounds && translate("editor.derive_compounds"),
+        deriveCompounds && translate(compoundLength === "2" ? "editor.compound_pairs"
+            : compoundLength === "3" ? "editor.compound_three" : "editor.derive_compounds"),
         documentReach === false && translate("editor.no_document_reach"),
         policyDrops && translate("editor.policy_drops"),
         overlaps === "keep" && translate("editor.overlaps_keep"),
@@ -69,6 +70,7 @@ export function permalinkRequestBody(pattern: string, corpus?: string, retained?
     if (corpus) params.set("corpus", corpus);
     if (retained && retained !== "0") params.set("retained", retained);
     if (runOptions?.deriveCompounds === false) params.set("derive_compounds", "false");
+    if (runOptions?.compoundLength && runOptions.compoundLength !== "all") params.set("compound_length", runOptions.compoundLength);
     if (runOptions?.compoundCategory === "source") params.set("compound_category", "source");
     if (runOptions?.documentReach === false) params.set("document_reach", "false");
     if (runOptions?.policyDrops) params.set("policy_drops", "true");
@@ -81,6 +83,7 @@ function runOptionsOfForm(form: HTMLFormElement | null) {
     return {
         retained: form?.querySelector<HTMLSelectElement>("select[name=retained]")?.value,
         deriveCompounds: form?.querySelector<HTMLInputElement>("input[name=derive_compounds]")?.checked,
+        compoundLength: form?.querySelector<HTMLSelectElement>("select[name=compound_length]")?.value,
         compoundCategory: form?.querySelector<HTMLSelectElement>("select[name=compound_category]")?.value,
         documentReach: form?.querySelector<HTMLInputElement>("input[name=document_reach]")?.checked,
         policyDrops: form?.querySelector<HTMLInputElement>("input[name=policy_drops]")?.checked,
@@ -218,7 +221,7 @@ if (typeof document !== "undefined") {
             const overlaps = params.get("overlaps");
             if (overlaps !== null) view.set("overlaps", overlaps);
             destination.hash = view.toString();
-            for (const key of ["overlaps", "policy_drops", "document_reach", "compound_category"]) params.delete(key);
+            for (const key of ["overlaps", "policy_drops", "document_reach", "compound_length", "compound_category"]) params.delete(key);
         }
         event.preventDefault();
         if (status) status.textContent = t("editor.creating_link");

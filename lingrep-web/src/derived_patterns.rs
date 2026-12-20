@@ -29,17 +29,23 @@ pub(crate) fn compound_name(names: &[&str], exists: impl Fn(&str) -> bool) -> St
 
 const MAX_SENTENCE_CHAIN_BYTES: usize = 128 * 1024 * 1024;
 
-pub(crate) const MAX_DERIVED_PATTERNS: usize = 4096;
+pub(crate) const MAX_DERIVED_PATTERNS: usize = 16_384;
 
 pub(crate) fn max_derived_patterns() -> usize {
     ScaleKnob::CompoundPatterns.or(MAX_DERIVED_PATTERNS)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error(
-    "Too many compound matches or patterns. Turn off \"Derive compounds\" (複合項目を生成) or search fewer definitions, then search again."
-)]
-pub(crate) struct CompoundLimitExceeded;
+pub(crate) enum CompoundLimitExceeded {
+    #[error(
+        "One sentence exceeds the compound chain budget. Choose shorter chains under \"Derive compounds\" (複合項目を生成) or search fewer definitions."
+    )]
+    Sentence,
+    #[error(
+        "This search exceeds the limit of {0} distinct compounds. Choose shorter chains under \"Derive compounds\" (複合項目を生成) or search fewer definitions."
+    )]
+    Patterns(usize),
+}
 
 fn chain_bytes(components: usize) -> usize {
     // Charge two copies per attempted path, including duplicates.
@@ -108,12 +114,13 @@ pub(crate) struct ContiguousChains {
     pub(crate) in_chain: Vec<bool>,
 }
 
-/// Enumerates every contiguous path through the base matches in one sentence.
+/// Enumerates contiguous paths up to the requested length in one sentence.
 /// A derived item is identified by its ordered component keys and full span.
 ///
 /// Fails once the enumeration would hold more than its byte budget.
 pub(crate) fn contiguous_chains(
     matches: &[(PatternKey, usize, usize)],
+    max_length: usize,
 ) -> Result<ContiguousChains, CompoundLimitExceeded> {
     let mut output = ContiguousChains {
         chains: IndexSet::new(),
@@ -137,8 +144,8 @@ pub(crate) fn contiguous_chains(
             extend(
                 matches,
                 &starts,
-                start,
-                end,
+                start..end,
+                max_length,
                 &mut path,
                 &mut budget,
                 &mut output,
@@ -170,12 +177,13 @@ pub mod held_chains {
 fn extend(
     matches: &[(PatternKey, usize, usize)],
     starts: &HashMap<usize, Vec<usize>>,
-    start: usize,
-    end: usize,
+    span: std::ops::Range<usize>,
+    max_length: usize,
     path: &mut Vec<(usize, PatternKey)>,
     budget: &mut usize,
     output: &mut ContiguousChains,
 ) -> Result<(), CompoundLimitExceeded> {
+    let std::ops::Range { start, end } = span;
     // Every adjacent pair is visited as a two-match path, including pairs
     // whose component keys and span collapse to the same displayed compound.
     if let [(left, _), (right, _)] = path.as_slice() {
@@ -188,12 +196,15 @@ fn extend(
     if path.len() >= 2 {
         *budget = budget
             .checked_sub(chain_bytes(path.len()))
-            .ok_or(CompoundLimitExceeded)?;
+            .ok_or(CompoundLimitExceeded::Sentence)?;
         output.chains.insert(DerivedMatch {
             components: path.iter().map(|(_, key)| *key).collect(),
             start,
             end,
         });
+    }
+    if path.len() >= max_length {
+        return Ok(());
     }
     for &index in starts.get(&end).into_iter().flatten() {
         let (key, _, next_end) = matches[index];
@@ -201,7 +212,15 @@ fn extend(
             continue;
         }
         path.push((index, key));
-        extend(matches, starts, start, next_end, path, budget, output)?;
+        extend(
+            matches,
+            starts,
+            start..next_end,
+            max_length,
+            path,
+            budget,
+            output,
+        )?;
         path.pop();
     }
     Ok(())
@@ -216,13 +235,32 @@ mod tests {
     }
 
     #[test]
+    fn bounded_chains_cover_every_start_even_when_every_token_has_two_labels() {
+        let matches = (0..30)
+            .flat_map(|i| [(key(0), i, i + 1), (key(1), i, i + 1)])
+            .collect::<Vec<_>>();
+        for (length, expected) in [(2, 29 * 4), (3, 29 * 4 + 28 * 8)] {
+            let result = contiguous_chains(&matches, length).unwrap();
+            assert_eq!(result.chains.len(), expected);
+            assert!(result.in_chain.iter().all(|&included| included));
+            for chain in result.chains {
+                assert_eq!(chain.end - chain.start, chain.components.len());
+                assert!((2..=length).contains(&chain.components.len()));
+            }
+        }
+    }
+
+    #[test]
     fn paths_with_the_same_compound_identity_mark_every_component() {
-        let chains = contiguous_chains(&[
-            (key(0), 0, 1),
-            (key(0), 0, 2),
-            (key(1), 1, 3),
-            (key(1), 2, 3),
-        ])
+        let chains = contiguous_chains(
+            &[
+                (key(0), 0, 1),
+                (key(0), 0, 2),
+                (key(1), 1, 3),
+                (key(1), 2, 3),
+            ],
+            usize::MAX,
+        )
         .unwrap();
         assert_eq!(chains.chains.len(), 1);
         assert_eq!(chains.in_chain, [true, true, true, true]);
@@ -230,12 +268,15 @@ mod tests {
 
     #[test]
     fn enumerates_every_contiguous_chain_without_crossing_gaps() {
-        let derived = contiguous_chains(&[
-            (key(0), 0, 2),
-            (key(1), 2, 3),
-            (key(2), 3, 5),
-            (key(3), 6, 7),
-        ])
+        let derived = contiguous_chains(
+            &[
+                (key(0), 0, 2),
+                (key(1), 2, 3),
+                (key(2), 3, 5),
+                (key(3), 6, 7),
+            ],
+            usize::MAX,
+        )
         .unwrap();
         assert_eq!(
             derived.in_chain,
@@ -274,16 +315,19 @@ mod tests {
             .flat_map(|i| [(key(0), i, i + 1), (key(1), i, i + 1)])
             .collect::<Vec<_>>();
         for _ in 0..64 {
-            let derived = contiguous_chains(std::hint::black_box(&matches)).unwrap();
+            let derived = contiguous_chains(std::hint::black_box(&matches), usize::MAX).unwrap();
             assert_eq!(derived.chains.len(), 16_332);
         }
     }
 
     #[test]
     fn overlapping_alternatives_produce_distinct_component_sequences() {
-        let chains = contiguous_chains(&[(key(0), 0, 1), (key(1), 0, 1), (key(2), 1, 2)])
-            .unwrap()
-            .chains;
+        let chains = contiguous_chains(
+            &[(key(0), 0, 1), (key(1), 0, 1), (key(2), 1, 2)],
+            usize::MAX,
+        )
+        .unwrap()
+        .chains;
         assert_eq!(chains.len(), 2);
         assert!(chains.iter().any(|chain| {
             chain.components == [key(0), key(2)] && chain.start == 0 && chain.end == 2

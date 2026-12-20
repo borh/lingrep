@@ -33,6 +33,8 @@ struct PermalinkForm {
     #[serde(default)]
     compound_category: Option<String>,
     #[serde(default)]
+    compound_length: crate::snapshot::CompoundLength,
+    #[serde(default)]
     document_reach: Option<bool>,
     #[serde(default)]
     policy_drops: Option<bool>,
@@ -100,6 +102,11 @@ async fn create_permalink(
             }
             if form.compound_category.as_deref() == Some("source") {
                 path.push_str("&g=source");
+            }
+            match form.compound_length {
+                crate::snapshot::CompoundLength::Pairs => path.push_str("&l=2"),
+                crate::snapshot::CompoundLength::ThroughThree => path.push_str("&l=3"),
+                crate::snapshot::CompoundLength::All => {}
             }
             if form.document_reach == Some(false) {
                 path.push_str("&n=0");

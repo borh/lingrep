@@ -136,7 +136,7 @@ impl MatchSink for ExportSink<'_> {
             for matched in matches {
                 spans.push((self.pattern_key(matched)?, matched.start, matched.end));
             }
-            let chains = contiguous_chains(&spans)
+            let chains = contiguous_chains(&spans, self.compounds.max_length())
                 .map_err(|error| ExecutionError::SinkLimit(error.to_string()))?
                 .chains;
             for chain in chains {
@@ -176,7 +176,10 @@ mod tests {
     use compact_str::CompactString;
     use lingrep_core::token_match::TokenInfo;
 
-    const DERIVE: Compounds = Compounds::Derive(crate::snapshot::CompoundCategory::Compound);
+    const DERIVE: Compounds = Compounds::Derive(
+        crate::snapshot::CompoundCategory::Compound,
+        crate::snapshot::CompoundLength::All,
+    );
 
     fn compound(descriptor: &mut PatternDescriptor, components: &[usize]) {
         descriptor.origin = crate::snapshot::PatternOrigin::Compound {
@@ -308,22 +311,26 @@ mod tests {
         compound(&mut catalog[3], &[1, 2]);
         compound(&mut catalog[4], &[0, 1]);
         compound(&mut catalog[5], &[0, 1, 2]);
-        let mut sink = ExportSink::new(&catalog, 100, 20, 1_024, DERIVE);
+        use crate::snapshot::{CompoundCategory, CompoundLength};
         let sentence = vec![tok("甲"), tok("乙"), tok("丙")];
-        sink.push(
-            &location(0),
-            &sentence,
-            &[m("a", 0, 1), m("b", 1, 2), m("c", 2, 3)],
-        )
-        .unwrap();
-        let data = sink.finish();
-        assert_eq!(data.exact_matches, 6);
-        assert_eq!(data.patterns.len(), 6);
-        for (pattern, expected) in data.patterns[3..].iter().zip(["乙丙", "甲乙", "甲乙丙"])
-        {
-            assert_eq!(pattern.exact_matches, 1);
-            assert_eq!(pattern.rows.len(), 1);
-            assert_eq!(pattern.rows[0].key, expected);
+        let pairs = Compounds::Derive(CompoundCategory::Compound, CompoundLength::Pairs);
+        for (mode, count) in [(pairs, 5), (DERIVE, 6)] {
+            let mut sink = ExportSink::new(&catalog[..count], 100, 20, 1_024, mode);
+            sink.push(
+                &location(0),
+                &sentence,
+                &[m("a", 0, 1), m("b", 1, 2), m("c", 2, 3)],
+            )
+            .unwrap();
+            let data = sink.finish();
+            assert_eq!(data.exact_matches, count as u64);
+            assert_eq!(data.patterns.len(), count);
+            for (pattern, expected) in data.patterns[3..].iter().zip(["乙丙", "甲乙", "甲乙丙"])
+            {
+                assert_eq!(pattern.exact_matches, 1);
+                assert_eq!(pattern.rows.len(), 1);
+                assert_eq!(pattern.rows[0].key, expected);
+            }
         }
     }
 

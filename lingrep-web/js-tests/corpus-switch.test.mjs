@@ -144,7 +144,8 @@ test("copying before a cold corpus supplies its vocabulary retains the destinati
 });
 
 test("a link request carries only the run options changed from the page defaults", () => {
-  const withOptions = (derive, category, reach) => form({
+  const withOptions = (derive, category, reach, length = "all") => form({
+    "select[name=compound_length]": { value: length },
     "#corpus-pattern": { value: "p := []." },
     "input[name=corpus]": { value: "sci" },
     "input[name=derive_compounds]": { checked: derive },
@@ -152,8 +153,8 @@ test("a link request carries only the run options changed from the page defaults
     "input[name=document_reach]": { checked: reach },
   });
   assert.equal(
-    permalinkRequestForForm(withOptions(true, "compound", true)).body,
-    "pattern=p+%3A%3D+%5B%5D.&corpus=sci",
+    permalinkRequestForForm(withOptions(true, "compound", true, "3")).body,
+    "pattern=p+%3A%3D+%5B%5D.&corpus=sci&compound_length=3",
   );
   assert.equal(
     permalinkRequestForForm(withOptions(false, "source", false)).body,

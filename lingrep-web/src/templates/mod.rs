@@ -6,7 +6,7 @@ use crate::inspection::{CaptureInspection, CompositionItem, TokenInspection};
 use crate::revision_status::{RevisionStatus, RevisionStatusKind};
 use crate::sample::{ClaimFailureKind, SampleBinding, SampleClaims, WhyNotOutcome, WhyNotStopKind};
 use crate::sample_view::{LaneCell, SampleNotice, SampleView};
-use crate::snapshot::CompoundCategory;
+use crate::snapshot::{CompoundCategory, CompoundLength};
 
 /// An Askama-rendered HTML fragment that is already escaped at its boundaries.
 ///
@@ -28,13 +28,14 @@ impl std::fmt::Display for TrustedFragmentHtml {
     }
 }
 
-/// Shared links set these Analysis tools options with `d`, `g`, `n`, `p`, and
+/// Shared links set these Analysis tools options with `d`, `g`, `l`, `n`, `p`, and
 /// `o`; `compound_category` is retained when `derive_compounds` is false.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RunControls {
     pub policy_drops: bool,
     pub derive_compounds: bool,
     pub compound_category: CompoundCategory,
+    pub compound_length: CompoundLength,
     pub document_reach: bool,
     pub overlaps: Overlaps,
 }
@@ -45,6 +46,7 @@ impl Default for RunControls {
             derive_compounds: false,
             policy_drops: false,
             compound_category: CompoundCategory::Compound,
+            compound_length: CompoundLength::Pairs,
             document_reach: true,
             overlaps: Overlaps::Catalog,
         }

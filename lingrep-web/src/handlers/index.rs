@@ -1,3 +1,4 @@
+use crate::snapshot::CompoundLength;
 use askama::Template;
 use axum::{
     Router,
@@ -83,6 +84,7 @@ fn parse_wire(raw: &str) -> Option<WireParams<'_>> {
     let mut search_scope = None;
     let mut derive_compounds = None;
     let mut compound_category = None;
+    let mut compound_length = None;
     let mut document_reach = None;
     let mut policy_drops = None;
     let mut overlaps = None;
@@ -98,6 +100,7 @@ fn parse_wire(raw: &str) -> Option<WireParams<'_>> {
             "s" => &mut search_scope,
             "d" => &mut derive_compounds,
             "g" => &mut compound_category,
+            "l" => &mut compound_length,
             "n" => &mut document_reach,
             "p" => &mut policy_drops,
             "o" => &mut overlaps,
@@ -137,6 +140,12 @@ fn parse_wire(raw: &str) -> Option<WireParams<'_>> {
     };
     let run_controls = RunControls {
         derive_compounds: !changed(derive_compounds, "0")?,
+        compound_length: match compound_length {
+            None => CompoundLength::All,
+            Some("2") => CompoundLength::Pairs,
+            Some("3") => CompoundLength::ThroughThree,
+            _ => return None,
+        },
         compound_category: if changed(compound_category, "source")? {
             CompoundCategory::SourceCategories
         } else {
@@ -330,6 +339,7 @@ async fn question_page(
             .is_none_or(crate::search_scope::SearchScope::selects_every_section);
         if params.run_controls.policy_drops
             || !params.run_controls.document_reach
+            || params.run_controls.compound_length != CompoundLength::All
             || params.run_controls.compound_category != CompoundCategory::Compound
             || params.run_controls.overlaps != Overlaps::Catalog
             || !scope_supported
@@ -734,18 +744,20 @@ mod tests {
             RunControls {
                 policy_drops: false,
                 derive_compounds: true,
+                compound_length: CompoundLength::All,
                 compound_category: CompoundCategory::Compound,
                 document_reach: true,
                 overlaps: Overlaps::Catalog,
             }
         );
         assert_eq!(
-            parse_wire("v=1&q=AAAA&k=sci&d=0&g=source&n=0&o=keep")
+            parse_wire("v=1&q=AAAA&k=sci&d=0&g=source&n=0&o=keep&l=2")
                 .unwrap()
                 .run_controls,
             RunControls {
                 policy_drops: false,
                 derive_compounds: false,
+                compound_length: CompoundLength::Pairs,
                 compound_category: CompoundCategory::SourceCategories,
                 document_reach: false,
                 overlaps: Overlaps::Keep,
@@ -754,6 +766,7 @@ mod tests {
         for bad in [
             "d=1",
             "d=false",
+            "l=1",
             "g=compound",
             "n=1",
             "d=0&d=0",
