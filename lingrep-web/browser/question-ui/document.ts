@@ -34,6 +34,34 @@ export function numberDragDelta(distance: number,step=1,precise=false): number {
   const steps=Math.trunc(distance/8);
   return Math.sign(steps)*Math.min(Number.MAX_SAFE_INTEGER,Math.round(precise||Math.abs(steps)<=4?Math.abs(steps):4+4*Math.expm1((Math.abs(steps)-4)/4))*step);
 }
+export function dragContext(list:HTMLElement,input:HTMLInputElement){
+  let suppress=false;
+  list.addEventListener('pointerdown',event=>{
+    suppress=false;
+    const edge=(event.target as Element).closest<HTMLElement>('.kwic-row .line-number');
+    if(!edge||event.button!==0||!event.isPrimary||input.disabled)return;
+    event.preventDefault();
+    const start=event.clientX,value=input.valueAsNumber;
+    edge.setPointerCapture(event.pointerId);
+    edge.onpointermove=e=>{
+      if(event.pointerId!==e.pointerId)return;
+      const delta=numberDragDelta(start-e.clientX,1,true);
+      if(!delta&&!suppress)return;
+      suppress=true;
+      const next=Math.max(+input.min,Math.min(+input.max,value+delta));
+      if(next!==input.valueAsNumber){
+        input.value=String(next);input.dispatchEvent(new Event('input',{bubbles:true}));
+      }
+    };
+    edge.onlostpointercapture=()=>{edge.onpointermove=null;};
+  });
+  list.addEventListener('click',event=>{
+    if(suppress&&event.detail&&(event.target as Element).closest('.line-number')){
+      event.preventDefault();event.stopPropagation();suppress=false;
+    }
+  },true);
+}
+
 function paintNumber(input: HTMLInputElement){input.style.width=`${Math.max(2,String(input.value||input.placeholder).length)+.8}ch`;}
 function clampNumber(input: HTMLInputElement,commit=true){
   if(input.value!==''&&Number.isFinite(input.valueAsNumber))input.value=String(Math.max(commit&&input.min!==''?Number(input.min):-Number.MAX_SAFE_INTEGER,Math.min(input.max!==''?Number(input.max):Number.MAX_SAFE_INTEGER,input.valueAsNumber)));
@@ -41,6 +69,7 @@ function clampNumber(input: HTMLInputElement,commit=true){
 }
 /** Says in #reading-clamp when `input` no longer holds the number typed into it, `typed`, because that number lay outside its bounds; a number kept while `typing` clears the note. */
 function announceClamp(input: HTMLInputElement,typed: string,typing: boolean){
+  if(!input.id)return;
   const note=document.querySelector('#reading-clamp');if(!note)return;
   const ja=document.documentElement.lang==='ja',value=input.value,examples=input.id==='line-limit';
   if(typed===value||typed===''){if(typing)note.textContent='';return;}
@@ -115,6 +144,7 @@ export function initMetadata(config: Pick<Configuration,'labels'>, state: Pick<Q
   let after = '';
   let previous: string[] = [];
   let fieldRead: AbortController | undefined;
+  let chartRead:AbortController|undefined;
   let valueRead: AbortController | undefined;
   let valueTimer: ReturnType<typeof setTimeout> | undefined;
   const metadataURL = () => `api/questions/data/${corpus.value}/metadata`;
@@ -149,10 +179,35 @@ export function initMetadata(config: Pick<Configuration,'labels'>, state: Pick<Q
     const active=conditions(getLocale());
     const label=toggle.querySelector('#scope-label');
     if(label)label.textContent=active.length||state.raw?text('selected documents','条件に合う文書'):text('all documents','すべての文書');
-    $('#scope-chips').innerHTML=active.map(([key,description])=>`<button type="button" class="scope-chip" data-field="${esc(key)}">${esc(description)}<span aria-hidden="true"> ×</span></button>`).join('');
-    for(const button of $('#scope-chips').querySelectorAll<HTMLButtonElement>('button'))button.addEventListener('click',()=>{delete state.metadata[button.dataset.field??''];changedScope();if(button.dataset.field===selector.value)loadValues();});
+    const chips=$('#scope-chips');
+    chips.innerHTML=active.map(([key,description])=>`<span class="scope-term"><button type="button" class="scope-chip" data-field="${esc(key)}" aria-controls="metadata-picker">${esc(description)}</button><button type="button" data-remove-field="${esc(key)}" aria-label="${esc(text('Remove ','削除 ')+description)}">×</button></span>`).join('');
+    chips.onclick=event=>{
+      const button=(event.target as Element).closest('button');
+      if(!button)return;
+      const {field,removeField}=button.dataset;
+      if(removeField){
+        delete state.metadata[removeField];
+        changedScope();loadValues();toggle.focus({preventScroll:true});
+      }else if(field){
+        editField(field);
+      }
+    };
     const preview=picker.querySelector('#clause-preview');
     if(preview)preview.textContent=scopeClause(state.metadata,state.raw)||text('All documents','すべての文書');
+  }
+  function editField(key:string,value=''){
+    const field=fields.find(f=>f.key===key);
+    if(!field)return;
+    if(picker.hidden)togglePicker();
+    selector.value=key;queryBox.value=field.numeric?'':value;firstValues();
+    const input=field.numeric?values.querySelector('input'):queryBox;
+    input?.focus();
+    if(field.numeric&&input&&value&&Number.isFinite(+value)){
+      input.max=String(field.max);input.value=value;
+      const upper=$<HTMLInputElement>('[data-bound=max]',values);
+      upper.value=value;
+      input.dispatchEvent(new Event('input'));
+    }
   }
   function renderFields(selected = selector.value) {
     selector.innerHTML = fields.map(f => `<option value="${esc(f.key)}">${esc(label(f.key))} (${f.present.toLocaleString()})</option>`).join('');
@@ -195,8 +250,8 @@ export function initMetadata(config: Pick<Configuration,'labels'>, state: Pick<Q
     }
   }
   function cancelValues() {
+    clearTimeout(valueTimer);chartRead?.abort();
     if (!valueRead) return;
-    clearTimeout(valueTimer);
     valueRead.abort();
     values.replaceChildren();
     finishValues();
@@ -219,6 +274,7 @@ export function initMetadata(config: Pick<Configuration,'labels'>, state: Pick<Q
     }
     const field = fields[selector.selectedIndex];
     if (!field) return;
+    status.textContent="";
     const {key} = field;
     next.disabled = back.disabled = true;
     const condition = state.metadata[key];
@@ -228,18 +284,78 @@ export function initMetadata(config: Pick<Configuration,'labels'>, state: Pick<Q
     $('#metadata-vocabulary').hidden = key !== 'ndc';
     if (field.numeric) return renderRange(field);
     values.setAttribute('aria-busy', 'true');
+    const priorFocus=values.contains(document.activeElement)?(document.activeElement as HTMLElement).dataset.value:null;
     values.inert = true;
     valueRead = new AbortController();
     const {signal} = valueRead;
-    const read = () => readValues(field, signal);
+    const read = () => readValues(field, signal,priorFocus);
     if (debounce) valueTimer = setTimeout(read, 120);
     else void read();
   }
-  function renderRange({key, min, max}: Extract<Field, {numeric:true}>) {
+  function describeDistribution(data:MetadataResult,field:Field){
+    const total=data.documents.toLocaleString(),missing=(data.documents-field.present).toLocaleString();
+    const selected=data.distribution?.selected.toLocaleString();
+    status.textContent=selected==null?text(`Corpus · ${total} documents`,`全 ${total} 文書`):
+      text(`In scope / corpus · ${selected} / ${total} documents`,`条件内 / 全体 · ${selected} / ${total} 文書`);
+    if(field.present<data.documents)status.textContent+=text(` · ${missing} missing this field`,` · 未設定 ${missing} 文書`);
+  }
+  const queryFor=(field:string)=>new URLSearchParams({field,scope:scopeClause(state.metadata,state.raw),locale:getLocale()});
+  function renderRange(field: Extract<Field, {numeric:true}>) {
+    const {key,min,max}=field;
     const condition = state.metadata[key];
     const bounds = condition?.numeric ? condition : {min:'', max:''};
     values.innerHTML=`<div class="range-fields"><span class="number-range"><input type="number" class="number-span" aria-label="${text('Minimum','下限')}" data-bound="min" aria-describedby="metadata-validation" aria-errormessage="metadata-validation" step="1" min="${min}" max="${bounds.max||max}" value="${esc(bounds.min??'')}" placeholder="${min}"><button type="button" class="range-window" role="slider" tabindex="0" aria-label="${text('Move range','範囲を移動')}" aria-valuemin="${min}" aria-valuemax="${max}">–</button><input type="number" class="number-span" aria-label="${text('Maximum','上限')}" data-bound="max" aria-describedby="metadata-validation" aria-errormessage="metadata-validation" step="1" min="${bounds.min||min}" max="${max}" value="${esc(bounds.max??'')}" placeholder="${max}"></span></div>`;
     const lower=$<HTMLInputElement>('[data-bound=min]'),upper=$<HTMLInputElement>('[data-bound=max]'),windowControl=$('.range-window');
+    const chart=document.createElement('div');
+    chart.className='scope-histogram';
+    const scale=document.createElement('div');
+    scale.className='scope-scale';
+    const caption=document.createElement('span');
+    scale.append(String(min),caption,String(max));
+    values.prepend(chart,scale);
+    async function draw(){
+      chartRead?.abort();chartRead=new AbortController();
+      const {signal}=chartRead;
+      try{
+        const data=await request<MetadataResult>(`${metadataURL()}?${queryFor(key)}`,{signal});
+        if(signal.aborted)return;
+        describeDistribution(data,field);
+        const bins=data.distribution?.bins??[],peak=Math.max(1,...bins.map(([n])=>n));
+        chart.replaceChildren(...bins.map(([n,selected],i)=>{
+          const bar=document.createElement('button');
+          const start=min+Math.ceil(i*(max-min+1)/bins.length);
+          const end=Math.min(max,min+Math.ceil((i+1)*(max-min+1)/bins.length)-1);
+          bar.type='button';
+          bar.title=`${start}–${end} · ${selected} / ${n}`;
+          bar.setAttribute('aria-label',bar.title);
+          bar.onpointerenter=bar.onfocus=()=>{caption.textContent=bar.title;};
+          bar.onpointerleave=bar.onblur=()=>{caption.textContent='';};
+          bar.style.setProperty('--all',100*n/peak+'%');
+          bar.style.setProperty('--selected',100*selected/peak+'%');
+          bar.onclick=()=>{lower.value=String(start);upper.value=String(end);updateRange();lower.focus();};
+          return bar;
+        }));
+      }catch(error){if(!signal.aborted)status.textContent=errorMessage(error);}
+    }
+    chart.onpointerdown=event=>{
+      if(event.button!==0||!event.isPrimary||!chart.childElementCount)return;
+      const rect=chart.getBoundingClientRect();
+      const at=(x:number)=>Math.round(min+(max-min)*Math.max(0,Math.min(1,(x-rect.left)/rect.width)));
+      const start=at(event.clientX);
+      let moved=false;
+      chart.onpointermove=e=>{
+        if(e.pointerId!==event.pointerId||!e.buttons||(!moved&&Math.abs(e.clientX-event.clientX)<4))return;
+        moved=true;chart.setPointerCapture(e.pointerId);
+        const end=at(e.clientX);
+        lower.value=String(Math.min(start,end));upper.value=String(Math.max(start,end));
+        updateRange(true);
+      };
+      chart.onpointerup=chart.onpointercancel=()=>{
+        chart.onpointermove=null;
+        if(moved)commitRange();
+      };
+    };
+    void draw();
     function validRange() {
       const valid=lower.checkValidity()&&upper.checkValidity();
       for(const input of [lower,upper])input.setAttribute('aria-invalid',String(!input.checkValidity()));
@@ -249,12 +365,15 @@ export function initMetadata(config: Pick<Configuration,'labels'>, state: Pick<Q
     }
     function updateRange(dragging=false) {
       lower.max=upper.value||String(max);upper.min=lower.value||String(min);
+      paintNumber(lower);paintNumber(upper);
       if(!validRange()){cancelPending?.();return;}
       state.metadata[key]={numeric:true,min:lower.value,max:upper.value};
       describeRange();
       changedScope(!dragging);
+      clearTimeout(valueTimer);chartRead?.abort();
+      if(!dragging)valueTimer=setTimeout(draw,150);
     }
-    function commitRange(){if(validRange())changedScope();}
+    function commitRange(){clearTimeout(valueTimer);if(validRange()){changedScope();void draw();}}
     for(const input of [lower,upper])scrubNumber(input,updateRange,commitRange);
     function describeRange() {
       windowControl.setAttribute('aria-valuenow', lower.value || String(min));
@@ -295,15 +414,17 @@ export function initMetadata(config: Pick<Configuration,'labels'>, state: Pick<Q
     const finish=()=>{if(drag){drag=undefined;commitRange();}};
     windowControl.addEventListener('pointerup',finish);windowControl.addEventListener('pointercancel',finish);windowControl.addEventListener('lostpointercapture',finish);
   }
-  async function readValues(field: Extract<Field, {numeric:false}>, signal: AbortSignal) {
+  async function readValues(field: Extract<Field, {numeric:false}>, signal: AbortSignal, priorFocus?:string|null) {
     const key = field.key;
-    const query=new URLSearchParams({field:key,q:queryBox.value,after,locale:getLocale()});
+    const query=queryFor(key);query.set("q",queryBox.value);query.set("after",after);
     try {
       const data = await request<MetadataResult>(`${metadataURL()}?${query}`, {signal});
       if (signal.aborted) return;
       const condition = state.metadata[key];
       const selected = condition && !condition.numeric ? condition.values : [];
-      values.innerHTML=data.values.map((item,i)=>`<label class="metadata-value"><input type="checkbox" data-value="${i}" ${selected.includes(item.value)?'checked':''} ${typeof item.value==='string'&&!writableText(item.value)?'disabled':''}><span>${esc(item.label)}</span><span class="value-count">${item.documents.toLocaleString()}</span></label>`).join('')||`<p>${text('No matching values.','一致する値がありません。')}</p>`;
+      describeDistribution(data,field);
+      const focused=document.activeElement===document.body?priorFocus:null;
+      values.innerHTML=data.values.map((item,i)=>`<label class="metadata-value"><input type="checkbox" data-value="${i}" ${selected.includes(item.value)?'checked':''} ${typeof item.value==='string'&&!writableText(item.value)?'disabled':''}><span>${esc(item.label)}</span><span class="value-count">${data.distribution?data.distribution.counts[i].toLocaleString()+' / ':''}${item.documents.toLocaleString()}</span></label>`).join('')||`<p>${text('No matching values.','一致する値がありません。')}</p>`;
       for(const input of values.querySelectorAll<HTMLInputElement>('input'))input.addEventListener('change',()=>{
         const stored=state.metadata[key];
         const current=stored&&!stored.numeric?stored:{list:field.list,exclude:exclude.checked,values:[]};
@@ -311,8 +432,10 @@ export function initMetadata(config: Pick<Configuration,'labels'>, state: Pick<Q
         current.labels = {...current.labels, [String(value)]:label};
         current.values = current.values.filter(v => v !== value);
         if(input.checked)current.values.push(value);
-        state.metadata[key]=current;changedScope();
+        state.metadata[key]=current;changedScope();loadValues(true);
       });
+      values.inert=false;
+      if(focused!=null)values.querySelector<HTMLInputElement>(`[data-value="${focused}"]`)?.focus({preventScroll:true});
       next.disabled = !data.next;
       next.onclick = () => { previous.push(after); after = data.next ?? ''; loadValues(); };
       back.disabled = !previous.length;
@@ -352,9 +475,9 @@ export function initMetadata(config: Pick<Configuration,'labels'>, state: Pick<Q
       ...(stored && !stored.numeric ? stored : {list:field.list, values:[]}),
       exclude:exclude.checked,
     };
-    changedScope();
+    changedScope();loadValues();
   });
-  $<HTMLInputElement>('#where').addEventListener('input',()=>changedScope());
+  $<HTMLInputElement>('#where').addEventListener('input',()=>{changedScope();loadValues(true);});
   function clearSelections(){
     state.metadata=Object.create(null);
     state.raw=$<HTMLInputElement>('#where').value;
@@ -371,7 +494,7 @@ export function initMetadata(config: Pick<Configuration,'labels'>, state: Pick<Q
     void loadFields();
   }
   reset();
-  return {reset,togglePicker,clearSelections,where:()=>scopeClause(state.metadata,$<HTMLInputElement>('#where').value),scopeSummary(locale:Locale){
+  return {reset,togglePicker,editField,canEdit:(key:string)=>fields.some(f=>f.key===key),clearSelections,where:()=>scopeClause(state.metadata,$<HTMLInputElement>('#where').value),scopeSummary(locale:Locale){
     const labels=conditions(locale).map(([,description])=>description);
     const raw=$<HTMLInputElement>('#where').value.trim();
     if(raw)labels.push(raw);
@@ -437,7 +560,7 @@ export function initQuestion(config: Configuration, {changed,viewChanged,search,
       viewChanged(field);
     },validateReadingNumbers);
   }
-  return {state,cancelPendingSearch:cancelPending,setLineLimit(visible:boolean,hasLines:boolean){
+  return {state,editField:scope.editField,canEdit:scope.canEdit,cancelPendingSearch:cancelPending,setLineLimit(visible:boolean,hasLines:boolean){
     const label=$('#kwic-line-limit'),input=$<HTMLInputElement>('#line-limit');
     const disabled=!visible||!hasLines;
     if(label.hidden===!visible&&input.disabled===disabled)return;

@@ -2,6 +2,7 @@
 // load dynamically so plain text editing remains available if either fails.
 type Point = {row: number; column: number};
 export interface SyntaxNode {
+  namedDescendantForIndex(index: number): SyntaxNode;
   text: string;
   type: string;
   startIndex: number;

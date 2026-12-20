@@ -321,3 +321,18 @@ body:has(.result-panel) #definition-preview { display: none; }
 .document-body .reading-pager [hidden]{display:none}
 .document-body .reading-metadata{font-size:14px;color:var(--soft)}
 .document-body .reading-sentence{grid-template-columns:minmax(3ch,max-content) minmax(0,1fr);margin:6px 0}
+#difference{border-block:1px solid var(--rule);padding:4px 0;font-variant-numeric:tabular-nums}
+#difference>details:not([open]){display:inline-block}
+#difference pre{overflow:auto;max-height:12rem}
+#difference button,.result-header [data-pin]{border:0;background:none;color:var(--green);padding:2px 6px;min-height:28px}
+#difference button:is(:hover,[aria-pressed=true]),.result-header [data-pin]:hover{background:var(--wash);text-decoration:underline}
+#difference .change{display:block;text-align:start;overflow-wrap:anywhere}
+#difference .changes{max-height:32vh;overflow:auto}
+#experiment{grid-column:1/-1;background:var(--wash);padding:4px 8px;overflow-wrap:anywhere}
+#experiment input[type=text]{max-width:12em}
+#experiment button{color:var(--green);background:transparent;border:0;text-decoration:underline}
+#experiment output{font-variant-numeric:tabular-nums}
+#token-ribbon [data-lx-capture]{outline:2px solid var(--green);outline-offset:1px}
+.kwic-row .line-number{cursor:ew-resize;touch-action:pan-y;user-select:none;border-inline-end:2px solid var(--rule)}
+.kwic-row .line-number:hover{border-inline-end-color:var(--green)}
+.work-dispersion a[href],.work-sample-list .document-match-count[href]{color:var(--green);text-decoration:underline;text-underline-offset:3px}

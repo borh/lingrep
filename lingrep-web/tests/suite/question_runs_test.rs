@@ -1762,3 +1762,38 @@ fn the_page_saves_a_question_file_equal_to_its_v1_record_once_read() {
     assert_eq!(saved.vectors_blake3, Some("a".repeat(64)));
     assert_eq!(saved.presentation.unwrap()["lines"], 20);
 }
+
+#[tokio::test]
+async fn differences_follow_names_and_capture_paths_beyond_the_preview() {
+    let (_fixture, store, identity) = fixture(8);
+    let app = lingrep_web::app_router(store);
+    let id = submit(&app, SOURCE, "", Some(&identity)).await;
+    updates(&app, &id).await;
+    for (name, changed) in [("item", 0), ("other", 42)] {
+        let source = format!(
+            "pattern copula := [text=is].\n{}",
+            SOURCE
+                .replace("pattern copula := [text=is].", "")
+                .replace("item", name)
+        );
+        let other = submit(&app, &source, "", Some(&identity)).await;
+        updates(&app, &other).await;
+        let diff = json_response(
+            request(
+                &app,
+                Method::GET,
+                &format!("/api/questions/runs/{other}/difference?baseline={id}&offset=80"),
+                None,
+            )
+            .await,
+            StatusCode::OK,
+        )
+        .await;
+        assert_eq!(diff["gained"], changed);
+        assert_eq!(diff["lost"], changed);
+        assert_eq!(
+            diff["rows"].as_array().unwrap().len(),
+            if changed == 0 { 0 } else { 4 }
+        );
+    }
+}

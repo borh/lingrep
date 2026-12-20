@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::value::{RawValue, to_raw_value};
 use serde_json::{Value, json};
 
+mod difference;
 mod export;
 mod projection;
 mod run_update;
@@ -79,6 +80,7 @@ pub(crate) fn routes() -> Router<RequestStore> {
         .route("/runs/{id}", get(snapshot))
         .route("/runs/{id}/events", get(events))
         .route("/runs/{id}/cancel", post(cancel))
+        .route("/runs/{id}/difference", get(difference::difference))
         .route("/runs/{id}/documents", get(documents))
         .route("/runs/{id}/sorted-documents", get(sorted_documents))
         .route("/runs/{id}/work-samples", get(work_samples))

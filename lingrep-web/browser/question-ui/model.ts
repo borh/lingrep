@@ -132,12 +132,12 @@ export interface Configuration { vectors_blake3?:string; datasets: Record<string
 export type MetadataValue = string | number | boolean;
 export type MetadataCondition = { numeric: true; min: string; max: string } | { numeric?: false; list: boolean; exclude: boolean; values: MetadataValue[]; labels?: Record<string, string> };
 export interface QuestionSettings { metadata: Record<string, MetadataCondition>; raw: string; context: number; lines: number; }
-export interface QuestionControls { state: QuestionSettings; cancelPendingSearch(): void; setLineLimit(visible:boolean,hasLines:boolean): void; where(): string; scopeSummary(locale: Locale): string; entries(): Record<string, string | number>; localize(): void; restore(params: URLSearchParams): void; }
+export interface QuestionControls { canEdit(key:string):boolean; editField(key:string,value:string):void; state: QuestionSettings; cancelPendingSearch(): void; setLineLimit(visible:boolean,hasLines:boolean): void; where(): string; scopeSummary(locale: Locale): string; entries(): Record<string, string | number>; localize(): void; restore(params: URLSearchParams): void; }
 export type Field = {key: string; list: boolean; present: number} & (
   | {numeric: true; min: number; max: number}
   | {numeric: false}
 );
-export interface MetadataResult { fields: Field[]; documents: number; values: { value: MetadataValue; label: string; documents: number }[]; next: string | null; }
+export interface MetadataResult { distribution?: {selected:number; counts:number[]; bins:[number,number][]}; fields: Field[]; documents: number; values: { value: MetadataValue; label: string; documents: number }[]; next: string | null; }
 export interface SentenceSpan { kind:string; start:number; end:number; head:number|null; label:string|null; governor:number|null; }
 export interface StoredSentence { spans?:readonly SentenceSpan[]; analysis_identity: string; sentence: number; tokens: readonly Token[]; }
 export interface DocumentSummary { ordinal: number; title: string; author: string; matches: number; }

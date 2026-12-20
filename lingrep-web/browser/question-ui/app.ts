@@ -1,3 +1,4 @@
+import {compareRuns} from './difference.js';
 import type {TableMeta} from '../assets/views.js';
 import { mountReader, localizeFragment } from './reader.js';
 import { matchesHit, firstPagePending, selectPattern, clearSortedView, documentView, prunePages, type DocumentTarget, type DocumentView, type WorkView, resultView } from './pages.js';
@@ -9,11 +10,11 @@ import { mountInspector } from './inspector.js';
 import {ResultNavigation,type Destination,draftFromAddress,defaultView,restoredView,resolvePosition,positionFields,parseView,viewLinks,locationURL,questionFile,savedQuestion,seedParams,catalogParams,resolveCatalog,parseOccurrence,parseEntryLines,frequencyReturn,entryContext} from './location.js';
 import type {WorkOrder, ViewLocation, ResultPosition, ResultLayout,ConcordanceOrder,ConcordanceLocation,HitLocation,OccurrenceTarget,EntryLines} from './location.js';
 import { historyRun, restoreSearch, resultPanels, SearchHistory, resultSelection } from './state.mjs';
-import { initQuestion, questionConfig, questionSettings, scrubNumber } from './document.js';
+import { dragContext, initQuestion, questionConfig, questionSettings, scrubNumber } from './document.js';
 import { boundOutside } from './dependency.js';
 
-import { element as $, escapeHtml as escape, definitionOffset, errorMessage, runError, parseSnapshot, workExcerpts, sourceSelection, documentTitle, sourceLinks, storedLocale, LOCALE_KEY, diagnosticText } from './model.js';
-import type { Behavior, Locale, Configuration, CatalogDefinition, QuestionControls, RunningSnapshot, RunSnapshot, MatchRecord, DocumentPage, SavedQuestion } from './model.js';
+import { element as $, escapeHtml as escape, runningSnapshot, definitionOffset, errorMessage, runError, parseSnapshot, workExcerpts, sourceSelection, documentTitle, sourceLinks, storedLocale, LOCALE_KEY, diagnosticText } from './model.js';
+import type { CompletedSnapshot, Behavior, Locale, Configuration, CatalogDefinition, QuestionControls, RunningSnapshot, RunSnapshot, MatchRecord, DocumentPage, SavedQuestion } from './model.js';
 const count = (value: number | undefined) => Number(value ?? 0).toLocaleString(locale === 'ja' ? 'ja-JP' : 'en-US');
 function readSession(key: string): string | null {
   try { return sessionStorage.getItem(key); } catch { return null; }
@@ -34,7 +35,7 @@ const ja: Record<string,string> = {
 };
 const extra: Record<string,string> = {contextLabel:'Context',contextTokens:'tokens on each side',readingOptions:'Reading options',questionActions:'Question actions',stopReplay:'Stop replay',current:'Current results',previous:'Previous results',completed:'Complete',partial:'Searching · counts are partial',cancelled:'Stopped · counts are partial',failed:'Run failed',retained:'Displayed matches',noLines:'No lines for this pattern yet.',download:'Download JSONL',source:'Query and CLI command',copy:'Copy CLI command',copyFull:'Copy full query command',copied:'Copied',savedQuery:'Download question.json',cliCorpus:'Use the local corpus named in question.json.',cliVectors:'Set LINGREP_VECTORS_PATH to the matching word vectors.',runNumber:'Run',scope:'Document condition',all:'All documents',soFar:'matches found',running:'Searching',notTotal:'Counts are partial until the run finishes.',stopped:'Run stopped. Counts are partial.',failedKeep:'Run failed. Previous results are retained.',errorRetry:'Check the pattern or condition and search again.',draftRunning:'Editing the next pattern. The current run is unchanged.',keeping:'Showing previous results while searching.',readError:'Could not load the original text. Open it again to retry.',tokenContext:'Token context',real:'Live run',replayed:'Recorded run replay',unknownProgress:'Scan percentage unavailable',occurrenceMissing:'Could not open the frequency table occurrence in this run.'};
 const t = (key: string) => (locale === 'ja' ? ja[key] : null) ?? en[key] ?? extra[key] ?? key;
-Object.assign(ja,{metadataSummary:'条件を変更すると検索します。件数はコーパス内の文書数です。',catalogChanged:'このリンクを作ったときから、サーバーのパターンが変わっています。今のパターンで検索すると、リンクを作ったときと結果が異なることがあります。',catalogSearch:'今のパターンで検索',catalogDefault:'既定の問いを開く',skipQuestion:'問いへ移動',skip:'検索結果へ移動',noMatches:'このパターンに一致する用例はありません。',partialCount:'途中までの件数',chooseDefinition:'検索する定義を 1 つ選んでください。',occurrenceNotFound:'この検索には、その文で同じ語が同じ役割に入る用例がありません。',occurrenceChanged:'頻度表を作ったときとコーパスまたはパターンが異なるため、用例を特定できません。',analysisChanged:'この問いを保存したときから、コーパスの内容が変わっています。現在のコーパスで検索し直せます。',searchCurrentCorpus:'現在のコーパスで検索',resultLimit:'検索結果をすべて保存できませんでした。件数は途中経過です。他の検索や書き出しが終了してから再試行するか、管理者に保存容量の確認を依頼してください。',current:'用例',previous:'前回の完了した用例',return:'検索結果に戻る',during:'新しい検索の実行中は',keep:'前回の検索結果を表示'});
+Object.assign(ja,{catalogChanged:'このリンクを作ったときから、サーバーのパターンが変わっています。今のパターンで検索すると、リンクを作ったときと結果が異なることがあります。',catalogSearch:'今のパターンで検索',catalogDefault:'既定の問いを開く',skipQuestion:'問いへ移動',skip:'検索結果へ移動',noMatches:'このパターンに一致する用例はありません。',partialCount:'途中までの件数',chooseDefinition:'検索する定義を 1 つ選んでください。',occurrenceNotFound:'この検索には、その文で同じ語が同じ役割に入る用例がありません。',occurrenceChanged:'頻度表を作ったときとコーパスまたはパターンが異なるため、用例を特定できません。',analysisChanged:'この問いを保存したときから、コーパスの内容が変わっています。現在のコーパスで検索し直せます。',searchCurrentCorpus:'現在のコーパスで検索',resultLimit:'検索結果をすべて保存できませんでした。件数は途中経過です。他の検索や書き出しが終了してから再試行するか、管理者に保存容量の確認を依頼してください。',current:'用例',previous:'前回の完了した用例',return:'検索結果に戻る',during:'新しい検索の実行中は',keep:'前回の検索結果を表示'});
 Object.assign(extra,{frequencyNav:'Frequencies',browseTables:'Browse published tables',compareNav:'Compare',noMatches:'This pattern has no matches.',partialCount:'Count so far',chooseDefinition:'Choose one definition to search.',occurrenceNotFound:'This run has no match in that sentence with the same words in the same roles.',occurrenceChanged:'The corpus or pattern differs from the one the frequency table counted, so the match cannot be located.'});extra.current='Results';extra.resultLimit='The server could not store all matches. Counts are partial. Retry after other searches or exports finish, or ask the server operator to check result storage.';extra.analysisChanged='The corpus has changed since this question was saved. You can search the current corpus instead.';extra.searchCurrentCorpus='Search the current corpus';extra.previous='Previous results';
 let config: Configuration;
 const corpusLang=(dataset:string)=>config?.datasets[dataset]?.language??'und';
@@ -49,6 +50,10 @@ const inspector=mountInspector(tokenLab,compactLayout,{
   search:searchComposedPattern,
 });
 const documentReader=mountReader(tokenLab,{
+  fieldAction(key,value){
+    if(!controls?.canEdit(key)||inspector.current?.run.dataset!==draftRecipe().dataset)return null;
+    return ()=>{rememberQuestion();controls.editField(key,value);};
+  },
   getLocale:()=>locale,
   linksFor:row=>sourceLinks(row,inspector.current?.row===row?inspector.current.context:undefined),
   documentHref(run,row,document){
@@ -78,6 +83,10 @@ let keptPresentation:string|null=null;
 let configRefresh:ReturnType<typeof setTimeout>|undefined;
 const sentences = new SentenceStore();
 const state = new SearchHistory();
+const comparison=compareRuns((run,row)=>{
+  const {pattern,document,sequence}=row;
+  void navigateView(hrefFor(run,{kind:'example',pattern,document,sequence,returnTo:{...defaultView(),pattern}}),true);
+});
 const session = new SearchSession(() => {
   $('#status').textContent=locale==='ja'?'接続を再開しています。結果はそのまま保持します。':'Reconnecting. Displayed results are retained.';
 }, () => locale==='ja'?'検索の更新を読み込めませんでした。もう一度検索してください。':'Run updates could not be read. Run the question again.');
@@ -274,6 +283,7 @@ function translate() {
   localizeExample();
   for (const element of document.querySelectorAll<HTMLElement>('[data-t]')) element.textContent = t(element.dataset.t??'');
   showSourceEditor(!$('#source-editor').hidden);
+  $('#undo-question').textContent=locale==='ja'?'変更を元に戻す':'Undo change';
   $('#language').textContent = locale === 'en' ? '日本語' : 'English';
   $('.sentence-period').textContent = locale === 'ja' ? 'を' : '.';
   $('#corpus-join').textContent=locale==='ja'?'':' in ';
@@ -375,6 +385,7 @@ async function refreshConfiguration(){
 }
 
 function showSourceEditor(open:boolean){
+  if(!open)stopTrial();
   $('#source-editor').hidden=!open;
   const toggle=$('#toggle-source');
   toggle.setAttribute('aria-expanded',String(open));
@@ -419,6 +430,7 @@ function reconcileDraft(): QueryRecipe {
 
 function updateDraft(commit: boolean | Event=true) {
   const draft = reconcileDraft();
+  if(commit&&trialSource&&!sameQueryInputs(trialSource,draft))stopTrial();
   scheduleWorkbenchLink(draft);
   const names=state.current?.source===draft.source?state.current.definitions:[];
   const definitions=names.length?[]:menuDefinitions();
@@ -431,7 +443,9 @@ function updateDraft(commit: boolean | Event=true) {
   preview.toggleAttribute('hidden',!previewNames.length);
   setConcordanceText(preview,previewNames.slice(0,4).join(' · ')+(previewNames.length>4?` +${previewNames.length-4}`:''));
   const badge=$('#draft-badge');
-  badge.toggleAttribute('hidden',!state.current||sameQueryInputs(draft,recipeFor(state.current)));
+  const unchanged=!state.current||sameQueryInputs(draft,recipeFor(state.current));
+  badge.toggleAttribute('hidden',unchanged);
+  $('#run').toggleAttribute('data-running',unchanged&&state.current?.phase==='running');
   setConcordanceText(badge,state.completed?t('edited'):(locale==='ja'?'変更あり・未検索':'Edited · not searched yet'));
   if(commit){
     draftFeedback();
@@ -474,6 +488,7 @@ limitChips.addEventListener('click',event=>{
 async function search(event?: Event,derivedFrom?:SectionOrigin,destination?:Destination) {
   event?.preventDefault();
   if(restoreController)return;
+  stopTrial();
   controls?.cancelPendingSearch();
   if(changedCatalog!==null)settleCatalog();
   const parent=selection().target;
@@ -610,6 +625,7 @@ function updateResults() {
     pagePending:current?.phase==='complete'&&firstPagePending(current.id,grouped),
   });
   renderStatus(current,pinned,preparing);
+  comparison.render(preview??state.completed,locale);
   if(preparing&&current){
     const view=documentView(current,resultView(current.id).pattern??'');
     if(grouped)void view.work.load(updateResults);
@@ -661,7 +677,6 @@ function renderRecovery(current:RunSnapshot|null){
 }
 
 function renderStatus(current:RunSnapshot|null,pinned:RunSnapshot|null,preparing:boolean){
-  $('#run').toggleAttribute('data-running',current?.phase==='running');
   $('#replay-note').toggleAttribute('hidden',!state.replaying);
   const timeline=$<HTMLInputElement>('#timeline'),last=String(Math.max(0,state.recorded.length-1));
   setAttributeIfChanged(timeline,'max',last);
@@ -715,11 +730,13 @@ function renderPanels(displayed:ReadonlyMap<string,RunSnapshot>,compared:boolean
     const conditions=submitted?.where===run.where?submitted.labels[locale]:run.where;
     const scope=`${config.datasets[run.dataset]?.label??run.dataset} · ${limited!=null?documentName(run.dataset,limited):conditions||t('all')}`;
     const identity=`${t('runNumber')} ${run.id} · ${phase} · ${scope}`;
-    const headerHTML=`${compared||prior&&current?.phase!=='running'&&current?.phase!=='complete'?`<span class="evidence-context">${title}</span>`:''}${run.phase==='complete'&&Object.values(run.counts).some(total=>total>0)?`<a href="api/questions/runs/${run.id}/export" aria-label="${locale==='ja'?'全結果を JSONL で保存':'Download all results as JSONL'}" aria-describedby="result-scope-${run.id}" title="${escape(identity)}">${t('download')}</a>`:''}`;
+    const headerHTML=`${run.phase==='complete'?`<button type="button" data-pin>${locale==='ja'?'基準に固定':'Pin baseline'}</button>`:''}${compared||prior&&current?.phase!=='running'&&current?.phase!=='complete'?`<span class="evidence-context">${title}</span>`:''}${run.phase==='complete'&&Object.values(run.counts).some(total=>total>0)?`<a href="api/questions/runs/${run.id}/export" aria-label="${locale==='ja'?'全結果を JSONL で保存':'Download all results as JSONL'}" aria-describedby="result-scope-${run.id}" title="${escape(identity)}">${t('download')}</a>`:''}`;
     const header=$('.result-header',panel);
     header.hidden=!headerHTML;
     if(header.title!==identity)header.title=identity;
     if (renderSignatures.get(header)!==headerHTML) {header.innerHTML=headerHTML;renderSignatures.set(header,headerHTML);}
+    const pin=header.querySelector<HTMLButtonElement>('[data-pin]');
+    if(pin&&run.phase==='complete')pin.onclick=()=>comparison.pin(run,state.completed,locale);
     const scopeRow=$('.result-scope',panel);
     scopeRow.classList.toggle('visually-hidden',!prior&&!compared&&limited==null&&!run.where&&run.dataset===$<HTMLSelectElement>('#corpus').value);
     setConcordanceText(scopeRow,prior?`${title} · ${scope}`:scope);
@@ -783,6 +800,8 @@ function renderReading(panel:HTMLElement,run:RunSnapshot){
 }
 
 function localRun(id: string) {
+  if(preview?.id===id)return preview;
+  if(comparison.baseline?.id===id)return comparison.baseline;
   const run=historyRun(state,id);
   if(run)return run;
   const inspected=inspector.current?.run;
@@ -1047,13 +1066,20 @@ function renderWorkLines(panel:HTMLElement,run:RunSnapshot,output:ResultList,pat
     const {scanned,bins}=dispersion,peak=Math.max(...bins);
     const reach=locale==='ja'?`検索した ${count(scanned)} 文書中 ${count(workTotal)} 文書に一致`
       :`${count(workTotal)} of ${count(scanned)} ${scanned===1?"document":"documents"} matched`;
-    const label=node('reach','strong','');
+    const label=node('reach','a','');
+    label.dataset.view='';
+    label.href=hrefFor(run,concordanceFor(run,{kind:'overview',offset:0,order:work.order}));
     setConcordanceText(label,reach);
     const bars=bins.map((size,i)=>{
       const band=['1','2–4','5–9','10+'][i];
-      const item=node(`bin:${i}`,'span','work-bin');
+      const item=node(`bin:${i}`,'a','work-bin');
       const unit=locale==='ja'?`${band} 件`:`${band} ${i?'matches':'match'}`;
-      item.setAttribute('role','img');
+      if(size){
+        const offset=bins.slice(i+1).reduce((sum,n)=>sum+n,0);
+        item.href=hrefFor(run,concordanceFor(run,{kind:'overview',offset,order:'count'}));
+        item.dataset.view='';
+        item.title=locale==='ja'?'この件数から文書を表示':'Jump to the first document in this range';
+      }else{item.removeAttribute('href');delete item.dataset.view;}
       item.setAttribute('aria-label',locale==='ja'?`${unit}の文書は ${count(size)} 件`:`${count(size)} ${size===1?'document':'documents'} with ${unit}`);
       const caption=node(`band:${i}`,'span','');
       const bar=node(`bar:${i}`,'span','work-bar');
@@ -1115,7 +1141,9 @@ function renderWorkLines(panel:HTMLElement,run:RunSnapshot,output:ResultList,pat
     heading.dataset.workHeading=String(ordinal);
     const workTitle=node(`work-title:${ordinal}`,'strong','work-heading-title');
     const source=node(`work-source:${ordinal}`,'span','work-source');
-    const workCount=node(`work-count:${ordinal}`,'span','document-match-count');
+    const workCount=node(`work-count:${ordinal}`,'a','document-match-count');
+    workCount.dataset.view='';
+    workCount.href=linkTo({...defaultView(),layout:'kwic',pattern,scopeDocument:ordinal,document:ordinal});
     setConcordanceText(workTitle,title||documentTitle(group.rows[0]));
     setConcordanceText(source,[author,group.edition].filter(Boolean).join(' · '));
     source.hidden=!source.textContent;
@@ -1129,7 +1157,12 @@ function renderWorkLines(panel:HTMLElement,run:RunSnapshot,output:ResultList,pat
       workCount.title=description+(locale==='ja'?' · 対数目盛':' · logarithmic count scale');
       workCount.setAttribute('aria-label',description);
     }
-    mount(heading,[workCount,workTitle,source]);
+    const authorFilter=node(`author:${ordinal}`,'button','doc-blank');
+    authorFilter.type='button';authorFilter.hidden=!author||!controls.canEdit('author')||$<HTMLSelectElement>('#corpus').value!==run.dataset;
+    setConcordanceText(authorFilter,author);
+    authorFilter.onclick=()=>{rememberQuestion();controls.editField('author',author);};
+    if(!authorFilter.hidden){setConcordanceText(source,group.edition);source.hidden=!group.edition;}
+    mount(heading,[workCount,workTitle,authorFilter,source]);
     desired.push(heading);
     const flow=node(`work-excerpts:${ordinal}`,'div','work-excerpts');
     const excerpts:HTMLElement[]=[];
@@ -1351,6 +1384,7 @@ function renderConcordance(panel:HTMLElement,run:RunSnapshot,output:ResultList){
     const ordinal=start+index+1;
     const rowTitle=sorted?documentTitle(row):'';if(link.title!==rowTitle)link.title=rowTitle;
     const content=lineContent(link);
+    content.number.title=locale==='ja'?'左右にドラッグして文脈の長さを調整':'Drag to change context width';
     const rowChanged=content.row!==row;
     if(rowChanged||content.hrefScope!==hrefScope){
       if(omitted)link.removeAttribute('href');else link.href=linkTo(exampleLocation(returnTo,row));
@@ -1643,6 +1677,7 @@ $('#remix').addEventListener('click',()=>openQuestion(questionDocument()));
 $('#save-question').addEventListener('click',()=>downloadQuestion(questionFile(questionDocument()),'question.lingview.json'));
 $('#open-question').addEventListener('change',async event=>{try{const file=(event.target as HTMLInputElement).files?.[0];if(!file)return;if(file.size>256*1024)throw new Error('Question documents may contain up to 256 KiB.');const doc=savedQuestion(JSON.parse(await file.text()));openQuestion(doc);}catch(error){$('#error').hidden=false;$('#error').textContent=errorMessage(error);}});
 function searchComposedPattern(run: RunSnapshot, row: MatchRecord, source: string) {
+  rememberQuestion();
   const {overlaps,vectors_blake3}=recipeFor(run);
   const origin:SectionOrigin={parent:run.id,view:exampleLocation(concordanceFor(run),row),label:`${documentTitle(row)} · ${row.surface}`};
   loadRecipe({source,dataset:run.dataset,where:run.where,overlaps,vectors_blake3,analysis:run.contract_run?.analysis_identity??null});
@@ -1658,6 +1693,134 @@ $<HTMLInputElement>('#timeline').addEventListener('input',event=>{
   updateResults();
 });
 
+const undo=$<HTMLButtonElement>('#undo-question');
+function rememberQuestion(){
+  const run=selection().target;
+  if(!run||run.phase!=='complete')return;
+  const view=routes.view,top=window.scrollY;
+  const recipe=draftRecipe(),settings=new URLSearchParams(location.hash.slice(1));
+  undo.hidden=false;
+  undo.onclick=async()=>{
+    undo.hidden=true;
+    stopTrial();controls.cancelPendingSearch();
+    try{await session.cancel();}catch(error){undo.hidden=false;$('#error').textContent=errorMessage(error);$('#error').hidden=false;return;}
+    state.restore({current:run,previous:null,completed:run},null);
+    saveSession('ling-questions-replay',null);
+    loadRecipe(recipe);controls.restore(settings);
+    saveSession('ling-questions-run',run.id);saveSession('ling-questions-completed',run.id);
+    await navigateView(hrefFor(run,view),true);
+    window.scrollTo(0,top);
+  };
+}
+const experiment=$('#experiment');
+let trial:AbortController|undefined;
+let trialSource:QueryRecipe|undefined;
+let preview:CompletedSnapshot|null=null;
+function stopTrial(){
+  trial?.abort();trial=undefined;trialSource=undefined;
+  if(preview){preview=null;comparison.render(state.completed,locale);}
+  experiment.hidden=true;experiment.replaceChildren();
+}
+document.addEventListener('pattern:cursor',async event=>{
+  const input=$<HTMLTextAreaElement>('#source');
+  if(event.target!==input)return;
+  stopTrial();
+  const offset=event.detail.offset;
+  for(const token of tokenLab.querySelectorAll('[data-lx-capture]'))token.removeAttribute('data-lx-capture');
+  if(offset==null||!patternEditor)return;
+  const editor=await patternEditor;
+  if($('#source-editor').hidden)return;
+  const target=editor?.termAt(input,offset);
+  if(!target)return;
+  const {pattern,capture,term}=target;
+  const run=selection().target;
+  const active=inspector.current;
+  if(active&&active.run.source===input.value){
+    const span=active.row.pattern===pattern&&capture?active.row.captures?.find(c=>c.name===capture)?.span:null;
+    for(const token of tokenLab.querySelectorAll<HTMLElement>('[data-token]')){
+      const index=Number(token.dataset.token);
+      token.toggleAttribute('data-lx-capture',!!span&&span.start<=index&&index<span.end);
+    }
+  }
+  if(!term||session.activeId||session.submitting)return;
+  const original=draftRecipe();
+  trialSource=original;
+  const text=(en:string,ja:string)=>locale==='ja'?ja:en;
+  const range=term.type==='quantifier'?/^\{(\d+),(\d+)\}$/.exec(term.text):null;
+  if(term.type==='quantifier'&&!range)return;
+  const inputsHTML=range?`<input type="number" class="number-span" min="0" step="1" required aria-label="${text('Minimum','下限')}" value="${range[1]}">–<input type="number" class="number-span" min="0" step="1" required aria-label="${text('Maximum','上限')}" value="${range[2]}">`
+    :term.type==='relation_label'?`<input type="text" required list="relations" aria-label="${text('Relation','関係')}" value="${escape(term.text)}"><datalist id="relations"></datalist>`
+    :text('Remove','解除');
+  experiment.innerHTML=`<code>${escape(term.text)}</code> → ${inputsHTML}
+    <button type="button" data-try>${text('Preview','試す')}</button>
+    <button type="button" data-apply hidden>${text('Apply','適用')}</button>
+    <button type="button" data-cancel>${text('Cancel','取消')}</button> <output></output>`;
+  input.parentElement?.querySelector('.cm-editor')?.after(experiment);
+  experiment.hidden=false;
+  const inputs=[...experiment.querySelectorAll('input')];
+  for(const input of inputs)input.setAttribute('form','lx-preview');
+  const apply=$<HTMLButtonElement>('[data-apply]',experiment),attempt=$<HTMLButtonElement>('[data-try]',experiment),status=$('output',experiment);
+  const choices=experiment.querySelector('datalist');
+  if(choices&&run){
+    const relations=new Set<string>();
+    for(const row of [active?.row,...Object.values(run.rows).flat()]){
+      if(!row)continue;
+      for(const token of [...(row.left_context??[]),...row.tokens,...(row.right_context??[])]){
+        const rel=token.attributes['dep.rel'];
+        if(typeof rel==='string')relations.add(rel);
+      }
+      for(const binding of row.graph_bindings??[])if(binding.binding_kind==='edge')relations.add(binding.relation);
+    }
+    choices.replaceChildren(...[...relations].sort().map(label=>new Option(label,label)));
+  }
+  const cancel=()=>{stopTrial();editor?.focusEditor(input);};
+  $('[data-cancel]',experiment).onclick=cancel;
+  experiment.onkeydown=e=>{if(e.key==='Escape'){e.preventDefault();cancel();}};
+  const reset=()=>{
+    trial?.abort();preview=null;comparison.render(state.completed,locale);
+    apply.hidden=true;status.textContent='';
+    attempt.disabled=inputs.some(i=>!i.checkValidity())||!!range&&inputs[0].valueAsNumber>inputs[1].valueAsNumber;
+  };
+  for(const control of inputs)if(range)scrubNumber(control,reset);else control.oninput=reset;
+  attempt.onclick=async()=>{
+    reset();
+    if(attempt.disabled||!sameQueryInputs(original,draftRecipe()))return;
+    const insert=range?`{${inputs[0].value},${inputs[1].value}}`:inputs[0]?.value??'';
+    const recipe={...original,source:original.source.slice(0,term.from)+insert+original.source.slice(term.to)};
+    const {signal}=trial=new AbortController();
+    attempt.disabled=true;
+    const session=new SearchSession(()=>{},()=>text('Preview unavailable','試行できません'));
+    status.textContent=text('Searching…','検索中…');
+    try{
+      const id=await session.submit(recipe,signal);
+      if(!id||signal.aborted)return;
+      const result=await session.follow(runningSnapshot(id,recipe),snap=>{
+        status.textContent=count(snap.received)+(snap.phase==='running'?text(' so far',' 件（途中）'):text(' matches',' 件'));
+      },signal);
+      if(signal.aborted||!result)return;
+      if(result.phase!=='complete'){status.textContent=result.error??text('Preview stopped','試行を停止しました');return;}
+      preview=result;
+      if(!comparison.baseline&&state.completed)comparison.pin(state.completed,result,locale);
+      else comparison.render(result,locale);
+      apply.hidden=false;
+      apply.onclick=()=>{
+        if(signal.aborted||!sameQueryInputs(original,draftRecipe()))return;
+        rememberQuestion();
+        preview=null;stopTrial();
+        setSource(recipe.source);
+        routes.begin();routes.follow();routes.show(defaultView());
+        resultView(id).recipe=recipe;
+        state.start(id,recipe);state.accept(result,true);
+        saveSession('ling-questions-replay',state.recorded.serialize());
+        saveSession('ling-questions-run',id);saveSession('ling-questions-completed',id);
+        updateResults();updateAddress();focusSource(term.from,term.from+insert.length);
+      };
+    }catch(error){if(!signal.aborted)status.textContent=errorMessage(error);}
+    finally{if(!signal.aborted)attempt.disabled=false;}
+  };
+});
+
+dragContext($('#results'),$<HTMLInputElement>('#context-size'));
 const readingOptions=$<HTMLDetailsElement>('#reading-options');
 function fitReadingOptions(){readingOptions.open=!compactLayout.matches;}
 compactLayout.addEventListener('change',fitReadingOptions);fitReadingOptions();

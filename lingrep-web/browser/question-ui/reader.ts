@@ -29,6 +29,7 @@ export async function localizeFragment(root: HTMLElement, getLocale: () => Local
 
 interface ReaderOptions {
   getLocale(): Locale;
+  fieldAction(key:string,value:string): (()=>void)|null;
   linksFor(row: MatchRecord): SourceLinks;
   documentHref(run: RunSnapshot, row: MatchRecord, document: number): string;
   onClose(): void;
@@ -69,7 +70,14 @@ export function mountReader(tokenLab: HTMLElement, options: ReaderOptions) {
       const key=field.querySelector('dt')?.textContent?.trim()??'';
       for(const item of field.querySelectorAll<HTMLElement>('.provenance-values>li')){
         const value=item.dataset.value??=item.textContent??'',href=metadataValueLink(key,value);
+        const action=options.fieldAction(key,value);
         if(href)item.innerHTML=externalLink(href,escape(value));
+        else if(action){
+          const button=document.createElement('button');
+          button.type='button';button.className='doc-blank';button.textContent=value;
+          button.title=isJapanese()?'文書の条件を編集':'Edit document condition';
+          button.onclick=action;item.replaceChildren(button);
+        }else item.textContent=value;
       }
     }
     const identifiers=[...panel.querySelectorAll<HTMLElement>(':scope>dl>.provenance-field')].filter(field=>{const values=[...field.querySelectorAll('.provenance-values>li')];return values.length>0&&values.every(item=>IDENTIFIER.test(item.textContent?.trim()??''));});

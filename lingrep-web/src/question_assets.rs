@@ -149,6 +149,7 @@ async fn asset(Path(name): Path<String>, headers: HeaderMap) -> Response {
         javascript!("/question-ui/", "composer.js"),
         javascript!("/question-ui/", "dependency-panel.js"),
         javascript!("/question-ui/", "dependency.js"),
+        javascript!("/question-ui/", "difference.js"),
         javascript!("/question-ui/", "document.js"),
         javascript!("/question-ui/", "inspector.js"),
         javascript!("/question-ui/", "location.js"),

@@ -6391,8 +6391,34 @@ async fn workbench_combines_document_picker_and_typed_conditions() -> WebDriverR
         wait_for(&driver, "return !!document.querySelector('[data-scope-clause-applied]')", "applied conditions").await?;
         assert_eq!(driver.find(By::Css("[data-scope-clause-applied]")).await?.text().await?, combined);
         driver.find(By::Css("[data-search-scope] summary")).await?.click().await?;
-        driver.find(By::Css("#scope-chips button")).await?.click().await?;
+        driver.find(By::Css("#scope-chips [data-remove-field]")).await?.click().await?;
         observed(&driver, clause, json!("@document.year >= 1950"), "removing a filter preserves typed conditions").await?;
+        assert_no_page_errors(&driver).await
+    }.await;
+    driver.quit().await?;
+    served.server.abort();
+    result
+}
+
+#[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
+async fn previewing_a_condition_preserves_the_question_until_applied() -> WebDriverResult<()> {
+    let driver = driver().await?;
+    let served = serve_entries().await;
+    let result:WebDriverResult<()>=async {
+        driver.goto(limited_question(&served.base,ENTRY_CATALOG,true)).await?;
+        wait_for(&driver,"return !!document.querySelector('[data-pin]')","completed baseline").await?;
+        driver.find(By::Css("#toggle-source")).await?.click().await?;
+        wait_for(&driver,"return !!document.querySelector('.cm-editor')","LX editor").await?;
+        driver.execute("return import(new URL('assets/editor/pattern-editor.js',document.baseURI).href).then(editor=>{const el=document.querySelector('#source');editor.selectSource(el,el.value.indexOf('text')+1);return true;})",vec![]).await?;
+        driver.find(By::Css("[data-try]")).await?.click().await?;
+        wait_for(&driver,"return !!document.querySelector('#difference .change')","exact differences").await?;
+        let source="return document.querySelector('#source').value";
+        observed(&driver,source,json!(ENTRY_CATALOG),"original during preview").await?;
+        driver.find(By::Css("[data-apply]")).await?.click().await?;
+        observed(&driver,source,json!("pattern noun := [].\n"),"applied condition removal").await?;
+        driver.find(By::Css("#undo-question")).await?.click().await?;
+        wait_for(&driver,"return document.querySelector('#source').value.includes('text in')","restored condition").await?;
         assert_no_page_errors(&driver).await
     }.await;
     driver.quit().await?;

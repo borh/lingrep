@@ -80,7 +80,7 @@ export function mountDependencyPanel(panel: HTMLElement, compact: MediaQueryList
       const tags = roles.length ? ` <small class="role-names">${escape(roles.join(', '))}</small>` : '';
       return `<tr${inSpan ? ' class="in-span"' : ''}><td>${index+1}</td>` +
         `<td>${escape(named('upos', pos) ?? pos)}${tags}</td><td>${escape(surfaceOf(tokens[index]))}</td>` +
-        `<td>${escape(value(index, 'lemma'))}</td><td>${escape(pos)}</td><td>${escape(head)}</td><td>${relation}</td></tr>`;
+        `<td>${escape(value(index, 'lemma'))}</td><td>${escape(pos)}</td><td>${escape(head)}</td><td>${head!==root&&/^[\p{L}][\p{L}\p{N}_.:-]*$/u.test(rel)?`<button type="button" class="doc-blank" data-edge="${escape(rel)}">${relation}</button>`:relation}</td></tr>`;
     }).join('');
 
     for (const button of buttons) button.hidden = button.dataset.dependencyView === 'bunsetsu' ? !chunks : !wordEdges;

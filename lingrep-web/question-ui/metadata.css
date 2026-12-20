@@ -34,3 +34,13 @@
   .number-range .number-span{min-width:58px;min-height:44px}
   .number-span{padding-block:3px}
 }
+.scope-term{display:inline-flex;align-items:stretch;max-width:100%;background:var(--wash)}
+.scope-term button{background:transparent;color:var(--green);border:0;min-width:0;padding:2px 5px}
+.scope-term .scope-chip{text-decoration:underline;text-underline-offset:3px}
+.scope-term [data-remove-field]{min-width:28px}
+.scope-histogram{display:flex;grid-column:1/-1;gap:1px}
+.scope-histogram button{flex:1;min-width:0;padding:0;border:none;border-radius:0;height:52px;background:linear-gradient(to top,var(--green) var(--selected),var(--rule) var(--selected) var(--all),transparent var(--all));border-bottom:1px solid var(--rule)}
+.scope-histogram button:hover,.scope-histogram button:focus-visible{outline:2px solid var(--green)}
+.value-count{white-space:nowrap}
+.scope-histogram{touch-action:pan-y;cursor:crosshair}
+.scope-scale{grid-column:1/-1;display:flex;justify-content:space-between;font-size:13px;color:var(--soft);font-variant-numeric:tabular-nums}

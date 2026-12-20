@@ -303,6 +303,7 @@ async fn tokens(
 
 #[derive(Default, Deserialize)]
 struct MetadataQuery {
+    scope: Option<String>,
     field: Option<String>,
     q: Option<String>,
     after: Option<String>,
@@ -360,6 +361,8 @@ struct MetadataChoice {
 }
 #[derive(Serialize)]
 struct MetadataResult {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    distribution: Option<Distribution>,
     fields: Vec<Field>,
     documents: u64,
     values: Vec<MetadataChoice>,
@@ -481,6 +484,7 @@ impl MetadataSummary {
     fn finish(self) -> MetadataResult {
         let cached = self.into_cached();
         MetadataResult {
+            distribution: None,
             fields: cached.fields.to_vec(),
             documents: cached.documents,
             values: Vec::new(),
@@ -638,6 +642,107 @@ async fn scan_metadata_summary(
     Ok(Ok(Arc::new(summary.into_cached())))
 }
 
+#[derive(Serialize)]
+struct Distribution {
+    selected: u64,
+    counts: Vec<u64>,
+    bins: Vec<[u64; 2]>,
+}
+
+async fn distribution(
+    provenance: &lingrep_corpus::ProvenanceView,
+    field: &Field,
+    values: &[MetadataChoice],
+    scope: &str,
+    documents: u64,
+) -> Result<Option<Distribution>, ApiError> {
+    use lingrep_core::scope::{DocumentOutcome, ScopeClause, Verdict};
+    let clause = if scope.is_empty() {
+        None
+    } else {
+        let Ok(parsed) = ScopeClause::parse(scope) else {
+            return Ok(None);
+        };
+        if parsed.requires_sentence_values() || parsed.names_sections() {
+            return Ok(None);
+        }
+        Some(parsed)
+    };
+    if !field.numeric && clause.is_none() {
+        return Ok(Some(Distribution {
+            selected: documents,
+            counts: values.iter().map(|v| v.documents).collect(),
+            bins: vec![],
+        }));
+    }
+    let min = field.min.unwrap_or_default();
+    let width = field.max.unwrap_or(min) - min + 1.;
+    let mut result = Distribution {
+        selected: 0,
+        counts: vec![0; values.len()],
+        bins: vec![
+            [0; 2];
+            if field.numeric {
+                width.ceil().min(40.) as usize
+            } else {
+                0
+            }
+        ],
+    };
+    let positions: std::collections::HashMap<_, _> = values
+        .iter()
+        .enumerate()
+        .map(|(i, v)| (&v.value, i))
+        .collect();
+    let failed = || {
+        ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Document distribution unavailable.".into(),
+        )
+    };
+    let mut pages = provenance.document_metadata_pages();
+    while let Some(page) = pages.next_page().await.map_err(|_| failed())? {
+        for row in page {
+            let metadata =
+                lingrep_corpus::scope_resolution::document_metadata(&row).map_err(|_| failed())?;
+            let selected = clause.as_ref().is_none_or(|scope| {
+                scope.evaluate_document(&metadata) == DocumentOutcome::Decided(Verdict::Admitted)
+            });
+            result.selected += u64::from(selected);
+            if !selected && !field.numeric {
+                continue;
+            }
+            let Some((_, value)) = metadata.iter().find(|(key, _)| key == &field.key) else {
+                continue;
+            };
+            let value = value.to_json();
+            if field.numeric {
+                if let Some(n) = value.as_f64() {
+                    let i = (((n - min) / width * result.bins.len() as f64) as usize)
+                        .min(result.bins.len() - 1);
+                    result.bins[i][0] += 1;
+                    result.bins[i][1] += u64::from(selected);
+                }
+            } else {
+                let mut seen = [false; MAX_VALUES];
+                for member in value
+                    .as_array()
+                    .map_or(std::slice::from_ref(&value), Vec::as_slice)
+                {
+                    if let Some(&i) = positions.get(member)
+                        && !seen[i]
+                    {
+                        seen[i] = true;
+                        result.counts[i] += 1;
+                    }
+                }
+            }
+        }
+        tokio::task::yield_now().await;
+    }
+    Ok(Some(result))
+}
+
 async fn metadata(
     State(store): State<RequestStore>,
     Path(corpus): Path<String>,
@@ -689,7 +794,19 @@ async fn metadata(
     } else {
         (Vec::new(), None)
     };
+    let distribution = if let Some(scope) = query.scope.as_deref()
+        && let Some(field) = cached
+            .fields
+            .iter()
+            .find(|f| Some(&f.key) == query.field.as_ref())
+    {
+        let _permit = store.coordinators.acquire_reading_permit().await;
+        distribution(&provenance, field, &values, scope, cached.documents).await?
+    } else {
+        None
+    };
     Ok(Json(MetadataResult {
+        distribution,
         fields: cached.fields.to_vec(),
         documents: cached.documents,
         values,
@@ -1365,6 +1482,56 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn metadata_counts_each_document_once_in_the_selected_range() {
+        let (_directory, store, _ready) = metadata_corpus(vec![
+            (
+                "year".into(),
+                lingrep_core::corpus::MetadataValue::Scalar(
+                    lingrep_core::corpus::MetadataScalar::Number("1901".into()),
+                ),
+            ),
+            string_metadata("author", "A".into()),
+            (
+                "tags".into(),
+                lingrep_core::corpus::MetadataValue::Scalars(
+                    vec![lingrep_core::corpus::MetadataScalar::String("A".into()); 2].into(),
+                ),
+            ),
+        ])
+        .await;
+        let app = routes().with_state(store);
+        let body = get_json(
+            &app,
+            "/data/default/metadata?field=year&scope=%40document.year%20%3E%3D%201901",
+            StatusCode::OK,
+        )
+        .await;
+        assert_eq!(body["distribution"]["bins"], serde_json::json!([[1, 1]]));
+        let body = get_json(
+            &app,
+            "/data/default/metadata?field=author&scope=%40document.year%20%3E%201901",
+            StatusCode::OK,
+        )
+        .await;
+        assert_eq!(body["distribution"]["counts"], serde_json::json!([0]));
+        assert_eq!(body["distribution"]["selected"], 0);
+        let body = get_json(
+            &app,
+            "/data/default/metadata?field=tags&scope=%40document.tags%20contains%20%22A%22",
+            StatusCode::OK,
+        )
+        .await;
+        assert_eq!(body["distribution"]["counts"], serde_json::json!([1]));
+        let absent = get_json(
+            &app,
+            "/data/default/metadata?field=tags&scope=%40document.missing%20%21%3D%20%22A%22",
+            StatusCode::OK,
+        )
+        .await;
+        assert_eq!(absent["distribution"]["selected"], 0);
+    }
+
+    #[tokio::test]
     async fn metadata_summary_memoizes_per_artifact_and_enforces_per_field_oversized_limit() {
         let (_directory, store, ready) = metadata_corpus(vec![
             string_metadata("author", "夏目漱石".into()),

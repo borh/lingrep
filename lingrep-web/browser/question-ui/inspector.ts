@@ -42,12 +42,27 @@ export function mountInspector(tokenLab: HTMLElement, compactLayout: MediaQueryL
   const testBuilder=document.createElement('section');testBuilder.className='test-builder';testBuilder.hidden=true;
   testBuilder.innerHTML='<ol></ol><p><code id="pattern-preview"></code></p><div class="test-builder-actions"><button type="button" id="use-pattern"></button><button type="button" id="clear-pattern"></button></div>';
   tokenDetails.append(testBuilder);
+  const phrase=document.createElement('button');
+  phrase.type='button';phrase.className='doc-blank';
+  tokenRibbon.before(phrase);
+  let start:number|undefined, edge:string|undefined;
+  function labelPhrase(){
+    phrase.textContent=options.locale==='ja'?(start===undefined?'ここから語句を選択':'最後の語を選択 · 取消')
+      :(start===undefined?'Start phrase here':'Choose the last token · Cancel');
+  }
+  phrase.onclick=()=>{start=start===undefined?inspecting?.tokenIndex:undefined;labelPhrase();};
+  dependencyPanel.addEventListener('click',event=>{
+    const relation=(event.target as Element).closest<HTMLElement>('[data-edge]')?.dataset.edge;
+    if(!relation||!inspecting)return;
+    edge=relation;conditions=[];tokenDetails.open=true;renderComposer();$('#use-pattern').focus();
+  });
 
   let conditions:readonly TokenCondition[]=[];
   let conditionSentence='';
   let inspecting: Inspection | null = null;
 
   function show(run: RunSnapshot, row: MatchRecord, data: StoredSentence) {
+    edge=undefined;start=undefined;
     const key = JSON.stringify([run.dataset,data.analysis_identity,data.sentence]);
     if(conditionSentence!==key){conditions=[];conditionSentence=key;}
     if(!inspecting)tokenDetails.open=!compactLayout.matches;
@@ -73,6 +88,7 @@ export function mountInspector(tokenLab: HTMLElement, compactLayout: MediaQueryL
 
   function localize() {
     const {locale}=options;
+    labelPhrase();
     tokenSummary.textContent=locale==='ja'?'トークンを調べる':'Inspect tokens';
     if(!inspecting)return;
     localizeRibbon();
@@ -145,9 +161,9 @@ export function mountInspector(tokenLab: HTMLElement, compactLayout: MediaQueryL
     if(!inspecting)return;
     updateAddButton(inspecting);
     const {locale}=options, tokenData=inspecting.data;
-    testBuilder.hidden=!conditions.length;if(!conditions.length)return;
+    testBuilder.hidden=!conditions.length&&!edge;if(testBuilder.hidden)return;
     $('ol',testBuilder).innerHTML=conditions.map((condition,index)=>`<li><span>${escape(tokenData.tokens[condition.tokenIndex]?surfaceOf(tokenData.tokens[condition.tokenIndex]):'')} · <code>${escape(condition.key)}=${escape(condition.value)}</code></span> <button type="button" data-remove-condition="${index}" aria-label="${escape((locale==='ja'?'条件を削除: ':'Remove condition: ')+condition.key+'='+condition.value)}">${locale==='ja'?'削除':'Remove'}</button></li>`).join('');
-    $('#pattern-preview').textContent=patternSource(conditions);
+    $('#pattern-preview').textContent=edge?`probe := any_order(head:[], dependent:[]) where $head -[${edge}]-> $dependent.`:patternSource(conditions);
     $('#use-pattern').textContent=locale==='ja'?'このパターンで検索':'Search this pattern';
     $('#clear-pattern').textContent=locale==='ja'?'条件を消去':'Clear conditions';
   }
@@ -161,7 +177,7 @@ export function mountInspector(tokenLab: HTMLElement, compactLayout: MediaQueryL
     dismiss();
     if(!inspecting)return;
     const {tokenIndex,attributeKey:key,attributeMember:value}=inspecting;if(value===undefined)return;
-    conditions=addCondition(conditions,{tokenIndex,key,value});
+    edge=undefined;conditions=addCondition(conditions,{tokenIndex,key,value});
     renderComposer();
   });
   testBuilder.addEventListener('click',event=>{
@@ -171,16 +187,21 @@ export function mountInspector(tokenLab: HTMLElement, compactLayout: MediaQueryL
     conditions=conditions.filter((_,index)=>index!==removed);
     renderComposer();
   });
-  $('#clear-pattern').addEventListener('click',()=>{conditions=[];renderComposer();});
+  $('#clear-pattern').addEventListener('click',()=>{edge=undefined;conditions=[];renderComposer();});
   $('#use-pattern').addEventListener('click',()=>{
-    if(!inspecting||!conditions.length)return;
-    options.search(inspecting.run,inspecting.row,patternSource(conditions));
+    if(!inspecting||testBuilder.hidden)return;
+    options.search(inspecting.run,inspecting.row,$('#pattern-preview').textContent!);
   });
 
   tokenRibbon.addEventListener('click',event=>{
     const button=(event.target as Element).closest<HTMLButtonElement>('[data-token]');
     if(!button||!inspecting)return;
     const index=Number(button.dataset.token);
+    if(start!==undefined){
+      const lo=Math.min(start,index),hi=Math.max(start,index);
+      conditions=inspecting.data.tokens.slice(lo,hi+1).map(token=>({tokenIndex:token.index,key:'text',value:token.attributes.text}));
+      start=undefined;edge=undefined;labelPhrase();renderComposer();$('#use-pattern').focus();return;
+    }
     if(index!==inspecting.tokenIndex){
       tokenRibbon.children[inspecting.tokenIndex].setAttribute('aria-pressed','false');
       button.setAttribute('aria-pressed','true');

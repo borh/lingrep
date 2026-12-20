@@ -2270,6 +2270,33 @@ export function recheck(textarea: HTMLTextAreaElement) {
   state.view.dispatch({});
 }
 
+export function termAt(textarea: HTMLTextAreaElement, offset: number) {
+  const state = states.get(textarea);
+  if (!state?.tree || state.tree.rootNode.hasError) return null;
+  let node: SyntaxNode | null = state.tree.rootNode.namedDescendantForIndex(offset);
+  let capture: string | undefined;
+  let term: {from:number; to:number; text:string; type:string; replacement?:string} | undefined;
+  while (node) {
+    const {type, text, startIndex:from, endIndex:to} = node;
+    if (type === "named_group" || type === "capture_reference") capture = node.childForFieldName("name")?.text;
+    if (type === "pattern_definition") return {pattern:node.childForFieldName("name")?.text, capture, term};
+    if (!term && (type === "quantifier" || type === "relation_label")) term = {from,to,text,type};
+    if (!term && type === "attribute") {
+      const parent = node.parent;
+      if (parent?.type === "node_pattern") term = {from,to,text,type,replacement:""};
+      if (parent?.type === "attribute_conjunction") {
+        const siblings = parent.namedChildren;
+        const i = siblings.findIndex(n => n.startIndex === from);
+        if (i >= 0 && siblings.length > 1) {
+          term = {from:i ? siblings[i-1].endIndex : from, to:i ? to : siblings[1].startIndex, text,type,replacement:""};
+        }
+      }
+    }
+    node = node.parent;
+  }
+  return null;
+}
+
 /** Selects `from`–`to` (UTF-16 offsets) in `textarea`'s editor, or in the textarea itself when it has none, and focuses it. */
 export function selectSource(textarea: HTMLTextAreaElement, from: number, to = from) {
   textarea.setSelectionRange?.(from, to);
