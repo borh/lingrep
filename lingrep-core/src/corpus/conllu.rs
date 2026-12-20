@@ -1041,7 +1041,7 @@ fn parse_sentence(
                     parse_features(columns[5], source_name, line_number)?;
                 let head = optional(columns[6]);
                 if let Some(head) = head.as_deref() {
-                    head.parse::<usize>().map_err(|_| {
+                    parse_canonical_integer(head, true).ok_or_else(|| {
                         invalid(
                             source_name,
                             line_number,
@@ -1660,6 +1660,21 @@ mod tests {
                 CharSpan::new(6, 8)
             ]
         );
+    }
+
+    #[test]
+    fn a_head_that_is_not_a_canonical_integer_is_rejected() {
+        for head in ["+1", "01", "1.0", "-1", "x"] {
+            let input =
+                format!("1\ta\t_\tX\t_\t_\t0\troot\t_\t_\n2\tb\t_\tX\t_\t_\t{head}\tdep\t_\t_\n\n");
+            assert!(
+                Reader::new(input.as_bytes(), "head.conllu")
+                    .next()
+                    .unwrap()
+                    .is_err(),
+                "{head}"
+            );
+        }
     }
 
     #[test]

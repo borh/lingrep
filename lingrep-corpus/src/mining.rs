@@ -1676,7 +1676,7 @@ fn included_units_digest(units: &RoaringBitmap) -> InputList {
     }
 }
 
-const MAX_SENTENCE_MINING_STEPS: u32 = 1_000_000;
+const MAX_SENTENCE_MINING_STEPS: u32 = 4_000_000_000;
 
 struct MiningWork<'a> {
     cancellation: &'a CancellationFlag,
@@ -1696,7 +1696,9 @@ impl<'a> MiningWork<'a> {
             check_cancelled(self.cancellation)?;
         }
         if self.steps == MAX_SENTENCE_MINING_STEPS {
-            return Err(io::Error::other("sentence exceeded the mining work limit"));
+            return Err(io::Error::other(format!(
+                "a sentence exceeded the mining work limit of {MAX_SENTENCE_MINING_STEPS} steps; lower --max-width or --max-gap"
+            )));
         }
         self.steps += 1;
         Ok(())
@@ -2009,6 +2011,15 @@ fn write_json_line(writer: &mut impl Write, record: &impl Serialize) -> io::Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_sentence_can_spend_more_than_a_million_mining_steps() {
+        let cancellation = CancellationFlag::new();
+        let mut work = MiningWork::new(&cancellation);
+        for _ in 0..=1_000_000 {
+            work.step().unwrap();
+        }
+    }
 
     #[test]
     fn mining_symbols_round_trip_through_forced_spill_runs() {

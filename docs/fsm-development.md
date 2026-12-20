@@ -39,11 +39,12 @@ let matches = matcher.try_find_matches(&tokens)?;
 ```
 
 Candidate generation, value binding, interpretation, and graph search share
-1,000,000 work steps and 64 MiB of cumulative estimated allocation per
+4,000,000,000 work steps and 2 GiB of cumulative estimated allocation per
 sentence. Even a pattern without graph clauses can exhaust this budget.
 For example, `any_order` can evaluate many placements that yield the
-same span. Graph search also limits each sentence to 65,536 completed
-assignments and each recursive path to 128 relation clauses.
+same span. Graph search also limits each sentence to 16,777,216 completed
+assignments and each recursive path to 128 relation clauses. Graph search
+checks for cancellation every 65,536 work steps.
 
 When a limit is exceeded, the fallible `try_*` APIs return an error and no
 matches for that sentence. The `find_matches` convenience methods panic.
@@ -55,9 +56,10 @@ across a scheduled batch, shared by its sentence workers. A standalone matching
 call uses this budget for its one sentence. Output buffers and owned match
 payloads are charged before allocation; charges are not refunded within the
 batch. Exhaustion returns `MatchResourceError::BatchOutput` and no batch
-results. This budget bounds the charged output allocation, not process RSS or
-all matcher scratch storage. Successful complete matches and their ordering are
-unchanged.
+results. The executor then halves the batch and matches it again. A batch
+reduced to one sentence has a 2 GiB budget. This budget bounds the charged
+output allocation, not process RSS or all matcher scratch storage. Successful
+complete matches and their ordering are unchanged.
 
 For a body supplied through an inline CLI option, call `normalize_inline_pattern`
 and compile the resulting document with `compile_catalog`. Supply the caller's real

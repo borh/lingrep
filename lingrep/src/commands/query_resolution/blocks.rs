@@ -86,18 +86,25 @@ impl MatchingQuerySession {
                     .run_block_wave(&config.limits, plan.max_batches, plan.pool, |block| {
                         let count = block.sentences.len();
                         let mut result = sink.begin_block(count);
-                        let summary = plan.matcher.evaluate_block(
-                            &block.sentences,
-                            &budgets[block.batch_index],
-                            |idx, sentence, records| {
-                                sink.collect_sentence(
-                                    &mut result,
-                                    &block.locations[idx],
-                                    sentence,
-                                    records,
-                                )
-                            },
-                        )?;
+                        let summary = plan
+                            .matcher
+                            .evaluate_block(
+                                &block.sentences,
+                                &budgets[block.batch_index],
+                                |idx, sentence, records| {
+                                    sink.collect_sentence(
+                                        &mut result,
+                                        &block.locations[idx],
+                                        sentence,
+                                        records,
+                                    )
+                                },
+                            )
+                            .map_err(|error: ExecutionError| {
+                                error.with_corpus_sentence(|index| {
+                                    Some(block.locations.get(index)?.corpus_sentence_ordinal)
+                                })
+                            })?;
                         Ok((count, summary, result))
                     });
             let batches = match wave {

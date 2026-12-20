@@ -65,7 +65,7 @@ async fn dependency_endpoint_repairs_keep_localizable_arguments() {
             json!({"name":"o"}),
         ),
         (
-            "p := (?<v> []) where $o -[enhanced dep]-> (?<d> []), $v -[enhanced obj]-> (?<o> []).",
+            "p := (?<v> []) where $o -[enhanced dep]-> (?<d> []), $d -[enhanced obj]-> (?<o> []).",
             "editor.diag_declare_first",
             json!({"name":"o"}),
         ),

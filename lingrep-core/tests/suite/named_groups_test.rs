@@ -412,6 +412,28 @@ fn interpreted_assignments_equal_finite_role_products_under_helper_and_branch_re
 
 #[test]
 fn interpretation_limits_do_not_truncate_an_unambiguous_analysis() {
+    use lingrep_core::test_scale::ScaleKnob;
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .env(ScaleKnob::SentenceWorkSteps.variable(), "1000000")
+        .env(ScaleKnob::SentenceSearchBytes.variable(), "67108864")
+        .args([
+            "--ignored",
+            "--exact",
+            "named_groups_test::exhausted_interpretation_returns_a_resource_error",
+        ])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+#[ignore = "subprocess with lowered sentence budgets"]
+fn exhausted_interpretation_returns_a_resource_error() {
     let matcher = compile_many(&[
         "interpret $x as slot {seen: true}",
         "p := (?<x> [text=a]) ([text=x] | [text=x])* [text=z].",

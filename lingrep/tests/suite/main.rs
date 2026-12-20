@@ -55,6 +55,7 @@ mod summarize;
 mod terminal_safety;
 mod text_key_literals;
 mod tokenize_protocol;
+mod unobserved_warnings;
 mod variants_protocol;
 mod windows_text_inputs;
 

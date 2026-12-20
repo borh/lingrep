@@ -19,6 +19,7 @@ mod policy_engine;
 pub mod policy_program;
 /// Per-record policy execution traces.
 pub mod policy_trace;
+mod relation_labels;
 mod sentence_matcher;
 mod state_machine;
 pub mod types;
@@ -84,5 +85,6 @@ pub use policy_drops::{
 };
 pub use policy_engine::{OperationCounters, ProgramStats};
 pub use policy_trace::{PolicyTrace, TracedOutcome, TracedRecord};
+pub use relation_labels::RelationLabelReference;
 pub use sentence_matcher::{BoundSentenceMatcher, SentenceMatcher};
 pub use types::*;

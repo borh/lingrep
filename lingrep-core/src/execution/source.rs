@@ -231,6 +231,15 @@ impl TokenSequence for BoundSentenceInput {
         self.words.spans()
     }
 
+    fn enhanced_edges(&self) -> &[crate::corpus::conllu::EnhancedEdge] {
+        match &self.enhanced_graph {
+            EnhancedGraphInput::Observation(observation) => observation
+                .complete()
+                .map_or(&[], crate::corpus::conllu::EnhancedGraph::edges),
+            EnhancedGraphInput::NotRequested => &[],
+        }
+    }
+
     fn len(&self) -> usize {
         self.words.len()
     }

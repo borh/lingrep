@@ -33,16 +33,39 @@ pub enum MatchResourceError {
     InterpretationReplay { pattern: CompactString },
     #[error("Matching was cancelled.")]
     Cancelled,
-    #[error("Pattern `{pattern}` exceeded the {resource} budget for one sentence (limit {limit}). {remedy}", remedy = resource_remedy(.resource))]
+    #[error("Pattern `{pattern}` exceeded the {resource} budget for {which} (limit {limit}). {remedy}", which = sentence_phrase(*.sentence), remedy = resource_remedy(.resource))]
     Sentence {
         pattern: CompactString,
         resource: SentenceResource,
         limit: usize,
+        /// The sentence in the caller's numbering: the index within the
+        /// batch for [`BoundSentenceMatcher`](crate::fsm::BoundSentenceMatcher),
+        /// the corpus sentence ordinal for an execution run, and absent for
+        /// a single-sentence call.
+        sentence: Option<u64>,
     },
     #[error(
         "Matching this batch would exceed the estimated memory budget for results ({limit} bytes)."
     )]
     BatchOutput { limit: usize },
+}
+
+impl MatchResourceError {
+    /// Records `sentence` on a per-sentence limit error; other errors are unchanged.
+    #[must_use]
+    pub fn in_sentence(mut self, number: u64) -> Self {
+        if let Self::Sentence { sentence, .. } = &mut self {
+            *sentence = Some(number);
+        }
+        self
+    }
+}
+
+fn sentence_phrase(sentence: Option<u64>) -> String {
+    sentence.map_or_else(
+        || "one sentence".into(),
+        |ordinal| format!("the sentence with ordinal {ordinal}"),
+    )
 }
 
 fn resource_remedy(resource: &SentenceResource) -> &'static str {
@@ -61,24 +84,47 @@ fn resource_remedy(resource: &SentenceResource) -> &'static str {
     }
 }
 
-const MAX_ASSIGNMENTS: usize = 65_536;
-const MAX_SENTENCE_WORK: usize = 1_000_000;
-const MAX_ALLOCATION_BYTES: usize = 64 * 1024 * 1024;
+const MAX_ASSIGNMENTS: usize = 1 << 24;
+const MAX_SENTENCE_WORK: usize = 4_000_000_000;
+const CANCELLATION_POLL_STEPS: usize = 1 << 16;
+const MAX_ALLOCATION_BYTES: usize = 2 << 30;
+const BATCH_OUTPUT_BYTES: usize = 64 << 20;
+const SENTENCE_OUTPUT_BYTES: usize = 2 << 30;
+
+/// Estimated result bytes that one matcher call over `sentences` sentences may allocate.
+/// A batch that exceeds its limit is split by the caller; one sentence cannot be split.
+fn output_limit(sentences: usize) -> usize {
+    crate::test_scale::ScaleKnob::MatchOutputBytes.or(if sentences == 1 {
+        SENTENCE_OUTPUT_BYTES
+    } else {
+        BATCH_OUTPUT_BYTES
+    })
+}
 pub(super) const MAX_RELATION_DEPTH: usize = 128;
 
 pub(crate) struct MatchBudget<'a> {
     assignments: usize,
+    assignment_limit: usize,
     steps: usize,
+    step_limit: usize,
     bytes: usize,
+    byte_limit: usize,
     pub(super) output: &'a OutputBudget<'a>,
 }
 
 impl<'a> MatchBudget<'a> {
     pub(crate) fn with_output(output: &'a OutputBudget<'a>) -> Self {
+        use crate::test_scale::ScaleKnob;
+        let assignment_limit = ScaleKnob::SentenceGraphAssignments.or(MAX_ASSIGNMENTS);
+        let step_limit = ScaleKnob::SentenceWorkSteps.or(MAX_SENTENCE_WORK);
+        let byte_limit = ScaleKnob::SentenceSearchBytes.or(MAX_ALLOCATION_BYTES);
         Self {
-            assignments: MAX_ASSIGNMENTS,
-            steps: MAX_SENTENCE_WORK,
-            bytes: MAX_ALLOCATION_BYTES,
+            assignments: assignment_limit,
+            assignment_limit,
+            steps: step_limit,
+            step_limit,
+            bytes: byte_limit,
+            byte_limit,
             output,
         }
     }
@@ -96,6 +142,7 @@ impl<'a> MatchBudget<'a> {
                 pattern: pattern.into(),
                 resource,
                 limit,
+                sentence: None,
             })?;
         Ok(())
     }
@@ -109,14 +156,8 @@ impl<'a> MatchBudget<'a> {
         allocation: SentenceResource,
     ) -> Result<(), MatchResourceError> {
         self.output.check()?;
-        Self::charge(&mut self.steps, steps, pattern, work, MAX_SENTENCE_WORK)?;
-        Self::charge(
-            &mut self.bytes,
-            bytes,
-            pattern,
-            allocation,
-            MAX_ALLOCATION_BYTES,
-        )
+        Self::charge(&mut self.steps, steps, pattern, work, self.step_limit)?;
+        Self::charge(&mut self.bytes, bytes, pattern, allocation, self.byte_limit)
     }
 
     pub(super) fn interpretation(
@@ -177,12 +218,15 @@ impl<'a> MatchBudget<'a> {
     }
 
     pub(crate) fn work(&mut self, pattern: &str, steps: usize) -> Result<(), MatchResourceError> {
+        if steps > self.steps % CANCELLATION_POLL_STEPS {
+            self.output.check()?;
+        }
         Self::charge(
             &mut self.steps,
             steps,
             pattern,
             SentenceResource::GraphSteps,
-            MAX_SENTENCE_WORK,
+            self.step_limit,
         )
     }
 
@@ -196,7 +240,7 @@ impl<'a> MatchBudget<'a> {
             bytes,
             pattern,
             SentenceResource::GraphBytes,
-            MAX_ALLOCATION_BYTES,
+            self.byte_limit,
         )
     }
 
@@ -210,7 +254,7 @@ impl<'a> MatchBudget<'a> {
             1,
             pattern,
             SentenceResource::GraphAssignments,
-            MAX_ASSIGNMENTS,
+            self.assignment_limit,
         )?;
         self.allocate(pattern, bytes)
     }
@@ -248,11 +292,15 @@ pub(crate) struct SharedOutputBudget {
 
 impl Default for SharedOutputBudget {
     fn default() -> Self {
-        Self::new(crate::test_scale::ScaleKnob::MatchOutputBytes.or(64 * 1024 * 1024))
+        Self::for_sentences(usize::MAX)
     }
 }
 
 impl SharedOutputBudget {
+    pub(crate) fn for_sentences(sentences: usize) -> Self {
+        Self::new(output_limit(sentences))
+    }
+
     pub(crate) fn new(limit: usize) -> Self {
         Self {
             cancel: None,
@@ -376,11 +424,15 @@ pub(crate) struct OutputBudget<'a> {
 
 impl Default for OutputBudget<'static> {
     fn default() -> Self {
-        Self::new(crate::test_scale::ScaleKnob::MatchOutputBytes.or(64 * 1024 * 1024))
+        Self::new(output_limit(usize::MAX))
     }
 }
 
 impl OutputBudget<'static> {
+    pub(crate) fn for_single_sentence() -> Self {
+        Self::new(output_limit(1))
+    }
+
     pub(crate) fn new(limit: usize) -> Self {
         Self {
             backing: OutputBudgetBacking::Standalone {

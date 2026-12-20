@@ -50,7 +50,8 @@ impl<'a> BoundSentenceMatcher<'a> {
         pool: &rayon::ThreadPool,
         sentences: &[BoundSentenceInput],
     ) -> Result<Vec<Vec<Match>>, BoundExecutionError> {
-        let output = SharedOutputBudget::default().with_cancellation(self.cancel);
+        let output =
+            SharedOutputBudget::for_sentences(sentences.len()).with_cancellation(self.cancel);
         output
             .reserve_buffer::<Result<Vec<Match>, BoundExecutionError>>(
                 sentences.len().saturating_mul(4),
@@ -62,12 +63,18 @@ impl<'a> BoundSentenceMatcher<'a> {
             sentences
                 .par_chunks(chunk_size)
                 .zip(rows.par_chunks_mut(chunk_size))
-                .try_for_each(|(chunk, out_chunk)| {
+                .enumerate()
+                .try_for_each(|(chunk_idx, (chunk, out_chunk))| {
                     let lease = output.lease();
-                    for (sentence, slot) in chunk.iter().zip(out_chunk.iter_mut()) {
+                    for (offset, (sentence, slot)) in
+                        chunk.iter().zip(out_chunk.iter_mut()).enumerate()
+                    {
                         *slot = self
                             .matcher
-                            .find_matches_input_with_output(sentence, &lease)?;
+                            .find_matches_input_with_output(sentence, &lease)
+                            .map_err(|error| {
+                                error.in_sentence((chunk_idx * chunk_size + offset) as u64)
+                            })?;
                     }
                     Ok(())
                 })
@@ -98,11 +105,21 @@ impl<'a> BoundSentenceMatcher<'a> {
             .into_iter()
             .collect();
         if reach.is_empty() {
-            return self.match_all(pool, &sentences[targets]);
+            let first = targets.start as u64;
+            return self
+                .match_all(pool, &sentences[targets])
+                .map_err(|error| match error {
+                    BoundExecutionError::Resource(crate::fsm::MatchResourceError::Sentence {
+                        sentence: Some(index),
+                        ..
+                    }) => error.in_sentence(first + index),
+                    other => other,
+                });
         }
         let stride = reach.len();
         debug_assert_eq!(links.len(), sentences.len() * stride);
-        let output = SharedOutputBudget::default().with_cancellation(self.cancel);
+        let output =
+            SharedOutputBudget::for_sentences(targets.len()).with_cancellation(self.cancel);
         output
             .reserve_buffer::<Result<Vec<Match>, BoundExecutionError>>(
                 targets.len().saturating_mul(4),
@@ -128,11 +145,14 @@ impl<'a> BoundSentenceMatcher<'a> {
                                 (name, &sentences[window.before], &sentences[window.after])
                             })
                             .collect();
-                        *slot = self.matcher.find_matches_input_in_windows_with_output(
-                            &sentences[index],
-                            &windows,
-                            &lease,
-                        )?;
+                        *slot = self
+                            .matcher
+                            .find_matches_input_in_windows_with_output(
+                                &sentences[index],
+                                &windows,
+                                &lease,
+                            )
+                            .map_err(|error| error.in_sentence(index as u64))?;
                     }
                     Ok(())
                 })

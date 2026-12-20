@@ -486,7 +486,7 @@
   "editor.diag_reference": "パターンの参照が無効です。",
   "editor.diag_bind_or_test": "${name} は未定義です。{name}:[] に置き換えると、語の割り当てごとに 1 件ずつ一致します。_ にすると語を束縛せず、パターン本体の一致ごとに係り受けの有無だけを調べます。",
   "editor.diag_capture_word": "${name} は未定義です。パターン本体で {name}:[] のように 1 語をキャプチャするか、参照名を修正してください。",
-  "editor.diag_declare_first": "${name} を束縛する条件を、この参照より前に移動してください。",
+  "editor.diag_declare_first": "${name} を束縛する条件がこの条件に依存しています。どちらかの条件を、パターンのキャプチャか循環の外で束縛されたノードから始めてください。",
   "editor.diag_endpoint_width": "この端点には 1 トークンだけが必要です（推定幅 {width}）。関係に使う語だけをキャプチャし、残りはキャプチャの外に置いてください。",
   "editor.diag_reference_detail": "パターンの参照エラー：{detail}",
   "editor.diag_unclosed": "`{open}` が閉じられていません。対応する `{close}` を追加してください。",

@@ -20,6 +20,12 @@ pub enum ScaleKnob {
     WindowRunRecords,
     /// Estimated bytes of results one matcher batch may allocate.
     MatchOutputBytes,
+    /// Work steps the matcher may spend on one sentence.
+    SentenceWorkSteps,
+    /// Estimated bytes the matcher may allocate while searching one sentence.
+    SentenceSearchBytes,
+    /// Graph assignments the matcher may enumerate for one sentence.
+    SentenceGraphAssignments,
     /// Pending posting bytes held in memory before a postings run is written.
     PostingsRunBytes,
     /// Estimated bytes of compound chains derived from one sentence.
@@ -30,11 +36,14 @@ pub enum ScaleKnob {
 
 impl ScaleKnob {
     #[cfg(any(test, feature = "testing"))]
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 10] = [
         Self::SummaryResidentKeys,
         Self::SummaryMergeFanIn,
         Self::WindowRunRecords,
         Self::MatchOutputBytes,
+        Self::SentenceWorkSteps,
+        Self::SentenceSearchBytes,
+        Self::SentenceGraphAssignments,
         Self::PostingsRunBytes,
         Self::CompoundChainBytes,
         Self::CompoundPatterns,
@@ -47,6 +56,9 @@ impl ScaleKnob {
             Self::SummaryMergeFanIn => "LINGREP_TEST_SUMMARY_MERGE_FAN_IN",
             Self::WindowRunRecords => "LINGREP_TEST_WINDOW_RUN_RECORDS",
             Self::MatchOutputBytes => "LINGREP_TEST_MATCH_OUTPUT_BYTES",
+            Self::SentenceWorkSteps => "LINGREP_TEST_SENTENCE_WORK_STEPS",
+            Self::SentenceSearchBytes => "LINGREP_TEST_SENTENCE_SEARCH_BYTES",
+            Self::SentenceGraphAssignments => "LINGREP_TEST_SENTENCE_GRAPH_ASSIGNMENTS",
             Self::PostingsRunBytes => "LINGREP_TEST_POSTINGS_RUN_BYTES",
             Self::CompoundChainBytes => "LINGREP_TEST_COMPOUND_CHAIN_BYTES",
             Self::CompoundPatterns => "LINGREP_TEST_COMPOUND_PATTERNS",

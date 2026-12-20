@@ -1146,6 +1146,20 @@ impl QueryCompletionMetrics {
         )
     }
 
+    /// For a run that scanned its whole scope without sampling.
+    pub(crate) fn write_unobserved_value_notices(
+        &self,
+        compiled: &CompileOutput,
+        config: &ExecutionCliConfig,
+    ) -> Result<(), CliError> {
+        crate::attribute_binding::write_unobserved_value_notices(
+            compiled,
+            &self.report,
+            config,
+            &self.run_id,
+        )
+    }
+
     pub(crate) fn write_post_run_notices(
         &self,
         compiled: &CompileOutput,

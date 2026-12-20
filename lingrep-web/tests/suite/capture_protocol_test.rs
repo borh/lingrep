@@ -164,6 +164,7 @@ fn cancellation_is_observed_before_the_next_capture_push() {
             trace: None,
             out_of_set_labels: Vec::new(),
             span_kinds_observed: Vec::new(),
+            observations: Default::default(),
         })
     );
     assert_eq!(sink.pushes, 1);

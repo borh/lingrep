@@ -443,6 +443,11 @@ pub(super) fn run_with_writers(
             None,
             args.trace_policy.is_some(),
         )?;
+        if !limited && sample.is_none() {
+            completed
+                .metrics
+                .write_unobserved_value_notices(&compiled, config)?;
+        }
         let scope_report =
             completed
                 .metrics
@@ -541,6 +546,57 @@ fn human_tokens(
         }
     }
     Ok(tokens)
+}
+
+/// One `name=value` entry per binding, separated by spaces. A word node is
+/// written as its surface and one-based word ID, an empty node as its
+/// CoNLL-U decimal ID.
+fn human_graph_bindings(
+    sentence: &dyn lingrep_core::token_match::TokenSequence,
+    bindings: &[lingrep_core::fsm::GraphBinding],
+    location: &lingrep_core::execution::SentenceLocation,
+) -> Result<String, crate::direct_source::MissingRequiredAttribute> {
+    use lingrep_core::corpus::conllu::EnhancedNodeId;
+    use lingrep_core::fsm::GraphBinding;
+    let node = |node: &EnhancedNodeId| match *node {
+        EnhancedNodeId::Word { token_index } => {
+            let surface = if token_index < sentence.len() {
+                matched_orth_tokens(sentence, token_index..token_index + 1, location)?.concat()
+            } else {
+                String::new()
+            };
+            Ok(format!("{surface}#{}", token_index + 1))
+        }
+        EnhancedNodeId::Empty { boundary, subindex } => Ok(format!("#{boundary}.{subindex}")),
+    };
+    let mut entries = Vec::with_capacity(bindings.len());
+    for binding in bindings {
+        entries.push(match binding {
+            GraphBinding::Node {
+                name, node: bound, ..
+            } => format!("{name}={}", node(bound)?),
+            GraphBinding::Count { name, value } => match value {
+                Some(value) => format!("{name}={value}"),
+                None => format!("{name}=unknown"),
+            },
+            GraphBinding::Measure { name, value } => match value.number() {
+                Some(number) => format!("{name}={number}"),
+                None => format!("{name}={}", value.status()),
+            },
+            GraphBinding::Edge {
+                name,
+                head,
+                dependent,
+                relation,
+            } => format!("{name}={relation}({}→{})", node(head)?, node(dependent)?),
+            GraphBinding::Document { name, value } => format!("{name}={value}"),
+        });
+    }
+    Ok(
+        lingrep_cli_common::SafeText::from_untrusted(&entries.join(" "))
+            .as_str()
+            .to_owned(),
+    )
 }
 
 fn original_char_range(
@@ -1100,6 +1156,12 @@ impl<'a, W: Write> DirectMatchSink<'a, W> {
                                 .join(",")
                         )
                         .map_err(execution_output_io)?;
+                    }
+                    if !record.graph_bindings.is_empty() {
+                        let bindings =
+                            human_graph_bindings(sentence, record.graph_bindings, location)
+                                .map_err(ExecutionError::from)?;
+                        writeln!(self.writer, "{bindings}").map_err(execution_output_io)?;
                     }
                     let row = HumanKwicRow {
                         left: human_tokens(sentence, left.clone(), location, self.conllu_spacing)

@@ -486,7 +486,7 @@
   "editor.diag_reference": "Pattern references are invalid.",
   "editor.diag_bind_or_test": "${name} is unbound. Replace it with {name}:[] for one match per assignment, or _ to test existence once per body match without binding a word.",
   "editor.diag_capture_word": "${name} is unbound. Use a one-word capture in the pattern, such as {name}:[], or correct the name.",
-  "editor.diag_declare_first": "Move the constraint that binds ${name} before this use.",
+  "editor.diag_declare_first": "The constraint that binds ${name} depends on this one. Start one of them from a pattern capture or from a node bound outside the cycle.",
   "editor.diag_endpoint_width": "This endpoint must capture exactly one token (inferred width {width}). Capture just the word used in the relation and keep the rest outside the capture.",
   "editor.diag_reference_detail": "Pattern reference error: {detail}",
   "editor.diag_unclosed": "Unclosed `{open}`. Add the matching `{close}`.",

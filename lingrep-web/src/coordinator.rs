@@ -1600,6 +1600,7 @@ mod tests {
                     pattern: "connected".into(),
                     resource: lingrep_core::fsm::SentenceResource::GraphAssignments,
                     limit: 65_536,
+                    sentence: None,
                 },
             ),
         ));
@@ -2483,6 +2484,7 @@ mod tests {
             trace: None,
             out_of_set_labels: Vec::new(),
             span_kinds_observed: Vec::new(),
+            observations: Default::default(),
         }
     }
 

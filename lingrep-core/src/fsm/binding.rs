@@ -112,6 +112,17 @@ pub enum BoundExecutionError {
     EnhancedGraphWordCountMismatch { expected: usize, actual: usize },
 }
 
+impl BoundExecutionError {
+    /// Records `sentence` on a per-sentence limit error; other errors are unchanged.
+    #[must_use]
+    pub fn in_sentence(self, sentence: u64) -> Self {
+        match self {
+            Self::Resource(error) => Self::Resource(error.in_sentence(sentence)),
+            other => other,
+        }
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum BoundExplanationError {
     #[error("{0}")]

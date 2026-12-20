@@ -221,6 +221,19 @@ dependency constraints, independent of `--context`. TSV provides one row per
 evidence word. Save JSONL when you need the corpus identity and completion
 record. [TSV evidence fields](lingrep-tsv-contracts.md)
 
+Text output prints a record's graph bindings on the line before the match.
+For `[upos=VERB] -[obj]-> o:[upos=NOUN]` over a verb with two objects, the two
+records differ in that line. A word is shown as its surface and word ID.
+
+```text
+o=本#1
+本と雑誌を ⟦読む⟧
+o=雑誌#3
+本と雑誌を ⟦読む⟧
+```
+
+Plain `--tsv` rows omit bindings. Use `--tsv --evidence` or `--json` to read them.
+
 ### Comparing two patterns' occurrences
 
 ```bash
@@ -557,8 +570,8 @@ attributes. Each increasing tuple of token positions counts once, even
 when multiple tuples share endpoints. A sequence stays within one sentence.
 Support is the number of distinct units containing any such tuple, so an
 extension cannot have greater support than its prefix.
-If a sentence exceeds the mining work limit, the run fails before publishing
-a bundle. Lower `--max-width` or `--max-gap` to narrow the search.
+If a sentence exceeds the mining work limit of 4,000,000,000 steps, the run
+fails before publishing a bundle. Lower `--max-width` or `--max-gap` to narrow the search.
 
 To count rows from `patterns.jsonl`, use the same attributes, width, and
 gap settings as in discovery. Each row's `max_gap` must match the command.

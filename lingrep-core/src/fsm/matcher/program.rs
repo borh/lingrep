@@ -707,6 +707,12 @@ impl Program {
                 }
             }
         }
+        for relation in &relations {
+            basic_surface.insert(relation.head);
+            if let RuntimeRelationTarget::Captured { capture, .. } = &relation.target {
+                basic_surface.insert(*capture);
+            }
+        }
         let requires_empty_node = enhanced_relations.iter().any(|relation| {
             relation.polarity == RelationPolarity::Positive
                 && [&relation.head, &relation.dependent]
@@ -3085,6 +3091,7 @@ fn enhanced_assignments_from<S: TokenSequence + ?Sized>(
             pattern: pattern.into(),
             resource: crate::fsm::SentenceResource::GraphDepth,
             limit: MAX_RELATION_DEPTH,
+            sentence: None,
         });
     }
     if index == relations.len() {
@@ -3628,12 +3635,18 @@ fn enhanced_negative_relations_hold<S: TokenSequence + ?Sized>(
             }
             RuntimeLayer::Basic { .. } => {
                 budget.step(pattern)?;
-                if let (
+                let (
                     EnhancedNodeId::Word { token_index: h },
                     EnhancedNodeId::Word { token_index: d },
                 ) = (head, dependent)
-                    && let Some((actual_head, label)) =
-                        graph_index.basic_parent.get(d).copied().flatten()
+                else {
+                    return Ok(false);
+                };
+                if !graph_index.basic_usable {
+                    return Ok(false);
+                }
+                if let Some((actual_head, label)) =
+                    graph_index.basic_parent.get(d).copied().flatten()
                     && actual_head == h
                     && relation_label_matches(&relation.labels, label)
                 {
@@ -4792,6 +4805,34 @@ mod tests {
     }
 
     #[test]
+    fn fixtures_that_exhaust_lowered_sentence_budgets_return_resource_errors() {
+        use crate::test_scale::ScaleKnob;
+        let module = module_path!().split_once("::").unwrap().1;
+        let workers = [
+            "candidate_search_bounds_uninspected_placements_before_publication",
+            "root_only_graph_scans_exhaust_the_work_budget",
+            "exhausting_a_negative_regular_path_search_returns_a_resource_error",
+            "graph_chain_with_no_complete_assignment_returns_a_resource_error",
+        ]
+        .map(|worker| format!("{module}::{worker}"));
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .env(ScaleKnob::SentenceWorkSteps.variable(), "1000000")
+            .env(ScaleKnob::SentenceSearchBytes.variable(), "67108864")
+            .env(ScaleKnob::SentenceGraphAssignments.variable(), "65536")
+            .args(["--ignored", "--exact"])
+            .args(&workers)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("4 passed"),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
+    #[ignore = "subprocess with lowered sentence budgets"]
     fn candidate_search_bounds_uninspected_placements_before_publication() {
         let matcher = compile_catalog(
             PatternSource::named("placements.lx", "p := any_order(a:[], b:[], c:[], d:[])."),
@@ -5709,6 +5750,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "subprocess with lowered sentence budgets"]
     fn root_only_graph_scans_exhaust_the_work_budget() {
         for layer in ["", "enhanced "] {
             let catalog = compile_catalog(
@@ -5753,6 +5795,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "subprocess with lowered sentence budgets"]
     fn exhausting_a_negative_regular_path_search_returns_a_resource_error() {
         let (bound, input) =
             graph_fixture_with_clauses(1100, "$v -[obj]-> d:[], not $d -[path(^obj nmod)]-> $v");
@@ -5768,6 +5811,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "subprocess with lowered sentence budgets"]
     fn graph_chain_with_no_complete_assignment_returns_a_resource_error() {
         let (bound, input) =
             graph_fixture_with_clauses(1100, "$v -[*]-> (?<b0> []), $b0 -[*]-> (?<b1> [])");

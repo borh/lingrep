@@ -403,7 +403,7 @@ impl Display for EndpointRepair {
             ),
             Self::DeclareFirst { name } => write!(
                 f,
-                "Graph binding `${name}` is referenced before it is declared. Move the constraint that binds it before this use."
+                "Graph binding `${name}` is bound by a constraint that depends on this one. Start one of these constraints from a pattern capture or from a node bound outside the cycle."
             ),
             Self::SingleWord { width } => write!(
                 f,

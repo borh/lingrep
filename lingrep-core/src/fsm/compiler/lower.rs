@@ -484,6 +484,46 @@ impl DocumentDraft {
     }
 }
 
+/// Orders positive relations so that each one follows the relations that bind
+/// the nodes it references, keeping source order otherwise. Relations that no
+/// order satisfies keep their source order after the rest.
+fn declarations_first(
+    relations: Vec<super::model::ParsedEnhancedRelation>,
+    binders: &HashSet<CompactString>,
+) -> Vec<super::model::ParsedEnhancedRelation> {
+    use super::model::ParsedEnhancedEndpoint::{Binding, Reference};
+    let mut declared = HashSet::new();
+    let mut pending: Vec<_> = relations.into_iter().map(Some).collect();
+    let mut ordered = Vec::with_capacity(pending.len());
+    while let Some(slot) = pending.iter_mut().find(|slot| {
+        slot.as_ref().is_some_and(|relation| {
+            relation.polarity == RelationPolarity::Negative
+                || [&relation.head, &relation.dependent].into_iter().all(
+                    |endpoint| match endpoint {
+                        Reference { name, .. } => {
+                            !binders.contains(name) || declared.contains(name)
+                        }
+                        _ => true,
+                    },
+                )
+        })
+    }) {
+        let Some(relation) = slot.take() else {
+            break;
+        };
+        if relation.polarity == RelationPolarity::Positive {
+            for endpoint in [&relation.head, &relation.dependent] {
+                if let Binding { name, .. } = endpoint {
+                    declared.insert(name.clone());
+                }
+            }
+        }
+        ordered.push(relation);
+    }
+    ordered.extend(pending.into_iter().flatten());
+    ordered
+}
+
 impl<'a, 'src> Lowerer<'a, 'src> {
     fn new(
         source: &'a PatternSource<'src>,
@@ -777,6 +817,10 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                         "unknown named node in lingrep patterns document",
                     ));
                 }
+            }
+            if child.has_error() {
+                self.check_recovery_subtree(child)?;
+                return Err(self.recovery_error(child));
             }
             let label = child
                 .kind()
@@ -2077,10 +2121,17 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                     return Err(self.error(
                         where_node,
                         DiagnosticCode::WhereOnFragment,
-                        "a fragment may not declare a `where` clause: a \
-                         fragment never emits, so the clause could act only \
-                         through inclusion — declare it on the emitting \
-                         pattern instead",
+                        if focused {
+                            "a fragment may not contain a dependency arrow: a \
+                             fragment never emits, so the arrow could act only \
+                             through inclusion — declare it on the emitting \
+                             pattern instead"
+                        } else {
+                            "a fragment may not declare a `where` clause: a \
+                             fragment never emits, so the clause could act only \
+                             through inclusion — declare it on the emitting \
+                             pattern instead"
+                        },
                     ));
                 }
                 if focused {
@@ -2756,6 +2807,16 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                 "end the arrow with a token test, `_` or a named node",
             )
         })?;
+        if anchor.kind() != "named_group"
+            && peer.kind() == "graph_node_binding"
+            && self.capture_name(peer)? == focus_name
+        {
+            return Err(self.error(
+                peer,
+                DiagnosticCode::EnhancedGraphBindingDuplicate,
+                "the left word of this arrow is already `$focus`. Choose another name for this node, or name the left word",
+            ));
+        }
         let span = self.span_of(peer)?;
         let focus_span = self.span_of(anchor)?;
         let polarity = RelationPolarity::Positive;
@@ -2938,6 +2999,50 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                 LoweredRelation::Graph(relation) => enhanced_relations.push(relation),
             }
         }
+        // A captured edge that names a graph-node binder is evaluated with the binder's assignment.
+        let binders: HashSet<CompactString> = enhanced_relations
+            .iter()
+            .flat_map(|relation| [&relation.head, &relation.dependent])
+            .filter_map(|endpoint| match endpoint {
+                super::model::ParsedEnhancedEndpoint::Binding { name, .. } => Some(name.clone()),
+                _ => None,
+            })
+            .collect();
+        let (bound, relations): (Vec<_>, Vec<_>) =
+            relations
+                .into_iter()
+                .partition(|relation: &ParsedRelation| {
+                    matches!(&relation.target, ParsedRelationTarget::Captured { capture, .. }
+                    if binders.contains(&relation.head) || binders.contains(capture))
+                });
+        for relation in bound {
+            let ParsedRelationTarget::Captured {
+                polarity,
+                capture,
+                span,
+            } = relation.target
+            else {
+                continue;
+            };
+            enhanced_relations.push(super::model::ParsedEnhancedRelation {
+                extent: super::model::RelationExtent::Edge,
+                layer: super::model::DependencyLayer::Basic,
+                polarity,
+                head: super::model::ParsedEnhancedEndpoint::Reference {
+                    name: relation.head,
+                    span: relation.head_span,
+                },
+                labels: relation.labels,
+                label_span: relation.label_span,
+                regular: None,
+                edge: None,
+                dependent: super::model::ParsedEnhancedEndpoint::Reference {
+                    name: capture,
+                    span,
+                },
+            });
+        }
+        let enhanced_relations = declarations_first(enhanced_relations, &binders);
         Ok(WhereClause {
             relations: relations.into_boxed_slice(),
             enhanced_relations: enhanced_relations.into_boxed_slice(),
@@ -3403,6 +3508,25 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                 Ok(operator != "+")
             }
             "path_step" => {
+                if node.child_by_field_name("inverse").is_none()
+                    && node
+                        .child_by_field_name("label")
+                        .is_some_and(|label| label.kind() == "set_reference")
+                    && self
+                        .source
+                        .text
+                        .get(..node.start_byte())
+                        .unwrap_or_default()
+                        .chars()
+                        .next_back()
+                        .is_some_and(|previous| previous.is_alphanumeric() || previous == '*')
+                {
+                    return Err(self.error(
+                        node,
+                        DiagnosticCode::InvalidRelationLabel,
+                        "a label inside `path(…)` takes no deep feature. Put a space before a set reference, or use `-[+ LABEL@feature]->` to test a deep feature on every edge",
+                    ));
+                }
                 ops[entry] = PathOp::Step {
                     labels: (self.lower_relation_labels(node)?, self.span_of(node)?),
                     inverse: node.child_by_field_name("inverse").is_some(),
@@ -4690,11 +4814,70 @@ impl<'a, 'src> Lowerer<'a, 'src> {
             "choose one direction: `[] -[obj]-> []` or `[] <-[obj]- []`".into()
         } else if text.contains("<-[") {
             "in `where`, write the head first: `$head -[obj]-> $dependent`. Use `[] <-[obj]- []` for a focused search".into()
-        } else if text.contains("count(") && text.contains("]->") {
-            "count requires a dependent token test. Use `count($v -[obj]-> []) as $n` to count all objects".into()
+        } else if let Some((_, counted)) = text.split_once("count(")
+            && let Some((_, dependent)) = counted.split_once("]->")
+        {
+            let dependent = dependent.trim_start();
+            let after = dependent
+                .split_once(')')
+                .map_or("", |(_, after)| after.trim_start());
+            if dependent.starts_with(['_', '$']) {
+                "count requires a dependent token test. Use `count($v -[obj]-> []) as $n` to count all objects".into()
+            } else if after.starts_with(['<', '>', '=', '!']) {
+                "a count takes no comparison. Put a range on the dependent test, as in `count($v -[obj]-> []{2,}) as $n`".into()
+            } else {
+                "invalid lingrep patterns syntax".into()
+            }
+        } else if self.is_in_where_clause(node)
+            && self
+                .text(node.parent().unwrap_or(node))
+                .is_ok_and(|constraint| {
+                    constraint.contains(" first ") && constraint.contains(" last ")
+                })
+        {
+            "a path takes `first` or `last`, not both. Write two constraints over the same endpoints: `$v -[+ * first obj]-> d:[], $v -[+ * last nmod]-> $d`".into()
+        } else if matches!(text, "!" | "not")
+            && self
+                .source
+                .text
+                .get(..node.start_byte())
+                .unwrap_or_default()
+                .trim_end()
+                .ends_with(':')
+        {
+            "a named node takes a token test. Negate inside the brackets, as in `d:[upos!=NOUN]`"
+                .into()
+        } else if let Some(name) = text.strip_suffix(':')
+            && matches!(
+                name,
+                "count"
+                    | "span"
+                    | "relation"
+                    | "alternate"
+                    | "same_entity"
+                    | "next_word"
+                    | "basic_head"
+            )
+        {
+            format!(
+                "`{name}` begins a `where` form and cannot name a node at the start of a constraint. Choose another name"
+            )
+        } else if text.starts_with("-[") && !self.is_in_where_clause(node) {
+            "a dependency arrow in the pattern body is one edge and takes no `where` clause. For several edges, name the words and write each edge in `where`: `v:[upos=VERB] where $v -[obj]-> o:[], $o -[nmod]-> _`".into()
+        } else if text
+            .split(['=', '~', '!', '<', '>', ' '])
+            .next()
+            .is_some_and(|key| key.contains('.') && key.contains(|c: char| c.is_ascii_uppercase()))
+        {
+            "attribute keys are lowercase. A CoNLL-U MISC key such as `SpaceAfter` is written `misc.space.after`".into()
         } else {
             "invalid lingrep patterns syntax".into()
         }
+    }
+
+    fn is_in_where_clause(&self, node: Node<'_>) -> bool {
+        std::iter::successors(node.parent(), Node::parent)
+            .any(|ancestor| ancestor.kind() == "where_clause")
     }
 
     fn invalid_projection_attribute(&self, node: Node<'_>) -> Option<CompileError> {

@@ -426,12 +426,14 @@ pub struct EvaluatedBlockSummary {
     pub policy_stats: PolicyStats,
     pub program_stats: ProgramStats,
     pub span_kinds_observed: Vec<bool>,
+    pub observations: super::ScanObservations,
 }
 
 pub struct BlockMatcher<'a> {
     catalog: &'a BoundCatalog,
     policy: SentencePolicy<'a>,
     span_kinds: Box<[String]>,
+    probe: super::scan_observation::ScanProbe,
     cancel: &'a CancellationFlag,
 }
 
@@ -464,6 +466,7 @@ impl<'a> BlockMatcher<'a> {
             catalog,
             policy,
             span_kinds,
+            probe: super::scan_observation::ScanProbe::new(catalog),
             cancel,
         })
     }
@@ -492,6 +495,7 @@ impl<'a> BlockMatcher<'a> {
     ) {
         report.policy_stats.merge_from(summary.policy_stats);
         report.program_stats.merge_from(summary.program_stats);
+        report.observations.merge(summary.observations);
         if !summary.span_kinds_observed.is_empty() {
             report
                 .span_kinds_observed
@@ -527,17 +531,23 @@ impl<'a> BlockMatcher<'a> {
         } else {
             vec![false; self.span_kinds.len()]
         };
+        let mut observations = super::ScanObservations::default();
 
         for (index, sentence) in sentences.iter().enumerate() {
             let matches = match self.catalog.find_matches_with_output(sentence, &lease) {
                 Ok(matches) => matches,
                 Err(BoundExecutionError::Resource(MatchResourceError::BatchOutput { .. })) => {
-                    let standalone = OutputBudget::default().with_cancellation(Some(self.cancel));
+                    let standalone =
+                        OutputBudget::for_single_sentence().with_cancellation(Some(self.cancel));
                     self.catalog
                         .find_matches_with_output(sentence, &standalone)
-                        .map_err(ExecutionError::Matching)?
+                        .map_err(|error| {
+                            ExecutionError::Matching(error.in_sentence(index as u64))
+                        })?
                 }
-                Err(error) => return Err(ExecutionError::Matching(error).into()),
+                Err(error) => {
+                    return Err(ExecutionError::Matching(error.in_sentence(index as u64)).into());
+                }
             };
             tokens_scanned = tokens_scanned
                 .checked_add(sentence.len())
@@ -555,6 +565,8 @@ impl<'a> BlockMatcher<'a> {
                     }
                 }
             }
+
+            self.probe.observe(sentence, &mut observations);
 
             let records = match &self.policy {
                 SentencePolicy::Passthrough => BlockSentenceRecords::Raw(matches),
@@ -581,6 +593,7 @@ impl<'a> BlockMatcher<'a> {
             policy_stats,
             program_stats,
             span_kinds_observed,
+            observations,
         })
     }
 }

@@ -126,6 +126,8 @@ pub struct ExecutionReport {
     /// [`CompiledCatalog::span_constraint_kinds`](crate::fsm::CompiledCatalog::span_constraint_kinds),
     /// or empty when no sentence was observed.
     pub span_kinds_observed: Vec<bool>,
+    /// Which catalog-named annotation keys and relation labels the admitted sentences carried.
+    pub observations: super::ScanObservations,
 }
 
 /// Terminal state of a successful or cooperatively cancelled run.
@@ -612,6 +614,7 @@ where
                     .keys()
                     .cloned()
                     .collect(),
+                super::scan_observation::ScanProbe::new(fsm),
             ),
         },
     )?;
@@ -966,13 +969,19 @@ struct PublicationState {
     logical_pending: usize,
     labels: Box<[crate::fsm::LabelDeclaration]>,
     span_kinds: Box<[String]>,
+    probe: super::scan_observation::ScanProbe,
 }
 
 impl PublicationState {
-    fn new(labels: &[crate::fsm::LabelDeclaration], span_kinds: Box<[String]>) -> Self {
+    fn new(
+        labels: &[crate::fsm::LabelDeclaration],
+        span_kinds: Box<[String]>,
+        probe: super::scan_observation::ScanProbe,
+    ) -> Self {
         Self {
             labels: labels.into(),
             span_kinds,
+            probe,
             ..Self::default()
         }
     }
@@ -994,6 +1003,7 @@ impl PublicationState {
                 *observed = *observed || sentence.spans().iter().any(|span| span.kind == *kind);
             }
         }
+        self.probe.observe(sentence, &mut self.current.observations);
         self.current.counts.observe_match(sentence, matches)
     }
 
@@ -1378,7 +1388,12 @@ where
                     width = (end - next) / 2;
                     continue;
                 }
-                result => result?,
+                result => result.map_err(|error| {
+                    error.with_corpus_sentence(|index| {
+                        let location = locations.get(index.checked_sub(targets.start)?)?;
+                        Some(location.corpus_sentence_ordinal)
+                    })
+                })?,
             };
             let sentences = &held[next..end];
             debug_assert_eq!(found.len(), sentences.len());
@@ -2162,7 +2177,7 @@ mod tests {
                               targets: Range<usize>| {
                     Ok(matcher(&sentences[targets]))
                 },
-                state: PublicationState::new(labels, Box::default()),
+                state: PublicationState::new(labels, Box::default(), Default::default()),
             },
         )
     }

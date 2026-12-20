@@ -189,9 +189,14 @@ fn graph_assignment_exhaustion_reports_a_matching_error_without_complete_results
     let input = write(
         directory.path(),
         "wide.conllu",
-        &conllu_sentence("wide", &words),
+        &format!(
+            "{}{}",
+            conllu_sentence("narrow", &words[..2]),
+            conllu_sentence("wide", &words)
+        ),
     );
     let output = lingrep()
+        .env("LINGREP_TEST_SENTENCE_GRAPH_ASSIGNMENTS", "65536")
         .args(["--json", "matches", "--patterns"])
         .arg(catalog)
         .arg(input)
@@ -204,8 +209,13 @@ fn graph_assignment_exhaustion_reports_a_matching_error_without_complete_results
         .find(|event| event["data"]["code"] == "graph_assignment_limit")
         .expect("graph resource diagnostic");
     assert_eq!(diagnostic["data"]["stage"], "matching");
+    assert_eq!(
+        diagnostic["data"]["location"]["corpus_sentence_ordinal"], 1,
+        "{diagnostic}"
+    );
     let description = String::from_utf8(output.stderr.clone()).unwrap();
     assert!(description.contains("connected"));
+    assert!(description.contains("the sentence with ordinal 1"));
     assert!(description.contains("ordering constraint"));
     assert!(
         !parse_jsonl(&output.stdout)
@@ -213,6 +223,161 @@ fn graph_assignment_exhaustion_reports_a_matching_error_without_complete_results
             .any(|event| event["type"] == "complete")
     );
     assert!(matches(&output).is_empty());
+}
+
+#[test]
+fn a_sentence_limit_on_a_prepared_corpus_names_the_sentence() {
+    let directory = TempDir::new().unwrap();
+    let clauses = (0..5)
+        .map(|index| format!("$v -[*]-> (?<b{index}> [])"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut words = vec![("v", "v", "VERB", "_", 0, "root")];
+    words.extend((0..31).map(|_| ("n", "n", "NOUN", "_", 1, "obj")));
+    let input = write(
+        directory.path(),
+        "wide.conllu",
+        &format!(
+            "{}{}",
+            conllu_sentence("narrow", &words[..2]),
+            conllu_sentence("wide", &words)
+        ),
+    );
+    let artifact = directory.path().join("wide.lingcorpus");
+    crate::support::build_corpus(&input, &artifact);
+    let output = lingrep()
+        .env("LINGREP_TEST_SENTENCE_GRAPH_ASSIGNMENTS", "65536")
+        .args(["--json", "matches", "--limit", "all", "--pattern"])
+        .arg(format!(
+            "pattern connected := (?<v> [upos=VERB]) where {clauses}."
+        ))
+        .arg("--corpus")
+        .arg(&artifact)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let diagnostics = parse_jsonl(&output.stderr);
+    let diagnostic = diagnostics
+        .iter()
+        .find(|event| event["data"]["code"] == "graph_assignment_limit")
+        .expect("graph resource diagnostic");
+    assert_eq!(
+        diagnostic["data"]["location"]["corpus_sentence_ordinal"], 1,
+        "{diagnostic}"
+    );
+}
+
+#[test]
+fn text_matches_list_the_graph_bindings_of_each_record() {
+    let directory = TempDir::new().unwrap();
+    let catalog = write(
+        directory.path(),
+        "objects.lx",
+        "object_pairs := [upos=VERB] -[obj]-> o:[upos=NOUN].\n\
+         object_count := v:[upos=VERB] where count($v -[obj]-> []) as $n.\n\
+         verb := [upos=VERB].\n",
+    );
+    let input = write(
+        directory.path(),
+        "objects.conllu",
+        &conllu_sentence(
+            "objects",
+            &[
+                ("本", "本", "NOUN", "_", 5, "obj"),
+                ("と", "と", "ADP", "_", 1, "case"),
+                ("雑誌", "雑誌", "NOUN", "_", 5, "obj"),
+                ("を", "を", "ADP", "_", 3, "case"),
+                ("読む", "読む", "VERB", "_", 0, "root"),
+            ],
+        ),
+    );
+    let output = run(
+        &["matches", "--color", "never", "--overlaps", "keep"],
+        &catalog,
+        &input,
+    );
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        "n=2\n本と雑誌を ⟦読む⟧\n\
+         o=本#1\n本と雑誌を ⟦読む⟧\n\
+         o=雑誌#3\n本と雑誌を ⟦読む⟧\n\
+         本と雑誌を ⟦読む⟧\n"
+    );
+}
+
+#[test]
+fn text_matches_render_edge_empty_node_and_measure_bindings() {
+    let directory = TempDir::new().unwrap();
+    let catalog = write(
+        directory.path(),
+        "bindings.lx",
+        "edge := v:[upos=VERB] where $v -[enhanced obj as $e]-> d:[].\n\
+         gap := v:[upos=VERB] where $v -[enhanced conj]-> x:[node.kind=empty], \
+           $x -[enhanced obj as $e]-> d:[].\n\
+         load := v:[upos=VERB]\n  measure count($v -[*]-> [upos=NOUN]) as $n,\n\
+           mean(($v -[*]-> [upos=NOUN]).length) as $distance.\n\
+         unloaded := v:[lemma=b]\n  measure mean(($v -[*]-> [upos=NOUN]).length) as $distance.\n",
+    );
+    let input = write(
+        directory.path(),
+        "gap.conllu",
+        "# sent_id = gap\n# text = A saw B\n\
+         1\tA\ta\tNOUN\t_\t_\t2\tnsubj\t2:nsubj\t_\n\
+         2\tsaw\tsee\tVERB\t_\t_\t0\troot\t0:root\t_\n\
+         2.1\tsaw\tsee\tVERB\t_\t_\t_\t_\t2:conj\t_\n\
+         3\tB\tb\tNOUN\t_\t_\t2\tobj\t2:obj|2.1:obj\t_\n\n",
+    );
+    let output = run(
+        &["matches", "--color", "never", "--overlaps", "keep"],
+        &catalog,
+        &input,
+    );
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        "d=B#3 e=obj(saw#2→B#3)\nA ⟦saw⟧ B\n\
+         d=B#3 x=#2.1 e=obj(#2.1→B#3)\nA ⟦saw⟧ B\n\
+         distance=1 n=2\nA ⟦saw⟧ B\n\
+         distance=empty\nA saw ⟦B⟧\n"
+    );
+}
+
+#[test]
+fn nested_descendant_paths_over_a_long_chain_publish_every_assignment() {
+    const WORDS: usize = 60;
+    let directory = TempDir::new().unwrap();
+    let catalog = write(
+        directory.path(),
+        "chain.lx",
+        "pattern chain := a:[] where $a -[+ *]-> b:[], $b -[+ *]-> c:[].",
+    );
+    let words = (0..WORDS)
+        .map(|head| {
+            (
+                "n",
+                "n",
+                "NOUN",
+                "_",
+                head,
+                if head == 0 { "root" } else { "dep" },
+            )
+        })
+        .collect::<Vec<_>>();
+    let input = write(
+        directory.path(),
+        "chain.conllu",
+        &conllu_sentence("chain", &words),
+    );
+    let output = lingrep()
+        .args(["--json", "matches", "--limit", "all", "--patterns"])
+        .arg(catalog)
+        .arg(input)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(
+        matches(&output).len(),
+        WORDS * (WORDS - 1) * (WORDS - 2) / 6
+    );
 }
 
 #[test]

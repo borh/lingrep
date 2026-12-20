@@ -1261,6 +1261,11 @@ pub fn run(
             sink.span_grouping.notice_state(),
             args.trace_policy.is_some(),
         )?;
+        if sample.is_none() {
+            completed
+                .metrics
+                .write_unobserved_value_notices(&compiled, config)?;
+        }
         let SummarySink {
             grouping_coverage,
             accumulator,

@@ -791,6 +791,7 @@ fn expected_report(
         trace: None,
         out_of_set_labels: Vec::new(),
         span_kinds_observed: Vec::new(),
+        observations: Default::default(),
     }
 }
 

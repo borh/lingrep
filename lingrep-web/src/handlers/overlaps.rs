@@ -417,6 +417,7 @@ mod tests {
             pattern: "connected".into(),
             resource: lingrep_core::fsm::SentenceResource::GraphAssignments,
             limit: 65_536,
+            sentence: None,
         });
         assert_eq!(
             response.status(),

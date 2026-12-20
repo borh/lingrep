@@ -90,6 +90,7 @@ struct Leaf<'a> {
     starts_statement: bool,
     needs_leading_space: bool,
     tight_after: bool,
+    tight_before: bool,
     is_comment: bool,
     /// Fallback indentation in two-space units used when the leaf opens a
     /// line without authored indentation.
@@ -138,6 +139,7 @@ fn render(root: Node<'_>, source: &str) -> String {
                 output.push_str(&indentation_for("", leaf));
             } else if leaf.needs_leading_space
                 || (!previous.tight_after
+                    && !leaf.tight_before
                     && needs_space(previous.text, leaf.text, next, leaf.is_comment))
             {
                 output.push(' ');
@@ -273,14 +275,30 @@ fn push_leaf<'source>(
             || text == ":"
                 && node
                     .parent()
-                    .is_some_and(|p| matches!(p.kind(), "named_group" | "graph_node_binding")),
-        needs_leading_space: (node.kind() == "any_relation"
+                    .is_some_and(|p| matches!(p.kind(), "named_group" | "graph_node_binding"))
+            || node.parent().is_some_and(|p| {
+                matches!(
+                    (node.kind(), p.kind()),
+                    ("span", "span_constraint")
+                        | ("relation", "document_relation_constraint")
+                        | ("same_entity", "same_entity_constraint")
+                        | ("alternate", "alternate_reading_constraint")
+                        | ("basic_head", "basic_head_endpoint")
+                )
+            }),
+        tight_before: node.kind() == "@"
+            && node.parent().is_some_and(|p| p.kind() == "span_operand"),
+        needs_leading_space: (node.kind() == "+"
             && node
-                .parent()
-                .and_then(|set| set.prev_sibling())
-                .is_some_and(|prev| {
-                    matches!(prev.kind(), "relation_kind" | "first" | "last" | "+")
-                }))
+                .prev_sibling()
+                .is_some_and(|prev| prev.kind() == "relation_kind"))
+            || (node.kind() == "any_relation"
+                && node
+                    .parent()
+                    .and_then(|set| set.prev_sibling())
+                    .is_some_and(|prev| {
+                        matches!(prev.kind(), "relation_kind" | "first" | "last" | "+")
+                    }))
             || text == "{"
                 && node
                     .parent()
@@ -767,6 +785,24 @@ p := @f(= 猫)::ending.
             ),
             "the delimiters bracket; `|` keeps this file's spacing for `|`"
         );
+    }
+
+    #[test]
+    fn annotation_forms_and_enhanced_paths_keep_their_reference_spacing() {
+        let source = concat!(
+            "a := v:[] where span(bunsetsu, $v.head@VP -> $v.head@NP).\n",
+            "b := a:[] []* b:[] where span(phrase, $a.head@NP <- @S -> $b.head@VP).\n",
+            "c := x:[] where relation(pas, $x.head -[\"ガ\"]-> _), same_entity($x.head, _).\n",
+            "d := x:[] where alternate($x, [lemma=b]).\n",
+            "e := v:[] where $v -[enhanced + obj]-> d:[], $d -[enhanced obj]-> basic_head($v).\n",
+            "f := span relation (alternate) same_entity ([]).\n",
+        );
+        let output = format_pattern_source(
+            PatternSource::named("annotation.lx", source),
+            CompileLimits::default(),
+        )
+        .unwrap();
+        assert_eq!(output.source, source);
     }
 
     #[test]

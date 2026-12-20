@@ -1,5 +1,6 @@
 //! Formats schema-binding errors and compatibility warnings (`attribute_unavailable`,
-//! `text_unfolded`, `division_unavailable`, `span_kind_unavailable`, `label_outside_declared_set`)
+//! `text_unfolded`, `division_unavailable`, `span_kind_unavailable`, `attribute_unobserved`,
+//! `relation_label_unobserved`, `label_outside_declared_set`)
 //! for the CLI.
 
 use lingrep_core::fsm::{
@@ -244,19 +245,7 @@ pub(crate) fn write_unobserved_span_kind_notices(
         .zip(&report.span_kinds_observed)
         .filter(|(_, observed)| !**observed)
         .map(|((kind, definitions), _)| {
-            let definitions: Vec<String> = definitions
-                .iter()
-                .map(|definition| format!("`{definition}`"))
-                .collect();
-            let named = if definitions.len() > NAMED_REFERRERS {
-                format!(
-                    "{}, and {} more",
-                    definitions[..NAMED_REFERRERS].join(", "),
-                    definitions.len() - NAMED_REFERRERS
-                )
-            } else {
-                definitions.join(", ")
-            };
+            let named = named_referrers(definitions);
             format!(
                 "no sentence of this run carries a `{kind}` span, so nothing matches the span \
                  constraints of {named}"
@@ -343,6 +332,83 @@ pub(crate) fn write_out_of_set_label_notices(
             DiagnosticStage::Matching,
             "label_outside_declared_set",
             message,
+            Some(run_id),
+        )?;
+    }
+    Ok(())
+}
+
+fn named_referrers(definitions: &[compact_str::CompactString]) -> String {
+    let definitions: Vec<String> = definitions
+        .iter()
+        .map(|definition| format!("`{definition}`"))
+        .collect();
+    if definitions.len() > NAMED_REFERRERS {
+        format!(
+            "{}, and {} more",
+            definitions[..NAMED_REFERRERS].join(", "),
+            definitions.len() - NAMED_REFERRERS
+        )
+    } else {
+        definitions.join(", ")
+    }
+}
+
+/// Writes an `attribute_unobserved` warning for each on-demand CoNLL-U key without a value on
+/// any scanned word, and a `relation_label_unobserved` warning for each relation label term
+/// that matched no scanned edge; emits nothing when no sentences were admitted.
+pub(crate) fn write_unobserved_value_notices(
+    compiled: &CompileOutput,
+    report: &lingrep_core::execution::ExecutionReport,
+    config: &ExecutionCliConfig,
+    run_id: &str,
+) -> Result<(), CliError> {
+    if report.counts.sentences_admitted == 0 {
+        return Ok(());
+    }
+    for (key, observed) in &report.observations.annotation_keys {
+        if *observed {
+            continue;
+        }
+        let mut definitions = Vec::new();
+        for site in compiled.analysis.references_to(key) {
+            if !definitions.contains(&site.definition) {
+                definitions.push(site.definition.clone());
+            }
+        }
+        config.warn(
+            DiagnosticStage::Matching,
+            "attribute_unobserved",
+            format!(
+                "no scanned word has a value for `{}` (used by {}). Check the key spelling and search scope.",
+                key.as_str(),
+                named_referrers(&definitions)
+            ),
+            Some(run_id),
+        )?;
+    }
+    for (term, _) in compiled
+        .matcher
+        .relation_label_references()
+        .iter()
+        .zip(&report.observations.relation_labels)
+        .filter(|(term, observed)| {
+            !**observed && (!term.is_enhanced() || report.observations.enhanced_edges)
+        })
+    {
+        let layer = if term.is_enhanced() {
+            "enhanced"
+        } else {
+            "basic"
+        };
+        config.warn(
+            DiagnosticStage::Matching,
+            "relation_label_unobserved",
+            format!(
+                "no {layer} edge in the scanned sentences matches `{}` (used by {}). Check the label and search scope.",
+                term.authored(),
+                named_referrers(term.definitions())
+            ),
             Some(run_id),
         )?;
     }

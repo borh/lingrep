@@ -1676,7 +1676,7 @@ fn graph_where_clause_rejects_ambiguous_or_unanchored_bindings() {
             DiagnosticCode::WhereCaptureNotSingleToken,
         ),
         (
-            "pattern p := (?<v> [upos=VERB]) where $later -[enhanced dep]-> (?<first> []), $v -[enhanced dep]-> (?<later> []).",
+            "pattern p := (?<v> [upos=VERB]) where $later -[enhanced dep]-> (?<first> []), $first -[enhanced dep]-> (?<later> []).",
             DiagnosticCode::EnhancedGraphBindingUndefined,
         ),
         (
@@ -6925,4 +6925,358 @@ fn missing_case_requires_a_span_and_no_matching_edge_in_the_requested_direction(
             .is_err()
         );
     }
+}
+
+#[test]
+fn a_where_clause_with_unparsed_text_fails_with_a_syntax_error_inside_that_text() {
+    for (source, unparsed) in [
+        ("p := h:[upos=VERB] where $h -[*]-> d:![upos=NOUN].", "!"),
+        (
+            "p := h:[upos=VERB] where $h -[*]-> d:not [upos=NOUN].",
+            "not",
+        ),
+        (
+            "p := w:[] where alternate($w, [lemma=\"北\" | juman.posid=6]).",
+            "| juman.posid=6",
+        ),
+        (
+            "p := x:[lemma=a] where relation(pas, $x.head[feature=\"a\" | feature=\"b\"] -[\"ヲ\"]-> _).",
+            "| feature=\"b\"",
+        ),
+        (
+            "p := x:[lemma=a] where same_entity($x.head[feature=\"a\" & feature has \"b\"], _).",
+            "& feature has \"b\"",
+        ),
+        (
+            "p := x:[lemma=a] where same_entity($x.head, y:not [lemma=b]).",
+            "not",
+        ),
+        (
+            "p := v:[upos=VERB] where $v -[*]-> a:[], $v -[*]-> b:[], $a.lemma $b.lemma.",
+            "$a.lemma $b.lemma",
+        ),
+        (
+            "p := x:[lemma=a] where relation(pas, $x.head -[ & argument_type=O]-> _).",
+            "-[ & argument_type=O]->",
+        ),
+        ("p := v:[upos=VERB] where $v -[obj]-> [] as $.", "as $"),
+        (
+            "p := v:[upos=VERB] where count($v -[obj]-> [upos=NOUN) as $n.",
+            "[upos=NOUN) as $n",
+        ),
+    ] {
+        let Err(error) = compile_catalog(
+            PatternSource::named("unparsed.lx", source),
+            CompileLimits::default(),
+        ) else {
+            panic!("{source}: compiled although `{unparsed}` was not parsed");
+        };
+        let diagnostic = error.diagnostics.first().expect("a diagnostic is present");
+        assert_eq!(diagnostic.code(), DiagnosticCode::Syntax, "{source}");
+        let start = source.find(unparsed).expect("fixture contains the text");
+        let range = diagnostic.location().byte_range();
+        assert!(
+            range.start <= start + unparsed.len() && range.end >= start,
+            "{source}: diagnostic at {range:?} does not touch `{unparsed}`"
+        );
+    }
+}
+
+fn word_assignments(source: &str, sentence: &str) -> Vec<String> {
+    let bound = bind_conllu("word-assignments.lx", source);
+    bound
+        .find_matches(&conllu_sentence(sentence, &bound))
+        .expect("schema matches")
+        .into_iter()
+        .map(|matched| {
+            let mut nodes = matched
+                .captures
+                .iter()
+                .map(|capture| (capture.name.to_string(), capture.start))
+                .chain(matched.graph_bindings.iter().map(|binding| match binding {
+                    lingrep_core::fsm::GraphBinding::Node {
+                        name,
+                        node: lingrep_core::corpus::conllu::EnhancedNodeId::Word { token_index },
+                        ..
+                    } => (name.to_string(), *token_index),
+                    other => panic!("a word binding expected, got {other:?}"),
+                }))
+                .collect::<Vec<_>>();
+            nodes.sort();
+            nodes
+                .into_iter()
+                .map(|(name, index)| format!("{name}={index}"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect()
+}
+
+const TWO_OBJECTS: &str = "1\tA\ta\tNOUN\t_\t_\t2\tnsubj\t_\t_\n\
+                           2\tsaw\tsee\tVERB\t_\t_\t0\troot\t_\t_\n\
+                           3\tB\tb\tNOUN\t_\t_\t2\tobj\t_\t_\n\
+                           4\tC\tc\tNOUN\t_\t_\t2\tobj\t_\t_\n\
+                           5\tD\td\tNOUN\t_\t_\t4\tnmod\t_\t_\n";
+
+#[test]
+fn a_direct_basic_edge_accepts_a_bound_node_binder_at_either_endpoint() {
+    for (source, expected) in [
+        (
+            "p := v:[upos=VERB] where $v -[obj]-> o:[], $v -[obj]-> $o.",
+            &["o=2 v=1", "o=3 v=1"][..],
+        ),
+        (
+            "p := v:[upos=VERB] where $v -[obj]-> $o, $v -[obj]-> o:[].",
+            &["o=2 v=1", "o=3 v=1"],
+        ),
+        (
+            "p := v:[upos=VERB] []* d:[lemma=d] where $v -[obj]-> o:[], $o -[nmod]-> $d.",
+            &["d=4 o=3 v=1"],
+        ),
+        (
+            "p := s:[upos=NOUN] v:[upos=VERB] where $v -[obj]-> o:[], not $o -[nsubj]-> $s.",
+            &["o=2 s=0 v=1", "o=3 s=0 v=1"],
+        ),
+        (
+            "p := v:[upos=VERB] where $v -[*]-> o:[upos=NOUN], not $v -[obj]-> $o.",
+            &["o=0 v=1"],
+        ),
+        (
+            "p := v:[upos=VERB] where $v -[obj]-> o:[], $o -[nmod]-> n:[], not $v -[*]-> $n.",
+            &["n=4 o=3 v=1"],
+        ),
+    ] {
+        assert_eq!(word_assignments(source, TWO_OBJECTS), expected, "{source}");
+    }
+}
+
+#[test]
+fn a_negative_edge_at_a_node_binder_fails_on_an_incomplete_basic_parse() {
+    let incomplete =
+        TWO_OBJECTS.replace("5\tD\td\tNOUN\t_\t_\t4\tnmod", "5\tD\td\tNOUN\t_\t_\t_\t_");
+    assert_eq!(
+        word_assignments(
+            "p := s:[upos=NOUN] v:[upos=VERB] where $v -[obj]-> o:[].",
+            &incomplete
+        ),
+        ["o=2 s=0 v=1", "o=3 s=0 v=1"]
+    );
+    assert_eq!(
+        word_assignments(
+            "p := s:[upos=NOUN] v:[upos=VERB] where $v -[obj]-> o:[], not $o -[nsubj]-> $s.",
+            &incomplete
+        ),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn a_node_binder_excludes_captures_named_by_any_basic_clause() {
+    let sentence = "1\tJohn\tJohn\tNOUN\t_\t_\t2\tnsubj\t_\t_\n\
+                    2\teats\teat\tVERB\t_\t_\t0\troot\t_\t_\n\
+                    3\tapples\tapple\tNOUN\t_\t_\t2\tobj\t_\t_\n";
+    assert_eq!(
+        word_assignments("p := v:[upos=VERB] o:[] where h:[] -[obj]-> $o.", sentence),
+        ["h=1 o=2 v=1"]
+    );
+    for clause in [
+        "$v -[obj]-> $o",
+        "$v -[obj]-> _",
+        "$v -[obj]-> []",
+        "$v -[+ obj]-> $o",
+        "$v -[path(obj)]-> $o",
+        "not $o -[nsubj]-> $v",
+        "not $o -[+ *]-> $v",
+    ] {
+        assert_eq!(
+            word_assignments(
+                &format!("p := v:[upos=VERB] o:[] where {clause}, h:[] -[obj]-> $o."),
+                sentence
+            ),
+            Vec::<String>::new(),
+            "{clause}"
+        );
+    }
+}
+
+#[test]
+fn a_deep_feature_attached_to_a_path_step_label_is_rejected() {
+    for step in [
+        "comp:aux@pass",
+        "comp:*@pass",
+        "(comp:aux@pass)+",
+        "obj | comp@pass",
+    ] {
+        let source = format!("set pass := {{obj}}.\np := h:[] where $h -[path({step})]-> d:[].");
+        let Err(error) = compile_catalog(
+            PatternSource::named("deep-path.lx", &source),
+            CompileLimits::default(),
+        ) else {
+            panic!("{step}: compiled as a label step followed by a set step");
+        };
+        let diagnostic = error.diagnostics.first().expect("a diagnostic is present");
+        assert_eq!(
+            diagnostic.code(),
+            DiagnosticCode::InvalidRelationLabel,
+            "{step}"
+        );
+        assert_eq!(
+            &source[diagnostic.location().byte_range()],
+            "@pass",
+            "{step}"
+        );
+    }
+    compile_fixture(
+        "set-step.lx",
+        "set pass := {obj}.\np := h:[] where $h -[path(comp:aux @pass ^@pass)]-> d:[].",
+    );
+}
+
+#[test]
+fn dependency_syntax_errors_name_the_repair() {
+    for (source, code, hint) in [
+        (
+            "p := h:[upos=VERB] where $h -[*]-> d:![upos=NOUN].",
+            DiagnosticCode::Syntax,
+            "d:[upos!=NOUN]",
+        ),
+        (
+            "p := [upos=VERB] -[obj]-> _ -[nmod]-> _.",
+            DiagnosticCode::Syntax,
+            "one edge",
+        ),
+        (
+            "p := [upos=VERB] -[obj]-> _ where $focus -[nsubj]-> s:[].",
+            DiagnosticCode::Syntax,
+            "one edge",
+        ),
+        (
+            "p := v:[upos=VERB] where count($v -[obj]-> _) as $n.",
+            DiagnosticCode::Syntax,
+            "count requires a dependent token test",
+        ),
+        (
+            "p := v:[upos=VERB] where count($v -[obj]-> []) > 1.",
+            DiagnosticCode::Syntax,
+            "[]{2,}) as $n",
+        ),
+        (
+            "p := v:[upos=VERB] where count($v -[obj]-> []) as $n, $n > 1 $n.",
+            DiagnosticCode::Syntax,
+            "invalid lingrep patterns syntax",
+        ),
+        (
+            "p := v:[upos=VERB] where $v -[obj]-> d:[misc.SpaceAfter=No].",
+            DiagnosticCode::Syntax,
+            "lowercase",
+        ),
+        (
+            "p := o:[] where count:[] -[obj]-> $o.",
+            DiagnosticCode::Syntax,
+            "Choose another name",
+        ),
+        (
+            "p := o:[] where next_word:[] -[obj]-> $o.",
+            DiagnosticCode::Syntax,
+            "Choose another name",
+        ),
+        (
+            "p := v:[upos=VERB] where $v -[+ * first obj last nmod]-> d:[].",
+            DiagnosticCode::Syntax,
+            "$v -[+ * last nmod]-> $d",
+        ),
+        (
+            "p := v:[upos=VERB] where $v -[+ * last nmod first obj]-> d:[].",
+            DiagnosticCode::Syntax,
+            "two constraints",
+        ),
+        (
+            "fragment f := [upos=VERB] -[obj]-> _.",
+            DiagnosticCode::WhereOnFragment,
+            "dependency arrow",
+        ),
+        (
+            "p := [upos=VERB] -[obj]-> focus:[].",
+            DiagnosticCode::EnhancedGraphBindingDuplicate,
+            "left word",
+        ),
+        (
+            "p := [upos=NOUN] <-[obj]- focus:[].",
+            DiagnosticCode::EnhancedGraphBindingDuplicate,
+            "left word",
+        ),
+    ] {
+        let Err(error) = compile_catalog(
+            PatternSource::named("repair.lx", source),
+            CompileLimits::default(),
+        ) else {
+            panic!("{source}: compiled");
+        };
+        let diagnostic = error.diagnostics.first().expect("a diagnostic is present");
+        assert_eq!(diagnostic.code(), code, "{source}");
+        assert!(
+            diagnostic.message.contains(hint),
+            "{source}: `{}` lacks `{hint}`",
+            diagnostic.message
+        );
+    }
+}
+
+#[test]
+fn a_constraint_can_name_a_node_that_a_later_constraint_binds() {
+    for (forward, ordered) in [
+        (
+            "p := v:[upos=VERB] where $o -[nmod]-> n:[], $v -[obj]-> o:[].",
+            "p := v:[upos=VERB] where $v -[obj]-> o:[], $o -[nmod]-> n:[].",
+        ),
+        (
+            "p := v:[upos=VERB] where not $s -[+ *]-> $n, $o -[nmod]-> n:[], \
+             $v -[obj]-> o:[], $v -[nsubj]-> s:[].",
+            "p := v:[upos=VERB] where $v -[obj]-> o:[], $v -[nsubj]-> s:[], \
+             $o -[nmod]-> n:[], not $s -[+ *]-> $n.",
+        ),
+    ] {
+        let expected = word_assignments(ordered, TWO_OBJECTS);
+        assert_eq!(expected.len(), 1, "{ordered}");
+        assert_eq!(
+            word_assignments(forward, TWO_OBJECTS),
+            expected,
+            "{forward}"
+        );
+    }
+    let Err(error) = compile_catalog(
+        PatternSource::named("self.lx", "p := v:[upos=VERB] where $d -[nmod]-> d:[]."),
+        CompileLimits::default(),
+    ) else {
+        panic!("a node that binds itself compiled");
+    };
+    assert_eq!(
+        error.diagnostics[0].code(),
+        DiagnosticCode::EnhancedGraphBindingUndefined
+    );
+}
+
+#[test]
+fn first_and_last_edges_of_one_basic_path_are_tested_by_two_constraints() {
+    assert_eq!(
+        word_assignments(
+            "p := v:[upos=VERB] where $v -[+ * first obj]-> d:[], $v -[+ * last nmod]-> $d.",
+            TWO_OBJECTS
+        ),
+        ["d=4 v=1"]
+    );
+    assert_eq!(
+        word_assignments(
+            "p := v:[upos=VERB] where $v -[+ * first obj]-> d:[], $v -[+ * last obj]-> $d.",
+            TWO_OBJECTS
+        ),
+        ["d=2 v=1", "d=3 v=1"]
+    );
+    assert_eq!(
+        word_assignments(
+            "p := v:[upos=VERB] where $v -[+ * first nsubj]-> d:[], $v -[+ * last nmod]-> $d.",
+            TWO_OBJECTS
+        ),
+        Vec::<String>::new()
+    );
 }

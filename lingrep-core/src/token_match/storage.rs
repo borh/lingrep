@@ -130,6 +130,12 @@ pub trait TokenSequence {
         None
     }
 
+    /// The edges of the sentence's complete enhanced dependency graph, or
+    /// none when the source supplies no complete graph.
+    fn enhanced_edges(&self) -> &[crate::corpus::conllu::EnhancedEdge] {
+        &[]
+    }
+
     fn len(&self) -> usize;
 
     /// Returns the token's sentence-relative code-point span, or `None` when the source supplies no offsets.

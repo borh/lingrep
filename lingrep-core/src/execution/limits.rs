@@ -104,6 +104,32 @@ fn diagnostic_bytes(bytes: usize) -> String {
     format!("{bytes} bytes")
 }
 
+impl ExecutionError {
+    /// Replaces the batch index of a per-sentence limit error with the
+    /// corpus sentence ordinal that `ordinal_at` returns for it.
+    #[must_use]
+    pub fn with_corpus_sentence(self, ordinal_at: impl FnOnce(usize) -> Option<u64>) -> Self {
+        match self {
+            Self::Matching(crate::fsm::BoundExecutionError::Resource(
+                crate::fsm::MatchResourceError::Sentence {
+                    pattern,
+                    resource,
+                    limit,
+                    sentence: Some(index),
+                },
+            )) => Self::Matching(crate::fsm::BoundExecutionError::Resource(
+                crate::fsm::MatchResourceError::Sentence {
+                    pattern,
+                    resource,
+                    limit,
+                    sentence: usize::try_from(index).ok().and_then(ordinal_at),
+                },
+            )),
+            other => other,
+        }
+    }
+}
+
 /// Errors reported while enforcing execution resource bounds.
 #[derive(Debug, Error)]
 pub enum ExecutionError {

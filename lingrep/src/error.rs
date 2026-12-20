@@ -626,12 +626,15 @@ fn execution_classification(
             lingrep_core::fsm::MatchResourceError::BatchOutput { .. },
         )) => failure("match_batch_too_large", Matching, AfterChange),
         E::Matching(lingrep_core::fsm::BoundExecutionError::Resource(
-            lingrep_core::fsm::MatchResourceError::Sentence { resource, .. },
+            lingrep_core::fsm::MatchResourceError::Sentence {
+                resource, sentence, ..
+            },
         )) => failure(
             crate::protocol::diagnostic::sentence_limit_code(*resource),
             Matching,
             AfterChange,
-        ),
+        )
+        .at(None, *sentence, None),
         E::Matching(_) => failure("matching", Matching, AfterChange),
         E::Analysis {
             ordinal,
@@ -799,6 +802,7 @@ mod tests {
                         pattern: "permutation".into(),
                         resource,
                         limit: 1024,
+                        sentence: None,
                     },
                 ),
             ));
@@ -814,6 +818,7 @@ mod tests {
                     pattern: "connected".into(),
                     resource: lingrep_core::fsm::SentenceResource::GraphAssignments,
                     limit: 65_536,
+                    sentence: None,
                 },
             ),
         ));

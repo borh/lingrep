@@ -144,6 +144,7 @@ struct CatalogStatic {
     label_declarations: Box<[crate::fsm::LabelDeclaration]>,
     document_links: crate::corpus::document_relations::DocumentLinkRequirements,
     span_constraint_kinds: BTreeMap<String, Vec<CompactString>>,
+    relation_label_references: Box<[crate::fsm::RelationLabelReference]>,
     attribute_kind_sites: crate::fsm::compiler::kinds::KindSites,
 }
 
@@ -509,6 +510,8 @@ impl CompiledCatalog {
                 }
             }
         }
+        let relation_label_references =
+            crate::fsm::relation_labels::relation_label_references(&parts.execution);
         let mut capture_plans = vec![None; dense.pattern_count()].into_boxed_slice();
         let mut evaluated = Vec::new();
         for definition in parts.execution {
@@ -575,6 +578,7 @@ impl CompiledCatalog {
             label_declarations: parts.label_declarations.into_boxed_slice(),
             document_links,
             span_constraint_kinds,
+            relation_label_references,
             attribute_kind_sites: parts.attribute_kind_sites,
         });
 
@@ -650,6 +654,13 @@ impl CompiledCatalog {
     /// in a sentence without a span of a kind that it names.
     pub fn span_constraint_kinds(&self) -> &BTreeMap<String, Vec<CompactString>> {
         &self.shared.span_constraint_kinds
+    }
+
+    /// The relation label terms named by dependency clauses and measures,
+    /// basic terms before enhanced ones.
+    #[must_use]
+    pub fn relation_label_references(&self) -> &[crate::fsm::RelationLabelReference] {
+        &self.shared.relation_label_references
     }
 
     /// The catalog's `labels:` fields, in source order.

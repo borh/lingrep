@@ -2,6 +2,7 @@
 
 mod admission;
 mod sampling;
+mod scan_observation;
 // Uses only POSIX APIs (`setpgid`, `kill`, `O_NOFOLLOW`), so gated on `unix` rather than `linux`.
 #[cfg(unix)]
 mod external_process;
@@ -37,6 +38,7 @@ pub use runner::{
     publish_ordered,
 };
 pub use sampling::{CorpusSample, RATE_SCALE, SampledSentences, reservoir_draw};
+pub use scan_observation::ScanObservations;
 pub use source::{
     BoundSentenceInput, EnhancedGraphInput, ExecutionBatch, ExecutionSentence,
     OversizedSentenceOmissions, SentenceBatchSource, SentenceLocation, TokenizedAdmission,

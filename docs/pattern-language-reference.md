@@ -200,9 +200,14 @@ comments within the key.
 ### CoNLL-U annotations
 
 CoNLL-U word rows expose additional keys on demand. A key can be valid
-even when no word in the corpus has a value for it. Check spelling and
-case when a test returns no matches. Missing values follow the usual
-absence rules. A projection can request up to 255 keys including display
+even when no word in the corpus has a value for it. After a complete
+scan, `ling matches` and `ling summarize` report
+`warning[attribute_unobserved]` for each referenced key that had no value
+on any scanned word, and name the definitions that test it. Check the spelling and
+case of the key. If you used `--where`, the key may occur outside the
+selected sentences. Sampled runs and searches that stop at `--limit`
+skip this check.
+Missing values follow the usual absence rules. A projection can request up to 255 keys including display
 and execution fields. The stored token schema and its digest stay unchanged.
 
 | CoNLL-U entry | LX test | Meaning |
@@ -636,7 +641,8 @@ Use `& property=value` after the edge label to qualify the same edge.
 PAS and bridging support `argument_type`, `mode`, `optional`, and
 `referent`. Coreference supports `mode` and `referent`. Discourse
 supports `tag` and `explicit`. `referent` names an external endpoint
-such as `著者`, `読者` or `不特定:人`.
+such as `著者`, `読者` or `不特定:人`. Quote a value that contains `:`,
+as in `referent="不特定:人"`.
 Use `true` or `false` for `optional` and `explicit`. Missing properties
 fail the test.
 
@@ -721,7 +727,9 @@ object_pairs := [upos=VERB] -[obj]-> o:[upos=NOUN].
 
 For a verb with two noun objects, `has_object` returns the verb once.
 `nominal_object` returns each noun. `object_pairs` returns the verb twice
-with a different `$o` each time. The left word defaults to `$focus`.
+with a different `$o` each time. The left word defaults to `$focus`,
+so another node of the same definition cannot be named `focus` unless the
+left word has its own name.
 Name it explicitly to keep a projection such as `$verb.lemma`. On the
 right, `_` accepts any word and `[TEST]` restricts the word. An incoming
 arrow binds the governor as `$head` unless you supply its name. A named
@@ -864,8 +872,15 @@ basic-dependency observation described above.
 
 A positive basic edge can introduce one `name:[TOKEN_TEST]` binder
 for a word anywhere in the sentence. It has no surface span. Use a
-one-token surface capture or an already bound graph node at the other
-endpoint. Later constraints can name the binder as `$name`.
+one-token surface capture or a graph node bound in the same clause at
+the other endpoint. A binder that begins a constraint cannot be named `count`,
+`span`, `relation`, `alternate`, `same_entity`, `next_word` or
+`basic_head`, because each of these names begins another `where` form.
+Use `$name` in other constraints, including negated edges. You can
+write them in either order. For example, in
+`where $o -[nmod]-> n:[], $v -[obj]-> o:[]`, the second constraint
+binds the object used by the first. Each chain of bindings must reach a
+surface capture.
 
 ```pattern
 key: [$h.lemma, $d.dep.rel, $d.lemma]
@@ -874,7 +889,8 @@ pattern edge := d:[] where h:[] -[*]-> $d.
 
 Each assignment is a separate match. A root attachment or unusable
 HEAD supplies no edge. Basic binders bind distinct words and exclude
-the tokens of surface captures referenced by basic edges. For key
+the word of every capture that a basic `where` clause of the definition
+names as an endpoint, whichever form the clause takes. For key
 projections, see [graph node values](#enhanced-graph-constraints).
 
 `-[*]->` matches any present label and stands alone. Join literal labels,
@@ -1026,6 +1042,10 @@ direct edge.
 `first LABELS` replaces the test on the edge leaving the ancestor.
 `last LABELS` replaces the test on the edge entering the descendant. On a
 one-edge path the boundary test alone applies.
+A path takes `first` or `last`, not both. To test both edges, write two
+constraints over the same endpoints, as in
+`$v -[+ * first obj]-> d:[], $v -[+ * last nmod]-> $d`. A word has one
+basic head, so both constraints follow the same path.
 
 For example, to follow zero or more `xcomp` edges and then exactly one
 `obj` edge, write the following pattern. It also finds a direct object of
@@ -1083,6 +1103,11 @@ and then follows `obj` to its object.
 | `(xcomp \| ccomp) obj` | Take either complement step, then an object step. |
 | `xcomp?`, `xcomp*`, `xcomp+` | Take the step zero or one, zero or more, or one or more times. |
 
+A step label takes no SUD deep feature: `path(comp:aux@pass)` is an
+error, and `path(comp:aux @pass)` is a `comp:aux` step followed by a step
+over the set `pass`. Use `-[+ comp:aux@pass]->` to test a deep feature on
+every edge of a path.
+
 Repetition applies to the preceding step or parenthesized group.
 Sequence binds more tightly than `|`. Every complete alternative must
 traverse at least one edge, as must each iteration of `*` or `+`.
@@ -1096,8 +1121,9 @@ rules apply as for [enhanced paths](#enhanced-graph-constraints).
 For example, `-[enhanced path(. [node.kind=empty] obj)]->` requires
 an empty node between the starting node and the object.
 
-On either layer, `path(obj ^obj)` can return to the starting node
-after traversing two edges.
+On the enhanced layer, `path(obj ^obj)` can return to the starting node
+after traversing two edges. On the basic layer, a new binder at the end of
+a path is a different word from the capture at its start.
 Each distinct endpoint assignment contributes one match even when several
 routes connect the endpoints. To publish an intermediate node, name it
 between two clauses. With `not`, supply both endpoints.
@@ -1572,6 +1598,17 @@ basic and enhanced relation labels. For subtype wildcards it checks the
 base. For a qualified SUD term it checks the label before `@`.
 Regex and substring tests are outside these checks. The declaration
 applies per file, so an accumulated catalog may use several schemes.
+
+After a complete scan, `ling matches` and `ling summarize` report
+`warning[relation_label_unobserved]` for each relation label term in a
+dependency clause or measure that matched no scanned edge, whether or not
+the file declares a label set. The check is per graph, so `nsubj:xsubj`
+in a basic clause is reported when the label occurs only on enhanced
+edges. `family(nsubj)` and `nsubj:*` count as observed when any matching
+label occurs. Terms with an `@feature` test and `*` are not checked.
+Enhanced labels are not reported when no scanned sentence has an enhanced
+edge. Check the label against the treebank and your search scope. For
+example, `xcomp` may occur only in sentences excluded by `--where`.
 
 CLI queries count observed values outside the sets and report
 `label_outside_declared_set` without changing exit status. A well-formed

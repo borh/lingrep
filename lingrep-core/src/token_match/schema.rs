@@ -364,6 +364,11 @@ impl BoundProjection {
         self.annotations.get(&ordinal)
     }
 
+    /// The projected keys that are read from CoNLL-U FEATS or MISC on demand.
+    pub fn on_demand_keys(&self) -> impl Iterator<Item = &AttributeKey> {
+        self.annotations.keys().map(|ordinal| &self.keys[*ordinal])
+    }
+
     /// Returns the source schema this projection was bound against.
     #[must_use]
     pub const fn schema_digest(&self) -> TokenSchemaDigest {
