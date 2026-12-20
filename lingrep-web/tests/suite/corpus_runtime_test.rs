@@ -59,22 +59,10 @@ fn artifact_directories(parent: &Path) -> Vec<PathBuf> {
     paths
 }
 
-/// The analysis inputs a direct run derives, built from the production
-/// digests rather than re-derived here.
-///
-/// This test asserts that the raw-source and artifact constructors expose
-/// **one** identity — a plumbing claim. Re-deriving the three formulas locally
-/// made it also a formula characterization it was never meant to be, so a
-/// domain bump broke it for a reason unrelated to what it checks.
-/// `lingrep-corpus/tests/identity.rs` characterizes framing independently;
-/// here, invoking production functions ensures the comparison is representative.
 fn direct_analysis_inputs(config: &CorpusReadConfig, dictionary: &[u8]) -> AnalysisInputs {
     AnalysisInputs::new(
         ReaderIdentity::derive(config, lingrep_core::analysis::NormalizationPolicy::None),
         AdmissionIdentity::current(),
-        // The runtime derives its descriptor from the dictionary fingerprint
-        // before loading anything; deriving it the same way here is what makes
-        // the comparison a plumbing claim rather than a formula restatement.
         &lingrep_core::analysis::VibratoPlan::descriptor_for(
             *blake3::hash(dictionary).as_bytes(),
             lingrep_core::analysis::ExtractionProfile::Morphology,
@@ -285,8 +273,6 @@ async fn artifact_reuse_depends_on_content_not_timestamps() {
     assert_eq!(artifact_directories(directory.path()).len(), 2);
 }
 
-/// A sentence read back from a prepared artifact keeps the source spans of
-/// its tokens, so text joined from it has the spaces the source has.
 #[tokio::test]
 async fn a_stored_sentence_displays_the_spaces_its_source_has_between_tokens() {
     let directory = tempdir().unwrap();
@@ -392,8 +378,6 @@ async fn a_record_above_the_stage_batch_budget_still_builds() {
         CacheReadiness::Ready { .. }
     ));
 
-    // The same record against the stage batch budget, so the two bounds are
-    // demonstrably distinct.
     let at_stage_budget = record_limit_runtime(
         &corpus,
         dictionary.path(),
@@ -864,9 +848,6 @@ async fn repeated_invalidation_broadcasts_failed_once() {
     let mut readiness = runtime.readiness();
     let invalidator = runtime.invalidator();
 
-    // Three concurrent readers each report the same corruption. Each call
-    // returns whether *it* performed the teardown; the guard must let
-    // exactly one of the three claim it.
     let (a, b, c) = tokio::join!(
         invalidator.invalidate_corrupt(&ready),
         invalidator.invalidate_corrupt(&ready),
@@ -880,7 +861,6 @@ async fn repeated_invalidation_broadcasts_failed_once() {
             category: CacheFailureCategory::Corruption
         }
     );
-    // No further transition is pending: the guard debounced the duplicates.
     assert!(!readiness.has_changed().unwrap());
     assert_eq!(
         [a, b, c].iter().filter(|result| **result).count(),
@@ -889,18 +869,6 @@ async fn repeated_invalidation_broadcasts_failed_once() {
     );
 }
 
-/// A subscriber arriving after the fact must still observe a terminal
-/// readiness published while nobody was listening. That is what `send_replace`
-/// buys over `send`, which reports an error and leaves the value untouched
-/// when no receiver is alive, so `readiness()` would hand back a stale
-/// `Building` forever.
-///
-/// The wait polls a receiver it drops again immediately rather than holding
-/// one open, because a receiver alive at the moment of publication is exactly
-/// the condition that makes the wrong call succeed, and would retire the
-/// guard. It replaced a flat 100ms sleep, which stood in no relation to how
-/// long a failing configuration probe takes and could simply expire early
-/// under load.
 #[tokio::test]
 async fn readiness_published_before_subscription_is_retained() {
     let directory = tempdir().unwrap();
@@ -911,6 +879,7 @@ async fn readiness_published_before_subscription_is_retained() {
     .unwrap();
 
     runtime.start_or_observe().await;
+    // Poll with a temporary receiver so no watch receiver is held open during publication.
     tokio::time::timeout(Duration::from_mins(3), async {
         loop {
             let settled = matches!(
@@ -935,20 +904,6 @@ async fn readiness_published_before_subscription_is_retained() {
     );
 }
 
-/// The provenance view is opened **once** per ready corpus, not once per
-/// caller.
-///
-/// `CorpusArtifact::provenance_view` validates every sentence row in the
-/// artifact, so it costs O(corpus) — measured at roughly 1.5 s on a
-/// 523 883-sentence corpus. A handler calling it directly would put that scan
-/// on the index page, on every corpus-context poll, and on every pattern- and
-/// hit-detail request.
-///
-/// This pins the property that prevents it, and does so by identity rather than
-/// by timing: two `ready()` handles — which is exactly what two requests
-/// get — must hand back the *same* view, not two equal ones. A regression to
-/// per-call opens still returns a valid view and still passes every
-/// behavioural test, so `Arc::ptr_eq` is what catches it.
 #[tokio::test]
 async fn the_provenance_view_is_opened_once_and_shared_by_every_reader() {
     let directory = tempdir().unwrap();
@@ -959,7 +914,6 @@ async fn the_provenance_view_is_opened_once_and_shared_by_every_reader() {
     runtime.start_or_observe().await;
     wait_ready(&runtime).await;
 
-    // Two separate `ready()` handles: the shape two concurrent requests have.
     let first = runtime.ready().await.unwrap();
     let second = runtime.ready().await.unwrap();
     let view_a = first.provenance().await.unwrap();
@@ -969,7 +923,6 @@ async fn the_provenance_view_is_opened_once_and_shared_by_every_reader() {
         "two readers of one ready corpus must share one opened provenance view"
     );
 
-    // And a repeat call on the same handle, which is the within-request shape.
     let view_c = first.provenance().await.unwrap();
     assert!(std::sync::Arc::ptr_eq(&view_a, &view_c));
     assert_eq!(view_a.sentence_count(), 2);
@@ -1002,13 +955,6 @@ async fn corruption_invalidation_drops_the_cached_provenance_view() {
     assert_eq!(fresh_view.sentence_count(), 1);
 }
 
-/// A prepared artifact named directly as the corpus is served as-is.
-///
-/// This is what makes a corpus format lingrep-web cannot *read* usable anyway: a
-/// BCCWJ distribution prepared by `ling corpus build --input-format bccwj`
-/// is an ordinary artifact by the time it reaches here, so no C-XML reader is
-/// needed on this side. Nothing about the source is consulted — there is no
-/// source beside the artifact to consult.
 #[tokio::test]
 async fn a_declared_artifact_is_served_without_building_anything() {
     let fixture = crate::v6_support::build_artifact(vec![(
@@ -1018,7 +964,6 @@ async fn a_declared_artifact_is_served_without_building_anything() {
         vec![vec![token("猫"), token("が"), token("走る")]],
     )]);
     let dictionary = MiniDictionary::new();
-    // The artifact directory itself is the declared corpus path.
     let runtime = CorpusRuntime::new(test_context(dictionary.path()), &fixture.path).unwrap();
     runtime.start_or_observe().await;
     let ready = wait_ready(&runtime).await;
@@ -1035,7 +980,6 @@ async fn a_declared_artifact_is_served_without_building_anything() {
         .expect("the declared artifact's sentence decodes");
     assert_eq!(sentence.len(), 3);
 
-    // No sibling artifact was published: the declared one is read in place.
     let siblings = artifact_directories(fixture.path.parent().unwrap());
     assert_eq!(
         siblings,
@@ -1065,6 +1009,6 @@ async fn a_declared_artifact_survives_corruption_invalidation() {
     );
     assert!(
         matches!(*runtime.readiness().borrow(), CacheReadiness::Failed { .. }),
-        "the runtime still refuses to serve it"
+        "the runtime still rejects serving it"
     );
 }

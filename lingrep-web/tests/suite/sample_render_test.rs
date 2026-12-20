@@ -38,8 +38,6 @@ fn matched_renders_inline_tokens_and_captures_without_fetch_urls() {
     .expect("renders");
     assert!(html.contains("走る"), "match surface shown");
     assert!(html.contains("verb"), "named capture shown");
-    // A capture bar names its match and its ordinal; the match's template
-    // must hold the row those two select, or selecting the bar shows nothing.
     assert!(
         html.contains("data-sample-bar=\"0-0\" data-sample-match=\"0\" data-sample-capture=\"0\""),
         "the capture bar is rendered: {html}"
@@ -50,7 +48,6 @@ fn matched_renders_inline_tokens_and_captures_without_fetch_urls() {
             .is_some_and(|(detail, _)| detail.contains(r#"data-sample-capture-row="0""#)),
         "the capture's row is rendered in its match's detail: {html}"
     );
-    // Inline contract: NO per-token inspect fetch URLs in the sample fragment.
     assert!(
         !html.contains("/api/inspect/"),
         "sample detail is inline, never fetched"
@@ -116,7 +113,6 @@ fn a_sentence_whose_policy_hid_a_candidate_lists_reported_and_hidden_candidates(
                 TokenInfo::default().with_orth("で").with_lemma("だ"),
                 TokenInfo::default().with_orth("あろう").with_lemma("有る"),
             ],
-            // `exclude @ている with: @NEG` suppresses the ている record.
             vec![
                 TokenInfo::default().with_orth("て").with_lemma("て"),
                 TokenInfo::default().with_orth("い").with_lemma("居る"),
@@ -140,8 +136,6 @@ fn a_sentence_whose_policy_hid_a_candidate_lists_reported_and_hidden_candidates(
     assert!(html.contains("S2C"), "a reported match shows its class");
     assert!(html.contains("data-publication=\"suppressed\""));
     assert!(html.contains("data-i18n=\"sample.hidden\""));
-    // The view must not resurrect the pattern policy excluded: it is neither
-    // a bar nor a listed candidate.
     assert!(!html.contains("<span class=\"sample-bar-label\">ものである</span>"));
     let policy = html
         .split_once("data-sample-policy")
@@ -278,8 +272,6 @@ fn a_run_names_its_tokenizer_its_missing_attributes_and_each_failed_claim() {
     assert!(html.contains("<code>conllu pretokenized</code>"));
     assert!(html.contains("data-sample-unavailable"));
     assert!(html.contains("<code>dep.rel</code>"));
-    // `i18n.js` replaces a translated element's text, so the element holds
-    // text only.
     assert!(html.contains(
         "<span data-i18n=\"sample.attribute_unavailable_note\">. Comparisons on this \
          attribute fail on every token. The complement !(…) of a failed comparison \

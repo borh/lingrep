@@ -109,7 +109,6 @@ fn the_band_shows_the_definition_as_written_and_fully_expanded() {
         ),
         "the expansion must appear with every reference resolved: {html}"
     );
-    // The names resolved, so a reader can go back to the catalog for any one.
     assert!(html.contains("@KOTO"), "{html}");
     assert!(html.contains("@RERU"), "{html}");
     assert!(
@@ -136,7 +135,6 @@ fn a_definition_without_references_has_no_expanded_copy() {
     assert!(html.contains("definition-standalone"), "{html}");
 }
 
-/// Surface variations remain available when definition expansion is absent.
 #[test]
 fn an_absent_definition_keeps_surface_variations_and_the_rest_of_the_pane() {
     let html = render(None);
@@ -184,9 +182,6 @@ fn compound_pattern_concatenates_declarations_expansions_and_diagram() {
     );
 }
 
-/// The expansion is offered as lingrep patterns — the band renders it in a `pre` so it can
-/// be selected and pasted back into the editor — so it has to still be lingrep patterns
-/// after templating.
 #[test]
 fn the_rendered_expansion_is_not_html_escaped_out_of_being_pattern() {
     let expansion = expand_web_pattern(CATALOG, "ことが知られている")
@@ -195,10 +190,6 @@ fn the_rendered_expansion_is_not_html_escaped_out_of_being_pattern() {
         .expanded
         .expect("the definition references two fragments");
 
-    // Askama escapes `&`, `<` and `>`; lingrep patterns uses all three (`&` for attribute
-    // conjunction and expression intersection, `<`/`>` in a capture header).
-    // This fixture carries none, which is what keeps the assertion above
-    // literal — a fixture that did would pin the escaping, not the expansion.
     assert!(
         !expansion.contains(['&', '<', '>']),
         "fixture drifted into escaped territory: {expansion}"

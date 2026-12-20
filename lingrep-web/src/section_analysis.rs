@@ -895,7 +895,7 @@ group derived := layer = "upper".
     }
 
     #[test]
-    fn a_minimum_leaves_rarer_patterns_out_of_the_trees_and_says_how_many() {
+    fn a_minimum_omits_rarer_patterns_from_trees_and_reports_count() {
         let snapshot = snapshot_with_uneven_patterns();
         let selected = ["methods", "results", "data"].map(str::to_owned);
         let render_with = |minimum_occurrences| {
@@ -925,7 +925,7 @@ group derived := layer = "upper".
                 .matches(r#"data-i18n-args='{"n": 1, "min": 2}'"#)
                 .count(),
             2,
-            "each tree states what the threshold left out: {frequent}"
+            "each tree reports the count excluded by the threshold: {frequent}"
         );
         assert!(
             frequent.contains(r#"data-select-pattern="2""#),

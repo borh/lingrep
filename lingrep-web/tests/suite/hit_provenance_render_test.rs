@@ -80,9 +80,6 @@ fn long_metadata_leads_with_a_citation_and_links_only_web_addresses() {
 
 #[test]
 fn metadata_values_carry_no_hardcoded_language() {
-    // Metadata is open-vocabulary (e.g. a numeric year, a Latin-script name), so
-    // the panel must not assert `lang="ja"` on values it cannot classify; the
-    // value `<dd>` inherits the document language instead.
     let html = fragment(Some(HitProvenance {
         source: "x.md".into(),
         document: Box::new([ProvenanceField {

@@ -1,12 +1,8 @@
-//! `POST /api/pattern/compare`: the occurrences the editor's pattern and the
-//! last searched pattern share over the selected corpus, and those only one
-//! of them has.
+//! `POST /api/pattern/compare`: compares occurrences of the last searched
+//! pattern and the editor's pattern over the selected corpus.
 //!
-//! The companion `ling` binary runs each pattern with `ling matches` and
-//! compares the two streams with `ling diff`, so the page and the command
-//! line report one comparison. Each run stops at [`RECORD_LIMIT`] records;
-//! `ling diff` then compares the sentences both runs completed and states
-//! that bound.
+//! Each pattern runs through `ling matches` up to [`RECORD_LIMIT`] records,
+//! and `ling diff` compares the sentences completed by both runs.
 
 use std::path::Path;
 use std::time::Duration;
@@ -214,7 +210,6 @@ async fn compare(State(store): State<RequestStore>, Form(request): Form<Request>
     }
 }
 
-/// Runs both patterns and returns the `ling --json diff` stream.
 async fn run(
     program: &Path,
     a: &str,
@@ -291,7 +286,6 @@ impl ExpectedComparison<'_> {
     }
 }
 
-/// Reads a complete comparison of the corpus and catalogs admitted by the server.
 fn comparison(bytes: &[u8], expected: &ExpectedComparison<'_>) -> Option<Comparison> {
     if !bytes.ends_with(b"\n") {
         return None;

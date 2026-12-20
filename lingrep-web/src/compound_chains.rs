@@ -1,5 +1,5 @@
-//! The Chains view of a base pattern: every derived compound item it is a
-//! component of, grouped by where it sits in the chain.
+//! Projects derived compound chains containing a base pattern, grouped by the
+//! pattern's position in each chain.
 
 use crate::derived_patterns::AdjacencyCounts;
 use crate::snapshot::{CompletedSnapshot, PatternKey, PatternOrigin};
@@ -322,8 +322,6 @@ mod tests {
         }
     }
 
-    /// A B C adjacent derives A+B, B+C and A+B+C. For B: A before it, C
-    /// after it, and the three-member chain with B in the middle.
     fn nested_fixture() -> CompletedSnapshot {
         snapshot(
             true,

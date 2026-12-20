@@ -137,7 +137,6 @@ pub(crate) fn write_surface_table(
         .unwrap();
 }
 
-/// Switches the shown results from the default concordance to By work.
 async fn open_by_work(driver: &WebDriver) -> WebDriverResult<()> {
     wait_for(
         driver,
@@ -3503,7 +3502,7 @@ async fn metadata_picker_cancels_superseded_values_and_reuses_fields() -> WebDri
             range.dispatchEvent(new KeyboardEvent('keydown', {key:'ArrowRight'}));
             return [range.getAttribute('aria-valuetext'), document.querySelector('#clause-preview').textContent];
         "#, json!(["1954–1960", "@document.year >= 1954 & @document.year <= 1960"]),
-            "the keyboard range and the document condition agree").await?;
+            "the keyboard range and the document condition match").await?;
         assert_no_page_errors(&driver).await
     }.await;
     driver.quit().await?;
@@ -4328,7 +4327,7 @@ async fn the_definition_blank_is_a_menu_of_the_catalogs_definitions() -> WebDriv
 
 #[tokio::test]
 #[ignore = "requires a browser and WebDriver"]
-async fn the_question_page_searches_only_when_asked() -> WebDriverResult<()> {
+async fn the_question_page_searches_only_on_submit() -> WebDriverResult<()> {
     let driver = driver().await?;
     let served = serve_entries().await;
     let result: WebDriverResult<()> = async {
@@ -5069,8 +5068,8 @@ async fn match_values_and_grouping_key_in_both_languages() -> WebDriverResult<()
     result
 }
 
-/// Safari does not focus a button on mouse click, so after a token click focus
-/// is on `#results`; the test focuses `#results` to reproduce that in Chromium.
+/// Safari does not focus buttons on mouse click, leaving focus on `#results`;
+/// this test focuses `#results` explicitly to reproduce that behavior in Chromium.
 #[tokio::test]
 #[ignore = "requires a browser and WebDriver"]
 async fn escape_closes_the_example_when_a_token_click_leaves_focus_on_the_results()
@@ -5400,8 +5399,7 @@ async fn a_saved_question_is_a_v2_file_that_opens_like_its_v1_record() -> WebDri
             .as_str()
             .filter(|url| url.starts_with("http"))
             .unwrap_or_else(|| panic!("the v2 file with a nested presentation entry did not open: {}", observed[4]));
-        // The address differs from the current one only after `#`, so a
-        // blank page in between makes the browser load it afresh.
+        // Navigate via about:blank so a fragment-only URL change triggers a full page load.
         driver.goto("about:blank").await?;
         driver.goto(kept).await?;
         wait_for(&driver, "return window.__probe?.questionDocument !== undefined", "the opened question").await?;
@@ -6158,8 +6156,6 @@ async fn clicking_the_jsonl_link_saves_every_result_and_keeps_the_page() -> WebD
 
 const KEYED_CATALOG: &str = "key: [$w.text]\npattern glass := (?<w> [text=ガラス]).\n";
 
-/// Two sentences of one work whose first words share the match key ガラス:
-/// one spelled in half-width katakana, one in full width.
 fn variant_sentences() -> Vec<Vec<TokenInfo>> {
     let word = |surface: &str, text: &str| {
         TokenInfo::default()
@@ -6183,8 +6179,6 @@ fn variant_sentences() -> Vec<Vec<TokenInfo>> {
     ]
 }
 
-/// The count table `ling summarize --write-table` writes for
-/// `KEYED_CATALOG`: one entry, keyed by `text`, counted in both sentences.
 fn write_keyed_table(artifact: &std::path::Path, destination: &std::path::Path) {
     let mut writer = CountTableWriter::create(
         destination,
@@ -6212,8 +6206,6 @@ fn write_keyed_table(artifact: &std::path::Path, destination: &std::path::Path) 
         .unwrap();
 }
 
-/// A table row keyed by `text` names the key; its lines, the reader and the
-/// question page show each occurrence's exact surface.
 #[tokio::test]
 #[ignore = "requires a browser and WebDriver"]
 async fn a_folded_key_lists_and_reads_each_exact_surface() -> WebDriverResult<()> {

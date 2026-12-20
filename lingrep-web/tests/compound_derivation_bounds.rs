@@ -1,9 +1,7 @@
 #![allow(clippy::panic, clippy::unwrap_used)]
-//! An Analysis tools search deriving compounds stops at the per-sentence chain-byte
-//! limit and at the per-search compound limit at 1×, 10× and 100× one
-//! fixture.
-//!
-//! Its own binary: the lowered limits are process-wide.
+//! Tests that compound derivation stops at the per-sentence chain-byte limit
+//! and the per-search compound limit across 1x, 10x, and 100x fixture scales.
+//! Runs as a separate test binary because the lowered scale limits are process-wide.
 
 #[allow(dead_code)]
 #[path = "suite/v6_support.rs"]
@@ -32,8 +30,6 @@ const WAIT: Duration = Duration::from_secs(30);
 
 const SCALES: [usize; 3] = [1, 10, 100];
 
-/// Two definitions that match every token, so the contiguous chains double
-/// with each token of a sentence.
 const CATALOG: &str = "pos := [text=語].\ntags := [text=語].\n";
 
 const CHAIN_BYTES: usize = 16 * 1024;
@@ -72,8 +68,6 @@ fn store(sentences: Vec<Vec<TokenInfo>>) -> (ArtifactFixture, RequestStore) {
     (fixture, store)
 }
 
-/// Posts the Analysis tools search form with 複合項目を生成 checked and waits for
-/// the revision to end.
 async fn derive_compounds(catalog: &str, sentences: Vec<Vec<TokenInfo>>) -> QueryAttempt {
     let (_fixture, store) = store(sentences);
     let workbench = WorkbenchId::new("wb-compounds");
@@ -116,15 +110,12 @@ fn word() -> TokenInfo {
     TokenInfo::default().with_orth("語").with_pos("NOUN")
 }
 
-/// Ten definitions `w0` to `w9`, each matching only the token `語0` to `語9`.
 fn numbered_catalog() -> String {
     (0..10)
         .map(|n| format!("w{n} := [text=語{n}].\n"))
         .collect()
 }
 
-/// Sentence `k` is `語k 語k+1 語k+2`, digits modulo 10, so it derives three
-/// compounds, two of them absent from sentence `k - 1`.
 fn numbered_sentence(k: usize) -> Vec<TokenInfo> {
     (k..k + 3)
         .map(|n| {
@@ -152,8 +143,6 @@ fn assert_result_limit(attempt: &QueryAttempt, row: &str) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn compound_derivation_stops_at_its_limits_at_every_scale() {
-    // One sentence of 8 × scale tokens: its chains outgrow the per-sentence
-    // byte limit, while the chains held stay within it.
     let chain_bytes = ScaleKnob::CompoundChainBytes.set(CHAIN_BYTES);
     for scale in SCALES {
         lingrep_web::held_chains::take_peak();
@@ -171,8 +160,6 @@ async fn compound_derivation_stops_at_its_limits_at_every_scale() {
     }
     drop(chain_bytes);
 
-    // 5 × scale sentences that each derive 3 compounds, fewer than the
-    // per-search limit, and together more than it from the fourth sentence on.
     let _patterns = ScaleKnob::CompoundPatterns.set(PATTERNS);
     let catalog = numbered_catalog();
     for scale in SCALES {

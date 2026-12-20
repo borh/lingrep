@@ -55,16 +55,11 @@ pub fn encode(
     Ok(target)
 }
 
-/// Encode a shareable target as the query-only reference the HTTP surface answers
-/// with.
+/// Encodes a shareable target as a query-only reference (`?v=1&…`) bounded by
+/// [`MAX_REQUEST_TARGET_LEN`].
 ///
-/// A browser resolves a query-only reference against the current document, so
-/// this form cannot leave the mount a reverse proxy put the page under — which
-/// is why `POST /api/permalink` answers with it and `app.js` accepts no other
-/// shape. [`encode`] keeps returning the root-absolute `/?…` form for callers
-/// that need a request target, and the two differ by exactly that leading
-/// slash; this function exists so neither the endpoint nor a test has to
-/// re-derive the relation by hand.
+/// Relative query-only references resolve against the current mount path;
+/// [`encode`] returns the root-absolute `/?…` form.
 pub fn encode_query_only(
     pattern: &str,
     corpus: &str,
@@ -231,7 +226,7 @@ mod tests {
     }
 
     #[test]
-    fn encode_refuses_when_target_too_large() {
+    fn encode_rejects_when_target_too_large() {
         assert_eq!(
             encode(&noisy(40_000), "default", Some("abcdef012345"), None),
             Err(PermalinkError::TooLarge)
@@ -326,33 +321,16 @@ mod tests {
             .collect()
     }
 
-    /// The name is charged against the budget, so a long name cannot smuggle a
-    /// target past the transport limit.
-    ///
-    /// The pattern is sized **by search** to the largest prefix a one-character
-    /// name still admits, so the extra bytes of a maximal name have to push it
-    /// over. A fixed oversized pattern would make both sides `Err` and the
-    /// assertion vacuous — it would hold even if `encode` appended the name
-    /// after the length check, which is precisely the defect this guards.
-    /// Searching also keeps the test honest across a change to
-    /// [`MAX_REQUEST_TARGET_LEN`] or to the compression settings.
     #[test]
     fn the_corpus_name_counts_against_the_target_budget() {
-        // The longest key `CorpusName::parse` admits.
         let long_name = "n".repeat(64);
-        // Sized against the limit (the original 12,000 was 1.5x the 8KB value):
-        // at 1.5x the cap, even Huffman-level shrinkage of the printable noise
-        // leaves the encoded target oversized, so the upper bound holds. Taken
-        // as `char`s rather than sliced as a `str`, so no prefix can ever land
-        // inside a UTF-8 sequence.
         let noisy: Vec<char> = noisy(MAX_REQUEST_TARGET_LEN * 3 / 2).chars().collect();
         let prefix = |n: usize| noisy[..n].iter().collect::<String>();
         assert!(
             encode(&prefix(noisy.len()), "s", None, None).is_err(),
-            "the search needs an upper bound that already fails"
+            "upper bound input must already fail encoding"
         );
 
-        // Largest prefix the one-character name still admits.
         let (mut fits, mut over) = (0_usize, noisy.len());
         while over - fits > 1 {
             let mid = fits + (over - fits) / 2;
@@ -364,8 +342,6 @@ mod tests {
         }
         let boundary = prefix(fits);
 
-        // The precondition. A future change that makes this `Err` fails loudly
-        // instead of passing vacuously.
         let short =
             encode(&boundary, "s", None, None).expect("the one-character name must still fit");
         assert!(

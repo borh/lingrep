@@ -10,15 +10,11 @@ use crate::corpus_set::CorpusSlot;
 use crate::state::RequestStore;
 use crate::templates::format_count;
 
-/// Stand-in label for a corpus that cannot be resolved to a slot, and so has no
-/// `display_name` to show. Same generic word the export About sheet falls back
-/// to; never a path.
+/// Fallback display label when no corpus slot can be resolved.
 pub(crate) const UNNAMED_CORPUS: &str = "corpus";
 
-/// Compact count for section labels. All arithmetic is integer; rounding happens
-/// before the unit is finalized, so a value that rounds up across a unit boundary
-/// promotes cleanly (`999_950` → `"1M"`, never `"1000k"`). `u128` intermediates
-/// avoid overflow at large `n`.
+/// Formats `n` as a compact count (`k`/`M`) using integer rounding, promoting
+/// across unit boundaries (`999_950` -> `"1M"`).
 pub fn format_abbrev(n: u64) -> String {
     if n < 1_000 {
         return n.to_string();
@@ -44,13 +40,11 @@ pub fn format_abbrev(n: u64) -> String {
     }
 }
 
-/// First 12 hex chars of BLAKE3 of the corpus identity — an opaque operator
-/// handle, never the path-bearing identity itself.
+/// Returns the first 12 hex characters of the BLAKE3 hash of `identity`.
 pub fn identity_digest(identity: &CorpusIdentity) -> String {
     let full = blake3::hash(identity.as_str().as_bytes())
         .to_hex()
         .to_string();
-    // BLAKE3 hex is always 64 ASCII chars, so `[..12]` ends on a char boundary.
     #[expect(
         clippy::string_slice,
         reason = "BLAKE3 hex is 64 ASCII chars, so `[..12]` is ASCII-aligned"
@@ -58,15 +52,14 @@ pub fn identity_digest(identity: &CorpusIdentity) -> String {
     full[..12].to_string()
 }
 
-/// One section ready for the template.
+/// Section label and abbreviated sentence count for template rendering.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SectionRow {
     pub label: String,
     pub count_label: String,
 }
 
-/// A raw count paired with its formatted display label so the two cannot
-/// diverge.
+/// Raw count paired with its formatted display label.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FormattedCount {
     raw: u64,
@@ -102,38 +95,30 @@ pub struct ContextNote {
     pub args: Option<String>,
 }
 
-/// Algebraic rendering state for [`CorpusContextView`].
-///
-/// Expresses the six panel states directly (`Ready` with non-empty vs empty
-/// `sections` accounts for states 1 and 6), making impossible combinations of
-/// identity digest, polling, counts, sections, and status notes
-/// unrepresentable.
+/// Rendering state for [`CorpusContextView`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CorpusContextState {
-    /// State 1 / 6: ready with provenance and successful aggregates.
+    /// Ready with provenance and section aggregates.
     Ready {
         identity_digest: String,
         sentences: FormattedCount,
         documents: FormattedCount,
-        /// Every section the corpus records, in coverage order. Not truncated:
-        /// the row scrolls horizontally, so an overflow disclosure hid labels
-        /// behind a click that the reader could already have reached by
-        /// scrolling.
+        /// All corpus sections in coverage order (untruncated).
         sections: Vec<SectionRow>,
     },
-    /// State 2: ready with provenance, but aggregate composition failed.
+    /// Ready with provenance, but aggregate composition failed.
     DetailsUnavailable {
         identity_digest: String,
         sentences: FormattedCount,
     },
-    /// State 3: ready with sentence count only.
+    /// Ready with sentence count only.
     SentenceOnly {
         identity_digest: String,
         sentences: FormattedCount,
     },
-    /// State 4: corpus is preparing; polls until ready or failed.
+    /// Corpus is preparing; client polls until ready or failed.
     Preparing { lines_processed: Option<u64> },
-    /// State 5: corpus failed. Terminal — no polling.
+    /// Corpus preparation failed (terminal; no polling).
     Failed,
 }
 
@@ -141,15 +126,11 @@ pub enum CorpusContextState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CorpusContextView {
     pub name: String,
-    /// Protocol key of the corpus this panel describes, stamped by
-    /// [`slot_context_view`]. Empty when no slot could be resolved, which is the
-    /// one case with no corpus to name.
+    /// Protocol key of the corpus described by this panel, or empty when no slot resolved.
     ///
-    /// This is what the poll and the search form carry back, so the *selected*
-    /// corpus — never the server's default — drives the next request.
+    /// Carried back by polling and search requests to retain the selected corpus.
     pub corpus_key: String,
-    /// The token attribute keys the corpus carries, which the pattern editor
-    /// completes; empty until the corpus is ready.
+    /// Token attribute keys available in the corpus for editor completion; empty until ready.
     pub token_keys: Vec<String>,
     pub state: CorpusContextState,
 }
@@ -170,8 +151,7 @@ impl CorpusContextView {
         }
     }
 
-    /// State 1 / 6: ready with provenance and successful aggregates. Zero sections
-    /// leaves `sections` empty, which the template renders as state 6.
+    /// Builds a ready view with provenance and section aggregates.
     pub fn ready(
         name: String,
         digest: String,
@@ -197,7 +177,6 @@ impl CorpusContextView {
         )
     }
 
-    /// State 2: ready with provenance, but aggregate composition failed.
     pub fn details_unavailable(name: String, digest: String, sentence_count: u64) -> Self {
         Self::new(
             name,
@@ -208,7 +187,6 @@ impl CorpusContextView {
         )
     }
 
-    /// State 3: ready with sentence count only.
     pub fn sentence_only(name: String, digest: String, sentence_count: u64) -> Self {
         Self::new(
             name,
@@ -224,7 +202,6 @@ impl CorpusContextView {
         Self::new(name, CorpusContextState::Preparing { lines_processed })
     }
 
-    /// State 5: corpus failed. Terminal — no polling.
     pub fn failed(name: String) -> Self {
         Self::new(name, CorpusContextState::Failed)
     }
@@ -404,8 +381,8 @@ where
     detached_memo(cache, identity, |cached, wanted| cached == wanted, compute).await
 }
 
-/// Human-facing corpus name: the file stem of the configured corpus path. Never
-/// the full path or the internal identity (see trust boundary).
+/// Returns the file stem of `corpus_path`, or `"corpus"` if absent, so full
+/// paths are not exposed in UI output.
 pub(crate) fn corpus_display_name(corpus_path: &str) -> String {
     Path::new(corpus_path)
         .file_stem()
@@ -414,7 +391,7 @@ pub(crate) fn corpus_display_name(corpus_path: &str) -> String {
         .unwrap_or_else(|| "corpus".to_string())
 }
 
-/// Build the ready (state 1/6) view from shared artifact provenance.
+/// Builds a ready [`CorpusContextView`] from shared artifact provenance.
 pub async fn build_ready_view(
     name: String,
     digest: String,
@@ -431,50 +408,28 @@ pub async fn build_ready_view(
     ))
 }
 
-/// Resolve the corpus-context view for the current request, applying the
-/// single-flight memo for the ready-with-provenance path and mapping every
-/// runtime/query outcome to one of the six rendering states.
+/// Resolves the context view for `selected` (or the default corpus when
+/// `None`), starting preparation if the slot is idle and caching ready views by
+/// corpus identity.
 ///
-/// This is the **request's selected** corpus, not a workbench's: the panel
-/// describes what the page is currently pointed at. `selected` is the polled
-/// `k`, which the partial itself emitted from [`CorpusContextView::corpus_key`],
-/// so a poll keeps observing the corpus the page selected rather than drifting
-/// back to the default. `None` means the default, so a request predating the
-/// parameter still works.
-/// The landing page already selects for itself — see [`slot_context_view`].
+/// Returns [`CorpusContextView::failed`] when `selected` does not match a
+/// declared corpus.
 pub async fn corpus_context_view(
     store: &RequestStore,
     selected: Option<&str>,
 ) -> CorpusContextView {
-    // The lookup must stay FALLIBLE. `resolve(None)` cannot miss for a validated
-    // configuration, but `k` arrives from the client's URL, and an undeclared or
-    // malformed key resolves to `None`. Panicking here would then be a panicking
-    // request handler — a trivial denial of service — so an unresolvable
-    // selection renders the terminal "corpus unavailable" state instead.
     let Some(slot) = store.corpora.resolve(selected) else {
         return CorpusContextView::failed(UNNAMED_CORPUS.to_owned());
     };
-    // The step without which a never-selected slot stays Idle with readiness
-    // Checking forever: start_or_observe only transitions from Idle, and nothing
-    // else in this path calls it. Idempotent once building or ready.
-    //
-    // It belongs here rather than in `slot_context_view`, which stays a pure
-    // description of an already-resolved slot: the landing page starts its own
-    // slot before describing it. Without this line the poll renders the
-    // `preparing` state with `polling: true` — promising progress that nothing
-    // will ever make — and the browser polls "Corpus is preparing…" forever.
+    // Start idle slots here so polling does not remain in Preparing indefinitely;
+    // idempotent once building or ready.
     slot.runtime.start_or_observe().await;
     slot_context_view(slot).await
 }
 
-/// The context panel for one **already-resolved** corpus.
-///
-/// Split out because the landing page resolves its own slot from the target's
-/// `k` and must describe *that* corpus; resolving a second time here could
-/// describe a different one than the page is pointed at.
+/// Builds the context view for an already-resolved corpus slot without starting
+/// preparation.
 pub async fn slot_context_view(slot: &CorpusSlot) -> CorpusContextView {
-    // The key is a property of the slot, not of any readiness state, so it is
-    // stamped once onto whichever of the six views the runtime produced.
     let token_keys = match slot.runtime.ready().await {
         Some(ready) => match ready.artifact.token_schema() {
             Ok(schema) => ready.completion_keys(&schema).await,
@@ -489,30 +444,24 @@ pub async fn slot_context_view(slot: &CorpusSlot) -> CorpusContextView {
     }
 }
 
-/// Which of the six rendering states the slot's runtime is currently in.
 async fn slot_readiness_view(slot: &CorpusSlot) -> CorpusContextView {
     let name = slot.display_name.clone();
 
     let runtime = &slot.runtime;
     let Some(ready) = runtime.ready().await else {
-        // `CacheReadiness::Failed` is a struct variant (`Failed { category }`), so
-        // match with `{ .. }`; `Ready`/`Checking`/`Idle` all fall through to the
-        // preparing state (a `Ready` readiness with `ready()` == None is a benign
-        // transient the poll will resolve).
+        // Map transient Ready-without-handle and Checking/Idle states to Preparing so polling retries.
         return match *runtime.readiness().borrow() {
-            CacheReadiness::Failed { .. } => CorpusContextView::failed(name), // state 5
+            CacheReadiness::Failed { .. } => CorpusContextView::failed(name),
             CacheReadiness::Building { lines_processed } => {
-                CorpusContextView::preparing(name, Some(lines_processed)) // state 4
+                CorpusContextView::preparing(name, Some(lines_processed))
             }
-            _ => CorpusContextView::preparing(name, None), // state 4
+            _ => CorpusContextView::preparing(name, None),
         };
     };
 
     let digest = identity_digest(&ready.identity);
 
-    // The runtime's cached view, not a fresh `artifact.provenance_view()`.
-    // The uncached call revalidates every sentence row, and this runs on the
-    // index page and on every corpus-context poll.
+    // Use the cached provenance view rather than revalidating every sentence row on each poll.
     let provenance = match ready.provenance().await {
         Ok(provenance) => provenance,
         Err(error) => {
@@ -539,10 +488,10 @@ async fn slot_readiness_view(slot: &CorpusSlot) -> CorpusContextView {
     .await;
 
     match built {
-        Ok(view) => (*view).clone(), // state 1/6
+        Ok(view) => (*view).clone(),
         Err(error) => {
             tracing::warn!(%error, "corpus context aggregates failed; showing sentence count only");
-            CorpusContextView::details_unavailable(name, digest, sentence_count) // state 2
+            CorpusContextView::details_unavailable(name, digest, sentence_count)
         }
     }
 }

@@ -8,9 +8,7 @@ export function parseEditorHeight(value: string | number | null, viewportHeight:
   if (value === null || value === "") return null;
   const parsed = Number(value);
   if (!Number.isFinite(parsed)) return null;
-  // 4.5rem, not 12: inside the pinned query band the editor is four lines by
-  // design, and a 12rem floor would silently restore a stored height the band
-  // has no room for.
+  // Floor at 4.5rem to match the four-line editor height inside the pinned query band.
   return Math.min(Math.max(parsed, 4.5 * rootFontSize), 0.9 * viewportHeight);
 }
 
@@ -18,15 +16,7 @@ export function editorExpanded(value: string | null) {
   return value === "true";
 }
 
-/**
- * Retarget the toggle's translated label rather than replacing the button's
- * text.
- *
- * Writing `toggle.textContent` deleted the `data-i18n` span the template
- * renders, so the label stopped being translated the first time the button
- * was pressed and stayed English for the rest of the session. Rewriting the
- * span's key instead leaves i18n's `localize` pass something to act on.
- */
+/** Updates the toggle's inner `[data-i18n]` key and English fallback text so `localize` translates the new state. */
 export function setToggleLabel(toggle: HTMLElement, expanded: boolean) {
   const label = toggle.querySelector<HTMLElement>("[data-i18n]") ?? toggle;
   label.setAttribute("data-i18n", expanded ? "editor.collapse" : "editor.expand");

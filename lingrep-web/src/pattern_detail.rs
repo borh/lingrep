@@ -7,15 +7,8 @@ use crate::snapshot::PatternKey;
 pub(crate) const FIRST_PAGE: usize = 100;
 pub const SURFACE_OVERVIEW_LIMIT: usize = 19;
 
-/// Above this many section rows the list offers a search box and an order
-/// control.
-///
-/// The list itself is never truncated. A section distribution is short by
-/// construction — it is bounded by the corpus's own label inventory, not by a
-/// pattern's vocabulary — so hiding its tail behind a "Show remaining N" made
-/// a reader click to see a chart that already fit. The tools stay, because a
-/// corpus with fifty labels is still a list worth searching, and go away when
-/// there is visibly nothing to search.
+/// Minimum section row count above which the UI displays section search and
+/// ordering controls. Section lists are never truncated.
 pub const SECTION_TOOLS_THRESHOLD: usize = 8;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,9 +25,8 @@ pub struct RetainedHitText {
 pub struct SurfaceVariation {
     pub index: usize,
     pub form: String,
-    /// Sentences the pattern matched this variation in, over the whole corpus,
-    /// or retained hits when the scan could not cross-tabulate the pattern.
-    /// [`PatternDetailProjection::variations_are_exact`] says which.
+    /// Corpus sentence count when [`PatternDetailProjection::variations_are_exact`]
+    /// is `true`, or retained hit count otherwise.
     pub count: usize,
 }
 
@@ -42,11 +34,7 @@ pub struct SurfaceVariation {
 pub struct SurfaceTail {
     pub variation_count: usize,
     pub match_count: usize,
-    /// The tail's share of the listed total, in tenths of a percent. The
-    /// denominator is the sum of every variation's count, which is the one
-    /// figure the reader can check against the rows above it — and, in exact
-    /// mode, is a variation count rather than a sentence count, since one sentence can
-    /// carry two variations of the same pattern.
+    /// Tail share of the sum of all listed variation counts, in tenths of a percent.
     pub share_percentage_tenths: usize,
 }
 
@@ -55,22 +43,12 @@ pub struct SectionCount {
     pub index: usize,
     pub label: String,
     pub count: usize,
-    /// Sentences observed under this section, whatever matched. The
-    /// denominator, carried so the client can recompute the rate when a
-    /// surface filter narrows the count.
+    /// Total sentences observed in this section, used as the rate denominator
+    /// when filtering by surface.
     pub universe: u64,
-    /// Tenths of one occurrence per million sentences of this section.
-    ///
-    /// A count alone is misleading here and always was: a section holding ten
-    /// times the sentences collects ten times the hits from a pattern with no
-    /// preference at all, so the tallest bar reports the corpus's shape rather
-    /// than the pattern's. The rate is what the comparison table and the
-    /// dendrogram already read, so publishing it here is also what stops the
-    /// three views disagreeing.
+    /// Tenths of one occurrence per million sentences in this section.
     pub rate_tenths: u64,
-    /// `rate_tenths` as the template needs it, formatted here because a
-    /// template doing its own division is a second place for the unit to be
-    /// got wrong.
+    /// `rate_tenths` formatted with one decimal place.
     pub rate_label: String,
 }
 
@@ -139,8 +117,7 @@ impl ChainSectionComparison {
     }
 }
 
-/// The unlabelled slot: a section row in every respect except that it is not a
-/// section, which is why it is not in `sections` and carries no filter index.
+/// Counts and rate for sentences carrying no section label.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct NoSectionCount {
     pub count: usize,
@@ -149,12 +126,10 @@ pub struct NoSectionCount {
     pub rate_label: String,
 }
 
-/// One pattern's section counts split by matched surface, projected onto the
-/// rows this panel draws.
+/// Section counts split by matched surface, aligned to the rendered section rows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SurfaceSectionMatrix {
-    /// `variations × (sections + 1)`, the unlabelled slot last, so a row is
-    /// positionally aligned with the rendered list.
+    /// `variations × (sections + 1)`, with the unlabelled slot last.
     rows: Vec<Vec<u64>>,
     width: usize,
 }
@@ -171,11 +146,7 @@ impl SurfaceSectionMatrix {
         self.width
     }
 
-    /// The whole matrix as the JSON the client reads, `{"<variation>": [...]}`.
-    ///
-    /// Built here rather than in the template: a template assembling JSON by
-    /// hand is one missed comma away from a parse error the browser reports
-    /// as nothing at all.
+    /// Serializes the matrix as `{"<variation>": [...]}`.
     #[must_use]
     pub fn to_json(&self) -> String {
         let mut json = String::from("{");
@@ -217,48 +188,30 @@ pub struct PatternDetailProjection {
     pub overlap_hits: usize,
     pub overlap_names: Vec<String>,
     pub variations: Vec<SurfaceVariation>,
-    /// Whether `variations` counts the corpus or the retained sample.
-    ///
-    /// The section distribution beside the variation list is corpus-exact, so
-    /// a sampled variation list would put an inexact menu in front of exact
-    /// rows. It is `true` whenever the scan
-    /// cross-tabulated this pattern.
+    /// `true` when `variations` reflects corpus-wide counts rather than the
+    /// retained sample.
     pub variations_are_exact: bool,
     pub overview_len: usize,
     pub max_count: usize,
     pub tail: Option<SurfaceTail>,
     pub hits: Vec<ProjectedHit>,
-    /// Every section this pattern occurs in, in rank order. Not truncated;
-    /// see [`SECTION_TOOLS_THRESHOLD`].
+    /// Sections with nonzero counts for this pattern, ordered by rate then label.
     pub sections: Vec<SectionCount>,
     pub chain_sections: ChainSectionComparison,
     pub no_section: NoSectionCount,
-    /// The largest rate among the drawn rows, which is what the bars are
-    /// scaled against.
+    /// Largest rate across `sections` and `no_section`, used to scale bars.
     pub max_section_rate_tenths: u64,
-    /// The largest count among them. Not the bar's scale any more; kept
-    /// because the client's re-render reports counts.
+    /// Largest raw count across `sections` and `no_section`.
     pub max_section_count: usize,
-    /// Section counts split by the matched surface, or `None` when this
-    /// pattern has none.
+    /// Section counts split by matched surface, when available.
     pub surface_sections: Option<SurfaceSectionMatrix>,
-    /// Why this pattern has no cross-tabulation, when it has none and the
-    /// section projection itself was available.
+    /// Reason surface cross-tabulation was omitted, when section counts are available.
     pub surface_sections_refused: Option<SurfaceRefusal>,
-    /// `Some` exactly when the corpus's label vocabulary would not fit the
-    /// retained ceiling, in which case `sections` is empty: a withheld
-    /// projection lists nothing rather than falling back to the sample.
+    /// Present when the corpus label vocabulary exceeded the section counting
+    /// limit; `sections` is then empty.
     pub section_unavailable: Option<SectionRefusal>,
-    /// How many section labels the *corpus* carries, whatever this pattern
-    /// matched.
-    ///
-    /// `sections` being empty has two unrelated causes, and a reader must be
-    /// able to tell them apart: a corpus that records no section labels at all
-    /// has nothing to distribute over, while a corpus that records several and
-    /// gave this pattern none is a fact about the pattern. Rendering both as an
-    /// absent panel is how the feature reads as broken.
-    /// Counted from the tally's own slots rather than from `sections`, which is
-    /// already filtered to this pattern's nonzero labels.
+    /// Total distinct section labels recorded across the corpus, independent of
+    /// this pattern's matches.
     pub corpus_section_labels: usize,
     /// Whether retained hits have section labels, independently of corpus-wide section counts or projection availability.
     pub has_hit_sections: bool,
@@ -311,17 +264,15 @@ impl PatternDetailProjection {
         &self.variations[..self.overview_len]
     }
 
-    /// Whether the section list is long enough to be worth searching.
     pub fn section_tools(&self) -> bool {
         self.sections.len() > SECTION_TOOLS_THRESHOLD
     }
 
-    /// Projects one pattern's retained hits and the run's exact section counts.
+    /// Projects one pattern's retained hits alongside corpus-wide section and
+    /// surface counts.
     ///
-    /// KWIC rows come from the retained sample. The section distribution and
-    /// the surface variation list both come from `sections`, which is
-    /// corpus-exact: a row's count can exceed the number of retained rows its
-    /// filter selects, and the filter status line reports the latter.
+    /// Exact section and surface counts can exceed the number of retained KWIC
+    /// hits.
     pub fn new(
         hits: Vec<RetainedHitText>,
         sections: &SectionAvailability,
@@ -329,8 +280,7 @@ impl PatternDetailProjection {
     ) -> Self {
         use std::collections::HashMap;
 
-        // Bound before `sections` is shadowed by the projected rows below, so
-        // the cross-tabulation can still reach the tally it came from.
+        // Preserve input availability before `sections` is shadowed below.
         let availability = sections;
 
         let (surface_rows, surface_sections_refused) = match availability {
@@ -358,8 +308,7 @@ impl PatternDetailProjection {
                 }
             },
         };
-        // Every retained form needs a filter. A missing one invalidates the
-        // corpus ranking, so fall back to the whole sample in that case.
+        // Fall back to the retained sample if any retained surface is missing from the exact table.
         let exact = surface_rows
             .as_ref()
             .filter(|rows| hits.iter().all(|hit| rows.contains_key(hit.key.as_str())));
@@ -385,9 +334,7 @@ impl PatternDetailProjection {
             .map(|(index, (form, count))| SurfaceVariation { index, form, count })
             .collect::<Vec<_>>();
         let overview_len = variations.len().min(SURFACE_OVERVIEW_LIMIT);
-        // The listed total, not the retained one: in exact mode the rows count
-        // corpus sentences, so dividing by the sample size would report a
-        // percentage of the wrong population — occasionally above 100.
+        // Sum the listed variation counts rather than retained hits so percentages stay within 0..=100 in exact mode.
         let listed_total = variations
             .iter()
             .map(|entry| entry.count)
@@ -425,9 +372,7 @@ impl PatternDetailProjection {
             SectionAvailability::VocabularyTooLarge(refusal) => Some(refusal.clone()),
             SectionAvailability::Available(_) => None,
         };
-        // `(label, slot, count, universe)`. The slot is carried through the
-        // ordering because the surface cross-tabulation is indexed by it and
-        // the display order is not the tally's.
+        // Carry original slot indices because display order differs from storage order and `surface_sections` indexes by slot.
         let (ordered_sections, no_section) = match sections {
             SectionAvailability::VocabularyTooLarge(_) => (Vec::new(), NoSectionCount::default()),
             SectionAvailability::Available(tally) => {
@@ -444,8 +389,6 @@ impl PatternDetailProjection {
                         )),
                         SectionSlot::None => None,
                     })
-                    // A pattern's list holds only labels its hits touch; the
-                    // tally holds the whole corpus vocabulary.
                     .filter(|(_, _, count, _)| *count > 0)
                     .collect::<Vec<_>>();
                 let none = tally
@@ -466,9 +409,6 @@ impl PatternDetailProjection {
                 (counted, none)
             }
         };
-        // By rate, not by count: the panel answers "where does this pattern
-        // occur", and a count ranks the sections by how much corpus each holds
-        // as much as by anything about the pattern.
         let mut ordered_sections = ordered_sections
             .into_iter()
             .map(|(label, slot, count, universe)| {
@@ -508,12 +448,7 @@ impl PatternDetailProjection {
             .unwrap_or(0)
             .max(no_section.count);
 
-        // The cross-tabulation, projected onto the rows above: one row per
-        // variation, positions aligned to `sections` with the unlabelled slot
-        // last. In exact mode the variations *are* the cross-tabulation's own
-        // surfaces, and in sampled mode every retained hit's surface was
-        // counted, so an admitted pattern always has a row for every
-        // variation — a zero here means zero rather than unknown.
+        // Project surface counts onto the rendered section order, with the unlabelled slot last.
         let none_slot = match availability {
             SectionAvailability::Available(tally) => tally
                 .slots()
@@ -564,17 +499,13 @@ impl PatternDetailProjection {
     }
 }
 
-/// Exact counts are `u64`; the template's arithmetic is `usize`. Saturating is
-/// right here: a count past `usize::MAX` cannot occur on any corpus this
-/// supports, and clamping keeps a display path from panicking if one did.
+/// Clamps `u64` counts to `usize::MAX` for template arithmetic.
 fn saturate(count: u64) -> usize {
     usize::try_from(count).unwrap_or(usize::MAX)
 }
 
-/// Tenths of one occurrence per million sentences, rounded half up.
-///
-/// Zero when the section holds no sentences, which cannot happen for a slot
-/// this pattern matched in and is therefore defensive rather than expected.
+/// Tenths of one occurrence per million sentences, rounded half up (returns `0`
+/// when `universe == 0`).
 fn rate_tenths(count: usize, universe: u64) -> u64 {
     if universe == 0 {
         return 0;
@@ -583,17 +514,12 @@ fn rate_tenths(count: usize, universe: u64) -> u64 {
     u64::try_from(numerator / u128::from(universe)).unwrap_or(u64::MAX)
 }
 
-/// `rate_tenths` as one decimal.
 fn rate_label(tenths: u64) -> String {
     format!("{}.{}", tenths / 10, tenths % 10)
 }
 
-/// A tally that agrees exactly with a retained sample: each hit contributes one
-/// sentence under each of its labels, or to the `None` slot when it has none.
-///
-/// Test-only. It exists so the render and projection tests that predate exact
-/// counting keep asserting what they always asserted — the sample's own
-/// distribution — instead of being rewritten around a fixture tally.
+/// Builds a test-only `SectionAvailability` derived directly from `hits`, one
+/// sentence per hit.
 #[cfg(any(test, feature = "testing"))]
 #[must_use]
 pub fn sample_sections(hits: &[RetainedHitText]) -> SectionAvailability {
@@ -617,9 +543,6 @@ pub fn sample_sections(hits: &[RetainedHitText]) -> SectionAvailability {
         .enumerate()
         .map(|(slot, label)| (label.clone(), slot as u32))
         .collect::<std::collections::HashMap<_, _>>();
-    // One sentence per hit, so a hit's labels are exactly the labels active at
-    // its ordinal. Spans are one sentence wide, which keeps starts
-    // non-decreasing and never leaves two spans open for one slot.
     let mut events = Vec::new();
     for (ordinal, hit) in hits.iter().enumerate() {
         let mut slots = hit
@@ -641,8 +564,6 @@ pub fn sample_sections(hits: &[RetainedHitText]) -> SectionAvailability {
         .expect("a sample's own vocabulary fits the retained ceiling");
     let key = PatternKey::new(0).expect("pattern zero exists");
     for (ordinal, hit) in hits.iter().enumerate() {
-        // The hit's own KWIC key is its surface, so the sample tally carries a
-        // surface axis that agrees with the variation list projected beside it.
         builder
             .observe(ordinal as u64, &[key], &[(key, hit.key.clone())])
             .expect("a sample-derived stream is ordered and non-overlapping");
@@ -658,9 +579,6 @@ pub fn sample_sections(hits: &[RetainedHitText]) -> SectionAvailability {
 mod tests {
     use super::*;
 
-    /// The sample-equivalent projection every pre-existing test asserts about:
-    /// the tally agrees with the retained hits, so what these pin is the
-    /// projection's shape, not the change in where its counts come from.
     fn project(hits: Vec<RetainedHitText>) -> PatternDetailProjection {
         let sections = sample_sections(&hits);
         PatternDetailProjection::new(hits, &sections, PatternKey::new(0).unwrap())
@@ -732,8 +650,6 @@ mod tests {
         value
     }
 
-    // For generated (non-literal) labels: takes owned Strings so there is no
-    // `&[&format!(...)]` element-coercion to reason about.
     fn hit_sections(ordinal: usize, labels: Vec<String>) -> RetainedHitText {
         let mut value = hit(ordinal, "k");
         value.section_labels = labels.into();
@@ -742,7 +658,6 @@ mod tests {
 
     #[test]
     fn counts_section_membership_and_separates_the_no_section_bucket() {
-        // ordinal 0 is in methods+results, ordinal 1 in methods, ordinal 2 in none.
         let projection = project(vec![
             hit_in(0, "α", &["methods", "results"]),
             hit_in(1, "β", &["methods"]),
@@ -767,7 +682,6 @@ mod tests {
             hit_in(1, "β", &["a"]),
             hit_in(2, "γ", &["a"]),
         ]);
-        // "a" has 2, "b" has 1 → a before b; indices follow display order.
         assert_eq!(
             projection
                 .sections
@@ -780,8 +694,6 @@ mod tests {
 
     #[test]
     fn projects_each_hits_section_indices_over_the_whole_list() {
-        // Twenty sections. The lowest-ranked one is still drawn, and its hit still carries its
-        // full-list index.
         let mut hits = Vec::new();
         for index in 0..19 {
             hits.push(hit_sections(index * 2, vec![format!("s{index:02}")]));
@@ -805,9 +717,6 @@ mod tests {
 
     #[test]
     fn every_section_is_drawn_and_the_tools_follow_the_list_length() {
-        // A section distribution is bounded by the corpus's label inventory,
-        // so it is short by construction and hiding its tail behind a button
-        // made a reader click to see a chart that already fitted.
         let mut hits = Vec::new();
         for index in 0..25 {
             hits.push(hit_sections(index, vec![format!("s{index:02}")]));
@@ -833,15 +742,11 @@ mod tests {
             hit(3, "δ"),
             hit(4, "ε"),
         ]);
-        // methods = 3, no_section = 2 → max = 3.
         assert_eq!(projection.max_section_count, 3);
     }
 
     #[test]
     fn max_section_count_spans_every_drawn_row() {
-        // 25 singleton sections: every individual count is 1, and none is
-        // hidden, so the scale is 1 rather than anything the list length
-        // implies.
         let hits = (0..25)
             .map(|index| hit_sections(index, vec![format!("s{index:02}")]))
             .collect();
@@ -850,13 +755,9 @@ mod tests {
         assert_eq!(projection.max_section_count, 1);
     }
 
-    /// The state the KWIC section column exists for, which is not the state the
-    /// distribution block exists for: exact counts can be nonzero while every
-    /// retained hit happens to be unlabelled, and a withheld projection empties
-    /// `sections` while the rows keep their labels.
     #[test]
     fn the_kwic_section_column_follows_the_retained_hits_not_the_corpus() {
-        let sections = tally_with(&["methods"], &[(0, 4_000)]);
+        let sections = sections_with(&["methods"], &[(0, 4_000)]);
         let unlabelled =
             PatternDetailProjection::new(vec![hit(0, "α")], &sections, PatternKey::new(0).unwrap());
         assert!(
@@ -868,7 +769,7 @@ mod tests {
             "but no retained row has a label to show in the column"
         );
 
-        let refused = PatternDetailProjection::new(
+        let rejected = PatternDetailProjection::new(
             vec![hit_in(0, "α", &["methods"])],
             &SectionAvailability::VocabularyTooLarge(SectionRefusal {
                 labels: 9,
@@ -876,10 +777,10 @@ mod tests {
             }),
             PatternKey::new(0).unwrap(),
         );
-        assert!(refused.sections.is_empty());
+        assert!(rejected.sections.is_empty());
         assert!(
-            refused.has_hit_sections,
-            "a refused distribution does not erase the rows' own labels"
+            rejected.has_hit_sections,
+            "a rejected section distribution preserves the rows' own labels"
         );
     }
 
@@ -893,11 +794,9 @@ mod tests {
         assert_eq!(projection.max_count, 1);
     }
 
-    /// A tally over `labels` in which pattern 0 matched `count` sentences under
-    /// slot `slot`. Each requested count is reached by observing that many
-    /// sentences inside a span for its slot; spans are laid out end to end so
-    /// no two are ever active at once.
-    fn tally_with(labels: &[&str], counts: &[(u32, u64)]) -> SectionAvailability {
+    /// Builds section counts over `labels` where pattern 0 matches `count`
+    /// non-overlapping sentences per `(slot, count)` pair.
+    fn sections_with(labels: &[&str], counts: &[(u32, u64)]) -> SectionAvailability {
         use crate::section_tally::{SpanEvent, SpanEvents};
 
         let coverage = labels
@@ -929,8 +828,7 @@ mod tests {
 
     #[test]
     fn a_pattern_lists_only_the_labels_its_hits_touch() {
-        // Corpus vocabulary of three; this pattern occurs under one.
-        let sections = tally_with(&["methods", "results", "discussion"], &[(0, 7)]);
+        let sections = sections_with(&["methods", "results", "discussion"], &[(0, 7)]);
         let projection = PatternDetailProjection::new(
             vec![hit_in(0, "α", &["methods"])],
             &sections,
@@ -949,11 +847,9 @@ mod tests {
         );
     }
 
-    /// A tally where each slot holds `universe` sentences and the pattern
-    /// matches the first `matched` of them, as one surface per entry. The
-    /// counts and the denominators can then be set independently, which
-    /// `tally_with` cannot do.
-    fn tally_rates(entries: &[(&str, u64, u64, &str)]) -> SectionAvailability {
+    /// Builds section counts where each `(label, universe, matched, surface)`
+    /// entry holds `universe` sentences and pattern 0 matches the first `matched`.
+    fn sections_with_rates(entries: &[(&str, u64, u64, &str)]) -> SectionAvailability {
         use crate::section_tally::{SpanEvent, SpanEvents};
 
         let coverage = entries
@@ -991,13 +887,9 @@ mod tests {
         SectionAvailability::Available(builder.finish().expect("the fixture stream ends cleanly"))
     }
 
-    /// Ordering is by rate, and this fixture is why. `results` holds three
-    /// times the sentences of `methods`, so it collects three times the hits
-    /// from a pattern matching every sentence of both. By count it would lead;
-    /// by rate the two are identical and the tie falls to the label.
     #[test]
     fn sections_are_ordered_by_rate_then_label() {
-        let sections = tally_with(&["methods", "results"], &[(0, 3), (1, 9)]);
+        let sections = sections_with(&["methods", "results"], &[(0, 3), (1, 9)]);
         let projection = PatternDetailProjection::new(
             vec![hit_in(0, "α", &["methods"])],
             &sections,
@@ -1018,12 +910,10 @@ mod tests {
         }
     }
 
-    /// Count order and rate order differ here to verify that rate calculation
-    /// prevents misleading conclusions from raw hit counts: `results` has four
-    /// times the hits and a quarter of the rate.
     #[test]
     fn a_bigger_section_with_more_hits_can_still_have_the_lower_rate() {
-        let sections = tally_rates(&[("methods", 100, 20, "α"), ("results", 4_000, 80, "α")]);
+        let sections =
+            sections_with_rates(&[("methods", 100, 20, "α"), ("results", 4_000, 80, "α")]);
         let projection = PatternDetailProjection::new(
             vec![hit_in(0, "α", &["methods"])],
             &sections,
@@ -1042,13 +932,9 @@ mod tests {
         );
     }
 
-    /// The cross-tabulation is positionally aligned with the rendered rows,
-    /// unlabelled slot last, and its rows sum back to the pattern's own.
-    /// A one-section tally in which the pattern matched each surface in the
-    /// stated number of sentences. Retained hits are supplied separately, so a
-    /// test can make the sample disagree with the corpus the way a retention
-    /// cap does.
-    fn tally_surfaces(entries: &[(&str, u64)]) -> SectionAvailability {
+    /// Builds single-section counts where pattern 0 matches each `(surface, count)`
+    /// entry in `count` sentences.
+    fn sections_with_surfaces(entries: &[(&str, u64)]) -> SectionAvailability {
         use crate::section_tally::{SpanEvent, SpanEvents};
 
         let total = entries.iter().map(|(_, count)| count).sum::<u64>();
@@ -1075,14 +961,9 @@ mod tests {
         SectionAvailability::Available(builder.finish().expect("the stream ends cleanly"))
     }
 
-    /// Under a retention cap the sample is a small slice of
-    /// the corpus, so a list counted from it ranks the menu by something other
-    /// than what the exact section rows beside it report.
     #[test]
     fn the_variation_list_counts_the_corpus_rather_than_the_retained_sample() {
-        let sections = tally_surfaces(&[("控えめ", 20), ("目立つ", 4)]);
-        // The sample inverts the corpus order: one hit of the frequent
-        // variation survived retention and three of the rare one did.
+        let sections = sections_with_surfaces(&[("控えめ", 20), ("目立つ", 4)]);
         let hits = vec![
             hit_in(0, "控えめ", &["methods"]),
             hit_in(1, "目立つ", &["methods"]),
@@ -1115,12 +996,10 @@ mod tests {
         );
     }
 
-    /// A withheld cross-tabulation has no corpus figures to offer, so the list
-    /// falls back to the sample and the panel says which it is showing.
     #[test]
-    fn a_pattern_whose_surfaces_were_refused_falls_back_to_the_sample() {
+    fn a_pattern_whose_surfaces_were_rejected_falls_back_to_the_sample() {
         let huge = "a".repeat(crate::section_tally::SURFACE_CEILING_BYTES);
-        let sections = tally_surfaces(&[("形000", 1), (&huge, 1)]);
+        let sections = sections_with_surfaces(&[("形000", 1), (&huge, 1)]);
         let hits = vec![hit_in(0, "形000", &["methods"])];
         let projection = PatternDetailProjection::new(hits, &sections, PatternKey::new(0).unwrap());
         assert!(!projection.variations_are_exact);
@@ -1132,12 +1011,9 @@ mod tests {
         assert_eq!(projection.variations[0].count, 1);
     }
 
-    /// The list and the cross-tabulation are fed from one sink, so a retained
-    /// surface the cross-tabulation does not hold means its figures are about
-    /// something else. Falling back whole beats drawing that hit as a zero row.
     #[test]
     fn a_retained_surface_missing_from_the_cross_tabulation_falls_back_whole() {
-        let sections = tally_surfaces(&[("控えめ", 20)]);
+        let sections = sections_with_surfaces(&[("控えめ", 20)]);
         let projection = PatternDetailProjection::new(
             vec![hit_in(0, "見えない", &["methods"])],
             &sections,
@@ -1157,7 +1033,8 @@ mod tests {
 
     #[test]
     fn the_surface_matrix_is_aligned_with_the_projected_rows() {
-        let sections = tally_rates(&[("methods", 100, 20, "した"), ("results", 100, 5, "する")]);
+        let sections =
+            sections_with_rates(&[("methods", 100, 20, "した"), ("results", 100, 5, "する")]);
         let projection = PatternDetailProjection::new(
             vec![
                 hit_in(0, "した", &["methods"]),
@@ -1191,20 +1068,14 @@ mod tests {
         let する = matrix.row(variation("する")).expect("a row per variation");
         assert_eq!(する[position("methods")], 0);
         assert_eq!(する[position("results")], 5);
-        // The unlabelled slot is last and empty here: every fixture sentence
-        // sat inside a span.
         assert_eq!(した[matrix.width() - 1], 0);
         assert_eq!(projection.no_section.count, 0);
         assert!(projection.surface_sections_refused.is_none());
     }
 
-    /// Every variation the pane can offer came from a retained hit, and every
-    /// retained hit's surface was counted during the scan, so an admitted
-    /// pattern has a row for each — a zero in the matrix is a zero, never an
-    /// unknown.
     #[test]
     fn every_offered_variation_has_a_matrix_row() {
-        let sections = tally_rates(&[("methods", 40, 10, "α"), ("results", 40, 10, "β")]);
+        let sections = sections_with_rates(&[("methods", 40, 10, "α"), ("results", 40, 10, "β")]);
         let projection = PatternDetailProjection::new(
             vec![hit_in(0, "α", &["methods"]), hit_in(1, "β", &["results"])],
             &sections,
@@ -1223,12 +1094,10 @@ mod tests {
         }
     }
 
-    /// A withheld pattern publishes the reason and no matrix. Zeros would be a
-    /// worse answer than silence: they read as "this surface occurs nowhere".
     #[test]
     fn a_pattern_past_the_surface_limit_reaches_the_projection_as_a_reason() {
         let huge = "a".repeat(crate::section_tally::SURFACE_CEILING_BYTES);
-        let sections = tally_rates(&[("methods", 2, 1, "s0"), ("results", 2, 1, &huge)]);
+        let sections = sections_with_rates(&[("methods", 2, 1, "s0"), ("results", 2, 1, &huge)]);
         let projection = PatternDetailProjection::new(
             vec![hit_in(0, "s0", &["methods"])],
             &sections,
@@ -1241,12 +1110,12 @@ mod tests {
         );
         assert!(
             !projection.sections.is_empty(),
-            "the two-dimensional panel is unaffected by the third axis being refused"
+            "the section panel is unaffected when surface cross-tabulation is rejected"
         );
     }
 
     #[test]
-    fn a_refused_vocabulary_reaches_the_projection_as_a_reason() {
+    fn a_rejected_vocabulary_reaches_the_projection_as_a_reason() {
         let refusal = SectionRefusal {
             labels: 1_200,
             patterns: 40,
@@ -1259,7 +1128,7 @@ mod tests {
         assert_eq!(projection.section_unavailable, Some(refusal));
         assert!(
             projection.sections.is_empty(),
-            "a refused projection lists nothing rather than falling back to the sample"
+            "a rejected projection lists no sections rather than falling back to the sample"
         );
         assert!(
             projection.hits[0].section_indices.is_empty(),
@@ -1270,8 +1139,7 @@ mod tests {
 
     #[test]
     fn an_exact_count_may_exceed_the_retained_hits_it_filters() {
-        // The point of the change: one retained hit, 12,431 corpus sentences.
-        let sections = tally_with(&["methods"], &[(0, 12_431)]);
+        let sections = sections_with(&["methods"], &[(0, 12_431)]);
         let projection = PatternDetailProjection::new(
             vec![hit_in(0, "α", &["methods"])],
             &sections,

@@ -43,7 +43,6 @@ fn compound(index: usize, name: &str, components: &[usize], total: u64) -> Patte
     }
 }
 
-/// A B C adjacent derives A+B, B+C and A+B+C.
 fn snapshot(derive_compounds: bool) -> CompletedSnapshot {
     CompletedSnapshot {
         policy_drops: None,
@@ -149,7 +148,6 @@ fn the_middle_pattern_lists_its_neighbours_and_the_longer_chain_with_its_positio
     let longer = html.find("id=\"chains-longer-heading\"").unwrap();
     assert!(before < after && after < longer, "{html}");
 
-    // Before B: A, selecting the A+B compound; after B: C, selecting B+C.
     assert!(
         html[before..after]
             .contains("data-select-pattern=\"3\" title=\"複合項目〔A ＋ B〕\">A</button>"),
@@ -162,7 +160,6 @@ fn the_middle_pattern_lists_its_neighbours_and_the_longer_chain_with_its_positio
         "{html}"
     );
     assert!(html[after..longer].contains(">1,200</td>"), "{html}");
-    // The three-member chain names the compound, its length and B's position.
     assert!(
         html[longer..].contains("data-select-pattern=\"5\">複合項目〔A ＋ B ＋ C〕</button>"),
         "{html}"
@@ -203,7 +200,6 @@ fn the_concordance_opens_on_all_occurrences_and_flags_each_row() {
             && html.contains(r#"data-occurrence="all" aria-pressed="true""#),
         "{html}"
     );
-    // B: 20 occurrences, 5 chained, so 15 standalone.
     let selector_start = html.find("data-occurrence-filter").unwrap();
     let selector =
         &html[selector_start..html[selector_start..].find("</div>").unwrap() + selector_start];

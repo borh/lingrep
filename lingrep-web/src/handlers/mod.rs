@@ -94,10 +94,8 @@ impl BoundProvenance {
     }
 }
 
-/// Unified detail-endpoint error. Covers snapshot lookup, corpus staleness,
-/// and inspection failures across `inspect`, pattern detail, and hit detail so
-/// all report the same status/message for the same underlying condition
-/// (in particular, a stale corpus is a 409 everywhere).
+/// Shared error type for `inspect`, pattern detail, and hit detail endpoints so
+/// identical conditions map to identical HTTP responses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum EndpointInspectionError {
     UnknownWorkbench,
@@ -238,8 +236,8 @@ pub(super) fn server_error(error: impl std::fmt::Debug) -> Response {
     ApiError::server(error).into_response()
 }
 
-/// The JSON error reply of both front ends: `{"error": message}`, with a
-/// `"code"` the page translates when set.
+/// The JSON error reply of both front ends: `{"error": message}`, with an
+/// optional `"code"` that the page translates.
 pub(crate) struct ApiError {
     status: StatusCode,
     message: Cow<'static, str>,
@@ -296,14 +294,11 @@ pub(crate) fn sanitized(status: StatusCode, key: &'static str, message: &'static
         .into_response()
 }
 
-/// Resolve the displayed snapshot for `workbench`/`revision` and bind a
-/// [`SnapshotInspector`] against the currently-ready cache of **the workbench's
-/// own corpus**. Shared by `inspect`, pattern detail, and hit detail so all
-/// fail the same way for the same underlying condition.
+/// Resolves the displayed snapshot for `workbench` and `revision`, binding a
+/// [`SnapshotInspector`] against that workbench's ready corpus.
 ///
-/// The returned runtime is the one every later step of the same request must
-/// use — notably [`decode_refs`], whose corruption teardown has to reach the
-/// corpus that was actually read and no other.
+/// Callers must pass the returned runtime to subsequent steps such as
+/// [`decode_refs`] so corruption invalidation targets the corpus that was read.
 pub(crate) async fn bound_inspector(
     store: &RequestStore,
     workbench: &WorkbenchId,
@@ -321,13 +316,7 @@ pub(crate) async fn bound_inspector(
         .coordinators
         .displayed_snapshot(workbench, revision)
         .await?;
-    // The workbench's corpus, not the store's default: a workbench is bound to
-    // one corpus at admission (B3), and that binding is what makes the
-    // identity check in `SnapshotInspector::bind` below succeed.
-    //
-    // The `UnknownWorkbench` arm is not dead: `displayed_snapshot` above raises
-    // it for a missing entry, so this one is only reachable when the entry is
-    // evicted between the two lookups.
+    // `bound_corpus` returns `None` if the workbench is evicted after `displayed_snapshot`.
     let runtime = store
         .coordinators
         .bound_corpus(workbench)
@@ -369,9 +358,6 @@ pub(crate) async fn read_provenance(
     provenance_or_degrade(Ok(page), ids.len())
 }
 
-/// Provenance is an enhancement: a read error degrades to an aligned all-`None`
-/// result (rendered without provenance) rather than failing the request. Pure
-/// over the `Result` so both branches are testable without a live database.
 fn provenance_or_degrade(
     result: Result<Vec<Option<SentenceProvenance>>, CorpusError>,
     len: usize,
@@ -429,7 +415,7 @@ pub(crate) async fn decode_refs(
     for chunk in unique.chunks(crate::corpus_runtime::CORPUS_DECODE_CHUNK) {
         let reader = inspector.reader_clone();
         let chunk_vec = chunk.to_vec();
-        // One blocking job PER chunk; the await between chunks yields the worker.
+        // Run one blocking job per chunk so the await between chunks yields the worker.
         let decoded =
             tokio::task::spawn_blocking(move || reader.decode_display_sentences(&chunk_vec)).await;
         match decoded {

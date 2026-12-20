@@ -194,9 +194,9 @@ pub struct Args {
     /// is the URL key used by shareable links and must match
     /// `[A-Za-z0-9_-]{1,64}`; `default` is reserved for `--input`. A bare
     /// `NAME` is also its key, so a name outside that rule, such as `青空`,
-    /// needs `KEY=青空`. A value without `/` or `.` is a corpus name from
+    /// requires `KEY=青空`. A value without `/` or `.` is a corpus name from
     /// `ling corpus build --name` or `ling corpus name`: the service reads the
-    /// artifact the name last resolved to and does not rebuild it.
+    /// artifact that the name last resolved to and does not rebuild it.
     /// `NAME@ANALYSIS` selects the artifact of one recorded analysis identity.
     /// All declared corpora share one dictionary and one reader configuration.
     /// `PATH` is a corpus source, or a prepared `.lingcorpus` artifact — read
@@ -234,12 +234,11 @@ pub struct Args {
     pub metadata_labels: Vec<PathBuf>,
 }
 
-/// The corpora `args` declares, in declaration order, `--input` first.
+/// Returns the corpora declared by `args`, in declaration order, with `--input` first.
 ///
 /// # Errors
 ///
-/// Returns a message for `eprintln!` and exit code 2 when a declaration is
-/// rejected, the same way `Config::validate` failures are reported.
+/// Returns an error message when a declaration is invalid or conflicting.
 pub fn declared_corpora(
     args: &Args,
 ) -> Result<Vec<(crate::corpus_set::CorpusName, PathBuf, String)>, String> {
@@ -274,13 +273,6 @@ pub fn declared_corpora_in(
                 "--corpus expects KEY=PATH, KEY=NAME or NAME; got {entry:?}"
             ));
         }
-        // parse_declared, not parse: this is operator input, so the reserved
-        // `default` key is rejected here. The wire parser uses `parse`, which
-        // admits it, because `k=default` is an ordinary permalink.
-        // Name the declaration, not just the fault: `NameError` describes what
-        // is wrong with the *name*, and with several `--corpus` flags an
-        // operator otherwise cannot tell which one was rejected. The malformed
-        // -shape branch above already names its entry.
         let key = crate::corpus_set::CorpusName::parse_declared(name).map_err(|error| {
             if entry.contains('=') {
                 format!("--corpus {entry:?}: {error}")
@@ -318,10 +310,6 @@ pub fn declared_corpora_in(
                 .to_owned(),
         );
     }
-    // Rejected rather than ignored. A prepared artifact is read directly and no
-    // reader configuration applies to it, so an accepted `--input-format` here
-    // would silently have no effect — and reader configuration reaches artifact
-    // identity, so an operator would expect the flag to take effect.
     if let Some((_, path, _)) = declared.first()
         && declared.len() == 1
         && args.input.input_format.is_some()
@@ -336,10 +324,9 @@ pub fn declared_corpora_in(
     Ok(declared)
 }
 
-/// Reads the seed grammar for the index-page pattern editor. A read failure is
-/// non-fatal: the server starts with an empty editor and logs a
-/// warning, so lingrep-web runs regardless of the directory the default relative
-/// path resolves against.
+/// Reads the seed grammar for the index-page pattern editor.
+///
+/// Logs a warning and returns an empty string if the file cannot be read.
 #[must_use]
 pub fn read_default_pattern(path: &Path) -> String {
     match lingrep_core::text_input::read_utf8_file(path) {
@@ -388,7 +375,7 @@ mod tests {
     use super::{Args, DEFAULT_MAX_INPUT_RECORD_BYTES};
 
     #[test]
-    fn input_help_requires_a_path_instead_of_promising_stdin() {
+    fn input_help_requires_a_path_and_notes_stdin_unsupported() {
         let help = Args::command().render_long_help().to_string();
         assert!(!help.contains("reads from stdin when omitted"), "{help}");
         assert!(help.contains("stdin is unsupported"), "{help}");
@@ -420,7 +407,7 @@ mod tests {
     }
 
     #[test]
-    fn base_path_refuses_ambiguous_or_unsafe_values() {
+    fn base_path_rejects_ambiguous_or_unsafe_values() {
         for invalid in [
             "",
             "lingrep-web",
@@ -437,7 +424,7 @@ mod tests {
                 invalid,
             ]);
             let error = match result {
-                Ok(_) => panic!("invalid base path must be refused: {invalid:?}"),
+                Ok(_) => panic!("invalid base path must be rejected: {invalid:?}"),
                 Err(error) => error,
             };
             assert!(
@@ -488,8 +475,7 @@ mod tests {
 
     #[test]
     fn patterns_defaults_to_sentence_final_when_absent() {
-        // Supply --dict-path explicitly so the test is deterministic regardless
-        // of whether the dev shell's LINGREP_DICTIONARY_PATH satisfies the requirement.
+        // Override LINGREP_DICTIONARY_PATH from the dev shell so parsing is deterministic.
         let args = super::Args::try_parse_from(["lingrep-web", "--dict-path", "/tmp/d"])
             .expect("defaults should parse");
         assert_eq!(args.patterns, None);
@@ -504,8 +490,6 @@ mod tests {
         let args = super::Args::try_parse_from(["lingrep-web", "--dict-path", "/tmp/d"])
             .expect("defaults should parse");
         assert_eq!(args.max_record_bytes, DEFAULT_MAX_INPUT_RECORD_BYTES);
-        // Distinct from the stage batch budget: a document larger than one
-        // batch is ordinary and must not be rejected for that reason.
         assert_ne!(
             args.max_record_bytes,
             lingrep_core::execution::DEFAULT_MAX_STAGE_INPUT_BYTES
@@ -604,7 +588,6 @@ mod tests {
         let declared = super::declared_corpora(&args).unwrap();
         assert_eq!(declared.len(), 1);
         assert_eq!(declared[0].0.as_str(), "default");
-        // The non-ASCII stem survives as the display name.
         assert_eq!(declared[0].2, "日本語コーパス");
     }
 
@@ -628,7 +611,7 @@ mod tests {
     }
 
     #[test]
-    fn a_duplicate_name_is_refused() {
+    fn a_duplicate_name_is_rejected() {
         let args = super::Args::try_parse_from([
             "lingrep-web",
             "--dict-path",
@@ -643,7 +626,7 @@ mod tests {
     }
 
     #[test]
-    fn an_explicit_default_name_is_refused_as_reserved() {
+    fn an_explicit_default_name_is_rejected_as_reserved() {
         let args = super::Args::try_parse_from([
             "lingrep-web",
             "--dict-path",
@@ -659,10 +642,8 @@ mod tests {
         );
     }
 
-    /// With several declarations, "found '!'" alone does not say which flag to
-    /// fix. Every rejection names the declaration that caused it.
     #[test]
-    fn an_invalid_name_names_the_declaration_that_carried_it() {
+    fn an_invalid_name_reports_the_offending_declaration() {
         let args = super::Args::try_parse_from([
             "lingrep-web",
             "--dict-path",
@@ -676,16 +657,16 @@ mod tests {
         let error = super::declared_corpora(&args).unwrap_err();
         assert!(
             error.contains("bad!name=b.jsonl"),
-            "the rejection must name the offending declaration: {error}"
+            "the rejection must report the offending declaration: {error}"
         );
         assert!(
             !error.contains("ok=a.jsonl"),
-            "and must not name an innocent one: {error}"
+            "the rejection must not report an unrelated declaration: {error}"
         );
     }
 
     #[test]
-    fn a_malformed_declaration_names_the_expected_shape() {
+    fn a_malformed_declaration_reports_the_expected_shape() {
         let args = super::Args::try_parse_from([
             "lingrep-web",
             "--dict-path",
@@ -701,11 +682,8 @@ mod tests {
         );
     }
 
-    /// Format is inferred per path when the override is absent, so a mixed set
-    /// works; a global override silently applied to every corpus would not, and
-    /// per CLAUDE.md the reader config reaches cache identity.
     #[test]
-    fn input_format_is_refused_with_several_corpora() {
+    fn input_format_is_rejected_with_several_corpora() {
         let args = super::Args::try_parse_from([
             "lingrep-web",
             "--dict-path",
@@ -720,7 +698,6 @@ mod tests {
         .unwrap();
         let error = super::declared_corpora(&args).unwrap_err();
         assert!(error.contains("--input-format"));
-        // The message names the recovery as well as the rejected flag.
         assert!(error.contains("inferred"));
     }
 
@@ -744,10 +721,8 @@ mod tests {
 mod prepared_artifact_tests {
     use clap::Parser;
 
-    /// Stands in for a prepared artifact: `is_prepared_artifact` is structural,
-    /// so a directory carrying a `manifest.json` is one as far as declaration
-    /// classification is concerned. Whether it *opens* is `Config::validate`'s
-    /// question, tested there against a real fixture.
+    /// Creates a minimal directory containing `manifest.json` so
+    /// `is_prepared_artifact` classifies it as an artifact.
     fn artifact_shaped(directory: &std::path::Path) -> std::path::PathBuf {
         let path = directory.join("prepared.lingcorpus");
         std::fs::create_dir_all(&path).unwrap();
@@ -771,17 +746,11 @@ mod prepared_artifact_tests {
         assert_eq!(declared.len(), 1);
         assert_eq!(declared[0].0.as_str(), "bccwj");
         assert_eq!(declared[0].1, artifact);
-        // The declared key is the caption, not the artifact's long content-
-        // addressed stem — which is the reason to prefer `--corpus NAME=PATH`
-        // over `--input` for an artifact.
         assert_eq!(declared[0].2, "bccwj");
     }
 
-    /// Silently ignoring it would be the trap: reader configuration reaches
-    /// artifact identity, so an operator who passes it has every reason to
-    /// believe it took effect.
     #[test]
-    fn input_format_is_refused_for_a_prepared_artifact() {
+    fn input_format_is_rejected_for_a_prepared_artifact() {
         let directory = tempfile::tempdir().unwrap();
         let artifact = artifact_shaped(directory.path());
         let args = super::Args::try_parse_from([
@@ -797,7 +766,6 @@ mod prepared_artifact_tests {
         let error = super::declared_corpora(&args).unwrap_err();
         assert!(error.contains("--input-format"), "{error}");
         assert!(error.contains("prepared artifact"), "{error}");
-        // The message names the recovery as well as the rejected flag.
         assert!(error.contains("drop the flag"), "{error}");
     }
 }

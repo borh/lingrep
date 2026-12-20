@@ -27,7 +27,7 @@
   <p class="sample-claims-summary" data-i18n="sample.claims_undeclared">This definition has no examples or counterexamples.</p>
   {% endif %}
   {% when SampleClaims::Unverifiable %}
-  <p class="sample-claims" data-sample-claims="unverifiable" data-i18n="sample.claims_unverifiable">The sample skipped the catalog's examples and counterexamples. See the token schema diagnostics above.</p>
+  <p class="sample-claims" data-sample-claims="unverifiable" data-i18n="sample.claims_unverifiable">The sample debugger skipped the catalog's examples and counterexamples. See the token schema diagnostics above.</p>
   {% when SampleClaims::RequiresInputSegmentation %}
   <p class="sample-claims" data-sample-claims="unverifiable" data-i18n="sample.claims_input_segmentation">Choose an analyzer by name to check the catalog's examples and counterexamples.</p>
   {% when SampleClaims::Failed with (reason) %}
@@ -102,7 +102,7 @@
       </div>
       {% match sentence.policy %}{% when Some with (policy) %}
       <details class="sample-policy" data-sample-policy{% if sentence.matches.len() == 0 %} open{% endif %}>
-        <summary><span data-i18n="sample.policy_summary">Candidates the result policy did not report</span></summary>
+        <summary><span data-i18n="sample.policy_summary">Candidates that the result policy did not report</span></summary>
         <ul class="sample-policy-list">
         {% for group in policy.groups %}{% for alternative in group.alternatives %}
           <li data-publication="{% if alternative.published.is_some() %}published{% else %}suppressed{% endif %}">

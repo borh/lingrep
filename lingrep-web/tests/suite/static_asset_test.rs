@@ -108,8 +108,6 @@ async fn query_library_asset_is_served_as_a_module() {
     let javascript = response.into_body().collect().await.unwrap().to_bytes();
     let javascript = std::str::from_utf8(&javascript).unwrap();
     assert!(javascript.contains("openQueryDatabase"));
-    // These tokens pin the cross-module event protocol: history
-    // captures released htmx requests, and explicit runs use the ordinary form.
     assert!(javascript.contains("htmx:beforeRequest"));
     assert!(javascript.contains("form[data-corpus-search]"));
     assert!(javascript.contains("form.requestSubmit()"));
@@ -135,8 +133,6 @@ async fn security_headers_cover_every_response() {
         .unwrap();
     let headers = response.headers();
     let csp = headers["content-security-policy"].to_str().unwrap();
-    // No inline scripts and no CDN: every script is a vendored asset, and the
-    // tree-sitter WASM grammar needs the CSP 3 wasm escape hatch.
     assert!(
         csp.contains("script-src 'self' 'wasm-unsafe-eval'"),
         "{csp}"

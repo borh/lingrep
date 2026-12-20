@@ -1,6 +1,5 @@
-// Re-exports the CodeMirror modules the lingrep patterns editor uses. Bundled by esbuild
-// into a single ESM file (see package.json "build") so the browser loads one
-// vendored asset with no CDN and no module-graph waterfall.
+// Re-exports the CodeMirror modules that the lingrep patterns editor uses.
+// Bundled by esbuild (see package.json "build") into a single vendored ESM asset.
 export { EditorState, StateField } from "@codemirror/state";
 export {
   EditorView,

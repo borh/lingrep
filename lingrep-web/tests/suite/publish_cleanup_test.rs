@@ -152,8 +152,6 @@ async fn published_provenance_db_is_a_single_file_with_no_journal_sidecars() {
     runtime.start_or_observe().await;
     wait_ready(&runtime).await;
 
-    // The immutable artifact owns the SQLite component. Opening its shared view
-    // leaves no `-wal`/`-shm`/`-journal` sidecars beside that component.
     let artifact = artifact_path(directory.path());
     let sidecars: Vec<_> = std::fs::read_dir(&artifact)
         .unwrap()

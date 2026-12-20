@@ -30,8 +30,6 @@
   --highlight-bg: var(--capture-bg);
   --bar-track: light-dark(#e6e1d5, #262a33);
   --bar-fill: light-dark(#2d6a65, #3d9991);
-  /* A bar painted as a row's own background sits under text, so it is
-     lighter than the plotted fill rather than a tint of it. */
   --bar-muted: light-dark(#dcebe8, #1e3836);
   --space-1: 0.25rem;
   --space-2: 0.5rem;
@@ -45,18 +43,12 @@
   --font-size-h2: 1.3333rem;
   --font-size-h3: var(--text-lg);
   --font-size-title: 1.2rem;
-  /* The question page's type scale: 13, 14, 15 (body) and 16 px, with 20 px
-     headings. The root is 15 px, so these are fractions of it. */
-  /* Shared colours and typefaces come from assets/questions/site.css.
-     Matches use the Question page's wash and rule. Amber marks captures. */
 }
 
 html,
 body {
   max-width: 100%;
-  /* `overflow-x: hidden` here silences every position: sticky on the page
-     (both rails and the pane header) by creating scroll containers; `clip`
-     clips overflow without that side effect. `hidden` stays as fallback. */
+  /* CSS Overflow: clip avoids creating a scroll container that disables position: sticky; hidden is the fallback. */
   overflow-x: hidden;
   overflow-x: clip;
 }
@@ -75,13 +67,10 @@ body {
 [hidden] { display: none !important; }
 code[data-diagram-name]:empty { display: none; }
 fieldset:has(> .scope-options:empty) { display: none; }
-/* The skip link moves focus here; the page itself needs no ring. */
 main:focus { outline: none; }
 
 html { font-size: 93.75%; }
 body { font: 1rem/1.5 var(--font); margin: 0; background: var(--surface); color: var(--text); }
-/* The header is full-bleed by construction: body carries no padding and the
-   content margin sits on <main>. */
 .site-wide + main { margin: 0.5rem 2rem 2rem; }
 @media (max-width: 32rem) { .site-wide + main { margin-inline: 0.75rem; } }
 h1, h2 { margin: var(--space-2) 0; font-size: var(--font-size-h2); line-height: 1.3; }
@@ -98,17 +87,12 @@ button, input, select, textarea { font: inherit; color: inherit; }
 ::selection { background: var(--selected-bg); color: var(--text); }
 * { scrollbar-color: var(--border-light) var(--surface); scrollbar-width: thin; }
 
-/* Dual-label surfaces (token inspection fields & group titles): both
-   languages are rendered and the flip is pure CSS keyed off data-locale, so
-   htmx re-renders cannot lose the locale. */
 :root[data-locale='ja'] [data-label-en] { display: none; }
 :root:not([data-locale='ja']) [data-label-ja] { display: none; }
 body, main, section, article, details, table, pre, code { min-width: 0; max-width: 100%; }
 td, th, code, pre, dd, .pattern-selector, .surface-tail { overflow-wrap: anywhere; }
 .progress { color: var(--text-muted); padding: 1rem; }
 .alert { padding: 1rem; margin: 1rem 0; border-radius: 4px; }
-/* Omission banner on a completed-but-degraded result: informational, never
-   error-styled — the run published results. */
 .omission-notice { color: var(--text-muted); font-size: var(--text-md); margin: 0.25rem 0 0; }
 .alert-error { background: var(--alert-error-bg); border: 1px solid var(--alert-error-border); color: var(--alert-error-text); }
 .alert-note { background: var(--surface-muted); border: 1px solid var(--border-light); border-inline-start-color: var(--link-color); color: var(--text); }
@@ -326,19 +310,12 @@ button.export-download:disabled {
 }
 .detail-panel { width: 100%; min-width: 0; }
 #detail-body { overflow-anchor: none; }
-/* The inspector has two mounts: on wide viewports the dock is a sticky
-   third grid column; on narrow viewports the same #inspector-body element is
-   moved into an inline row directly below the tapped KWIC row, so the detail
-   is always adjacent to what was tapped. */
 .inspector-dock {
   background: var(--surface);
   min-width: 0;
 }
 @media (max-width: 63.99rem) {
-  /* The dock shell itself never shows on narrow viewports. */
   .inspector-dock { display: none !important; }
-  /* The pattern list scrolls in place, so the selected pattern's results stay
-     within a screen of it. */
   .pattern-catalog[open] { max-block-size: 22rem; overflow-y: auto; }
   .pattern-catalog > summary { position: sticky; inset-block-start: 0; z-index: 1; background: var(--surface); }
 }
@@ -568,13 +545,6 @@ code { background: var(--code-bg); padding: 0.1rem 0.3rem; border-radius: 3px; f
   .token-field { grid-template-columns: minmax(0, 1fr); gap: 0; }
 }
 .empty-value { font-style: italic; color: var(--text-muted); }
-/* ── Detail views ──────────────────────────────────────────────────────────
-   One tab set over every view of a run. Before it, the panel stacked three
-   catalog-level charts and a two-column distribution block above the
-   concordance, so the first hit of a run sat ~600px below the editor that
-   produced it and every chart was scrolled past rather than read. The charts
-   answer questions asked once per run; the concordance is what the edit loop
-   is about, so it is the default view and the rest are one click away. */
 @media (max-width: 640px) {
   .detail-panel .detail-tabs { flex-wrap: nowrap; overflow-x: auto; white-space: nowrap; }
 }
@@ -584,8 +554,6 @@ code { background: var(--code-bg); padding: 0.1rem 0.3rem; border-radius: 3px; f
   gap: 2px;
   margin-block-end: var(--space-2);
 }
-/* Tabs, here and in the query library and the sample detail: the selected
-   tab is washed, as the question page's view switch is. */
 :is(.detail-tabs, .sample-detail-tabs, .query-tabs) [role="tab"] {
   min-block-size: 30px;
   padding: 3px 9px;
@@ -618,31 +586,17 @@ code { background: var(--code-bg); padding: 0.1rem 0.3rem; border-radius: 3px; f
 
 .surface-overview { list-style: none; padding: 0; }
 .surface-overview li { margin: 0.2rem 0; }
-/* The controls and the chart share one width. The list carried a `max-width`
-   the tools did not, so Search and Order stretched across the whole panel
-   while the plot area stopped at 48rem — two different measures for one
-   figure, and the controls read as belonging to something wider than the
-   thing they control. The tools take the width they need and no more. */
 .ranked-filter { display: grid; gap: var(--space-2); max-inline-size: 48rem; }
 .ranked-tools { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-4); align-items: end; }
 .ranked-tools label { display: grid; gap: var(--space-1); flex: 0 1 auto; }
 .ranked-tools input,
 .ranked-tools select { min-width: 0; inline-size: 12rem; max-inline-size: 100%; }
-/* Every row is its own grid, so a content-sized track put the bar's start and
-   end at a different x on each row — the jagged right edge. The tracks are
-   fixed instead, which is what gives the whole chart one plot area: a bar
-   means nothing except against a shared baseline and a shared scale, and the
-   track *is* the scale. The label truncates rather than widening its column,
-   since a long section name must not move the axis. */
 .surface-filter, .section-filter { display: grid; grid-template-columns: minmax(0, 11rem) minmax(4rem, 1fr) 4.5rem; gap: var(--space-2); align-items: center; width: 100%; text-align: left; border: 0; background: transparent; cursor: pointer; }
 .section-label, .surface-filter > [lang] { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ranked-count { text-align: end; font-variant-numeric: tabular-nums; }
 .surface-filter[aria-pressed="true"], .section-filter[aria-pressed="true"] { background: var(--selected-bg); font-weight: 700; }
 .surface-bar { block-size: 0.7rem; inline-size: 100%; background: var(--bar-track); border-radius: 0.35rem; overflow: hidden; }
 .surface-bar-fill { display: block; block-size: 100%; min-inline-size: 2px; background: var(--bar-fill); border-radius: inherit; }
-/* The section row carries one more cell than the surface row: the rate is the
-   measure and the count is the evidence, so both are drawn and neither wraps
-   under the bar. Declared after the shared three-column rule it widens. */
 .section-filter { grid-template-columns: minmax(0, 11rem) minmax(4rem, 1fr) 6rem 4.5rem; }
 @media (max-width: 48rem) { .section-filter { grid-template-columns: minmax(0, 1fr); } }
 .chart-tail-note { grid-column: 1 / -1; margin: 0; font-size: var(--text-sm); color: var(--text-muted); }
@@ -765,13 +719,6 @@ code { background: var(--code-bg); padding: 0.1rem 0.3rem; border-radius: 3px; f
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
 }
-/* Sticky control strip: what is being shown, and the pager that changes it.
-   Its containing block is `.kwic-region`, so it sticks over the concordance it
-   operates and stops there — it used to stick across the whole panel, which
-   put it over the distribution charts, a screen and a half above the table it
-   belongs to. The pattern's name and counts stay at the top of the panel and
-   scroll away, since they are its identity rather than a control. One row:
-   the status and the pager are the same question asked twice. */
 .kwic-pane-header {
   position: sticky;
   top: var(--sticky-top);
@@ -783,9 +730,7 @@ code { background: var(--code-bg); padding: 0.1rem 0.3rem; border-radius: 3px; f
   justify-content: space-between;
   gap: var(--space-1) var(--space-3);
   border-block-end: 1px solid var(--border-light);
-  /* Padding, not margin: a margin is not painted, so the strip's own height —
-     which is what the column headers below are offset by — would end short of
-     where the table begins, and a scrolling row shows through the difference. */
+  /* Padding keeps the painted area inside the border-box height measured for --kwic-head-top; margin is excluded. */
   padding-block: var(--space-1);
 }
 .kwic-pane-header .kwic-filter-bar { flex: 1 1 20rem; min-width: 0; margin-block: 0; }
@@ -794,7 +739,6 @@ code { background: var(--code-bg); padding: 0.1rem 0.3rem; border-radius: 3px; f
 .kwic-pane-header :is(.kwic-filter-bar, .kwic-pager) { gap: var(--space-1); }
 .kwic-pager :is([data-page-previous], [data-page-next]) { min-width: 2rem; }
 .corpus-context:has(#corpus-select) .corpus-context-name { display: none; }
-/* The name the rest of the strip is about. */
 .kwic-pane-pattern {
   font-size: var(--text-sm);
   font-weight: 600;
@@ -805,32 +749,19 @@ code { background: var(--code-bg); padding: 0.1rem 0.3rem; border-radius: 3px; f
   background: var(--surface-muted);
 }
 
-/* The concordance's own column headers pin directly under the strip. Two
-   sticky elements in one region do not stack on their own — each is positioned
-   against the scrollport, not against the other — so the strip publishes its
-   height and this reads it. The strip wraps at narrow widths, which is why the
-   height is observed rather than assumed. */
+/* Offset by the observed --kwic-head-top height because .kwic-pane-header wraps at narrow widths. */
 .kwic-concordance thead th {
   position: sticky;
   top: calc(var(--sticky-top) + var(--kwic-head-top));
   z-index: 3;
   background: var(--surface);
-  /* `border-collapse: collapse` hands a cell's borders to the table, so they
-     stay where the table put them while the cell travels — and the strip they
-     vacate is transparent, which is a scrolling row showing through the header.
-     A shadow belongs to the cell and travels with it. */
+  /* Inset box-shadow replaces collapsed table borders, which do not move with sticky cells under border-collapse: collapse. */
   border-color: transparent;
   box-shadow:
     inset 0 1px 0 var(--border-light),
     inset 0 -1px 0 var(--border-light);
 }
 
-/* ── The definition band ────────────────────────────────────────────────────
-   What the pattern IS, beside what it matched. `pre` is the right element —
-   the text is lingrep patterns and its line breaks are meaningful — but a `pre` on a
-   narrow pane is also how a workspace acquires a horizontal scrollbar, and
-   an expansion is one long line by construction. So: wrap, and break inside
-   a run with nowhere else to break. */
 .definition-panes {
   display: grid;
   gap: var(--space-3);
@@ -1064,7 +995,6 @@ td.neighbors-similarity { display: flex; align-items: center; gap: var(--space-3
   position: relative;
   line-height: 1.35;
 }
-/* Equal outer columns center the keyword. */
 .kwic-concordance td.kwic-sentence-cell { padding-inline: calc(var(--kwic-expand-size) + var(--space-2)); }
 .kwic-sentence {
   min-width: 0;
@@ -1221,11 +1151,6 @@ td.neighbors-similarity { display: flex; align-items: center; gap: var(--space-3
 .metadata-details .provenance-field { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2.5fr); }
 .metadata-details .provenance-field > * { min-width: 0; }
 .provenance-values a { overflow-wrap: anywhere; }
-/* ── Section distribution, all patterns ─────────────────────────────────────
-   A matrix, so the one thing it must not do is scale each row to itself; the
-   shading comes from `comparison.intensity`, which is already relative to the
-   whole table. The scroller is the concession to width — a catalog can carry
-   more patterns than a viewport, and the pattern column stays put. */
 .section-comparison-scroll { overflow-x: auto; max-width: 100%; }
 .section-comparison {
   border-collapse: collapse;
@@ -1352,8 +1277,6 @@ td.neighbors-similarity { display: flex; align-items: center; gap: var(--space-3
 .section-distance input { min-height: 1.8rem; padding-block: 0.1rem; }
 .section-distance input { width: 6rem; }
 
-/* Shares the comparison band's treatment: the two answer one question
-   at the same level and reading as one pair is the point. */
 .dendrogram-controls { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-block-end: var(--space-2); }
 .dendrogram-controls label { display: inline-flex; align-items: center; gap: var(--space-1); }
 .dendrogram-exit { display: none; }
@@ -1404,8 +1327,6 @@ td.neighbors-similarity { display: flex; align-items: center; gap: var(--space-3
 }
 
 .section-distribution { margin-top: 1rem; }
-/* The rate is the panel's measure and the count is its evidence, so the two
-   read as a pair rather than as two competing numbers. */
 .ranked-rate {
   font-variant-numeric: tabular-nums;
   color: var(--text-muted);
@@ -1413,8 +1334,6 @@ td.neighbors-similarity { display: flex; align-items: center; gap: var(--space-3
   text-align: end;
 }
 .section-rate-note { margin: 0 0 var(--space-2); font-size: var(--text-sm); color: var(--text-muted); }
-/* Only ever visible while a surface filter is active, so it must read as a
-   qualification of the chart below it rather than as a warning. */
 .section-scope-note {
   margin: 0 0 var(--space-2);
   font-size: var(--text-sm);
@@ -1438,7 +1357,6 @@ td.neighbors-similarity { display: flex; align-items: center; gap: var(--space-3
 .btn:hover { background: var(--selected-bg); }
 .btn:active { background: var(--surface-muted); }
 .btn:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 3px; }
-/* The one action a form exists for. */
 .btn-primary { border-color: var(--link-color); background: var(--link-color); color: var(--surface); font-weight: 600; }
 .btn-primary:hover { background: color-mix(in srgb, var(--link-color) 85%, var(--text)); color: var(--surface); }
 .btn-primary:active { background: color-mix(in srgb, var(--link-color) 70%, var(--text)); }
@@ -1452,10 +1370,6 @@ td.neighbors-similarity { display: flex; align-items: center; gap: var(--space-3
   opacity: 0.55;
 }
 form .btn { margin-top: var(--space-3); }
-/* ── Sample debugger ───────────────────────────────────────────────────────
-   Three zones: inputs, sentences, detail. Below 64rem they stack; from 64rem
-   the inputs hold the left column and the detail docks under the sentences;
-   from 90rem the detail is a third column. */
 .sample-workspace {
   display: grid;
   gap: var(--space-4);
@@ -1471,8 +1385,6 @@ form .btn { margin-top: var(--space-3); }
 .sample-text-field { display: grid; gap: var(--space-1); }
 .sample-pattern-field > label,
 .sample-text-field > label { font-weight: 600; font-size: var(--text-md); }
-/* The editor is as tall as its pattern, up to a cap that keeps the sample
-   text in view. */
 .sample-workspace .corpus-pattern-editor {
   block-size: auto;
   min-block-size: 0;
@@ -1589,8 +1501,6 @@ form .btn { margin-top: var(--space-3); }
   font-variant-numeric: tabular-nums;
   text-align: end;
 }
-/* Cells abut so a bar runs unbroken under the tokens it covers; the space
-   between chips is the chip's own margin. */
 .sample-ribbon { gap: var(--space-2) 0; margin: 0; }
 .sample-cell { display: inline-flex; flex-direction: column; align-items: stretch; min-inline-size: 0; max-inline-size: 100%; }
 .sample-cell > .kwic-token { margin-inline: 0.15rem; }
@@ -1656,8 +1566,6 @@ button.sample-bar { display: grid; align-items: center; min-inline-size: 0; padd
   background: var(--surface);
   font-size: var(--text-md);
 }
-/* Below 90rem the detail docks at the bottom of the viewport, over the
-   sentences. It shows its tabs alone until a selection or a tab opens it. */
 .sample-sentence { scroll-margin-block: var(--space-3) calc(45vh + var(--space-3)); }
 .sample-workspace > .sample-detail {
   position: sticky;
@@ -1747,7 +1655,6 @@ button.sample-bar { display: grid; align-items: center; min-inline-size: 0; padd
     inset-block: var(--space-3) auto;
     max-block-size: calc(100vh - var(--space-5));
     box-shadow: none;
-    /* Beside the sentences it is a column, separated by one rule. */
     border-width: 0 0 0 1px;
     border-radius: 0;
   }
@@ -1791,8 +1698,6 @@ button.sample-bar { display: grid; align-items: center; min-inline-size: 0; padd
 }
 .numeric-heading,
 .pattern-count { text-align: end; font-variant-numeric: tabular-nums; }
-/* Group headers align with the rail's two visible columns: label on the
-   left, count on the right edge like the per-row count column. */
 .pattern-group-header h3 {
   display: flex;
   flex-wrap: wrap;
@@ -1803,9 +1708,6 @@ button.sample-bar { display: grid; align-items: center; min-inline-size: 0; padd
 }
 .pattern-group-count { font-variant-numeric: tabular-nums; color: var(--text-muted); }
 .search-intro h2 { font-size: var(--font-size-h2); }
-/* One line, not two: the pattern's name and its two counts are one fact about
-   what is on screen, and every row here is a row the concordance below does
-   not get. */
 .pattern-detail-summary {
   display: flex;
   flex-wrap: wrap;
@@ -1871,31 +1773,16 @@ button.sample-bar { display: grid; align-items: center; min-inline-size: 0; padd
   color: var(--text);
 }
 
-/* ── Sticky query band ─────────────────────────────────────────────────────
-   The editor was a block in document flow above #results, so expanding it to
-   type pushed every result off-screen: measured at 1440×900, the first result
-   moved from 503px down to 1010px, past the fold. Pinning the band decouples
-   the two — the results keep their own scroll position while the pattern being
-   edited, the run button and the run's status all stay in view.
-
-   `--sticky-top` is what stops the page's other sticky regions sliding under
-   it. app.js holds it equal to the band's height while the band is pinned and
-   0 when it is not, and every other sticky offset on the page — plus the
-   document's own scroll padding, which is what `scrollIntoView` respects — is
-   expressed against it. One variable rather than four hard-coded heights. */
+/* Updated by app.js to the pinned query-band and KWIC-header heights (0px when unpinned). */
 :root { --sticky-top: 0px; --kwic-head-top: 0px; }
 html { scroll-padding-block-start: calc(var(--sticky-top) + var(--space-2)); }
-/* `scroll-margin` on the target, not `scroll-padding` on the scrollport alone:
-   the padding form is honoured inconsistently for a programmatic
-   `scrollIntoView`, and landing a panel underneath the band is exactly the
-   displacement the band was built to remove. */
+/* Applied via scroll-margin on targets because browsers apply scroll-padding inconsistently to programmatic scrollIntoView(). */
 .detail-panel,
 .distribution-band,
 .definition-band,
 .kwic-region,
 .kwic-pane-header,
 :target { scroll-margin-block-start: calc(var(--sticky-top) + var(--space-2)); }
-/* A row scrolled to must clear both stickies, not just the band. */
 .kwic-row { scroll-margin-block-start: calc(var(--sticky-top) + var(--kwic-head-top) + 2.5rem); }
 
 .query-band {
@@ -1932,11 +1819,8 @@ html { scroll-padding-block-start: calc(var(--sticky-top) + var(--space-2)); }
   .scan-progress:indeterminate { animation: none; background-size: 100% 3px; background-image: linear-gradient(90deg, var(--bar-fill), var(--bar-fill)); }
   .scan-progress::-webkit-progress-value { transition: none; }
 }
-/* Disclosures in the band are secondary to the editor and the search. */
 .query-band details > summary { font-size: var(--text-sm); color: var(--text-muted); font-weight: 400; }
 .query-band details[open] > summary { color: var(--text); }
-/* What corpus, and how the last run went: two single lines that used to be
-   three stacked blocks with the whole editor between them. */
 .band-head {
   position: relative;
   z-index: 25;
@@ -1960,8 +1844,6 @@ html { scroll-padding-block-start: calc(var(--sticky-top) + var(--space-2)); }
 #search-status[data-draft] .revision-status[role] { display: none; }
 .band-head #search-status:empty,
 .band-head #results-stale:empty { display: none; }
-/* The band's own controls are compact: every row it keeps is a row the results
-   below it do not get. */
 .query-band .permalink-controls {
   gap: 0.35rem 0.45rem;
   margin-block-start: var(--space-2);
@@ -2120,9 +2002,6 @@ html { scroll-padding-block-start: calc(var(--sticky-top) + var(--space-2)); }
 [data-editor-outline] :is(label, input, select) { grid-column: 1 / -1; }
 [data-editor-outline] [data-outline-choices] { max-inline-size: min(30rem, 75vw); }
 
-/* One wrapping line of corpus context, not four stacked blocks. The partial is
-   swapped wholesale by its own poll, so this is done in the stylesheet: the
-   markup stays exactly what the poll returns. */
 .corpus-context {
   display: flex;
   flex-wrap: wrap;
@@ -2143,19 +2022,10 @@ html { scroll-padding-block-start: calc(var(--sticky-top) + var(--space-2)); }
     background: var(--surface);
     overflow: visible;
   }
-  /* Four lines, not ten. The default is sized for authoring a catalog; the
-     band is sized for the edit→run loop, and still resizes and expands.
-
-     The two caps must not meet. A single cap shared with the expanded state
-     clamped both to the same rendered height, so pressing Expand changed the
-     `aria-expanded` state and nothing a reader could see — the button was
-     reported as doing nothing. The collapsed cap is what a stored resize
-     height is clamped to, so it is the smaller of the two by construction. */
   .query-band .corpus-pattern-editor {
     --corpus-editor-height: 6.5rem;
     min-block-size: 4.5rem;
-    /* The default is five lines; a drag on the resize handle can grow it up
-       to the cap, which stays below the expanded height. */
+    /* Must stay below the expanded 60vh cap so toggling data-editor-expanded changes rendered height. */
     max-block-size: 55vh;
   }
   .query-band .corpus-pattern-editor[data-editor-expanded="true"] {
@@ -2166,7 +2036,6 @@ html { scroll-padding-block-start: calc(var(--sticky-top) + var(--space-2)); }
   .workbench .query-band .corpus-pattern-editor { --corpus-editor-height: clamp(12rem, 34vh, 25rem); }
 }
 
-/* Folded query workspace: a one-line bar keeps the edit→run loop in view. */
 .query-workspace[data-editor-collapsed="true"] { display: block; }
 .query-workspace[data-editor-collapsed="true"] .workspace-actions,
 .query-workspace[data-editor-collapsed="true"] form[data-corpus-search] {
@@ -2322,9 +2191,6 @@ html { scroll-padding-block-start: calc(var(--sticky-top) + var(--space-2)); }
   white-space: nowrap;
 }
 .corpus-context-note { margin: var(--space-1) 0 0; }
-/* The selector sits on the panel's own line, and only exists when the server
-   declares more than one corpus. `max-width` keeps a long display name from
-   widening the panel past the column. */
 .corpus-select-label {
   display: flex;
   align-items: baseline;
@@ -2334,9 +2200,7 @@ html { scroll-padding-block-start: calc(var(--sticky-top) + var(--space-2)); }
 }
 .corpus-select-label select { max-width: 100%; font: inherit; }
 .corpus-select-status { margin: 0 0 var(--space-1); font-size: var(--text-md); }
-/* Clipped, not `display: none`, while empty: the region must already be in the
-   accessibility tree when its text lands, or a live-region announcement can be
-   missed. Same technique as `.visually-hidden`, applied only while empty. */
+/* Visually clipped so empty ARIA live regions stay in the accessibility tree; display: none suppresses announcements. */
 .workbench-results .band-head:has(.revision-status > [data-i18n="status.current"]:only-child):not(:has(.scan-stop:not([hidden]), .scan-progress:not([hidden]))),
 .corpus-select-status:empty {
   min-block-size: 0;
@@ -2356,8 +2220,6 @@ html { scroll-padding-block-start: calc(var(--sticky-top) + var(--space-2)); }
   flex-wrap: wrap;
   gap: var(--space-2) var(--space-3);
 }
-/* A run parameter, so it reads as part of the run control rather than as a
-   display option belonging to the results below. */
 .retained-control {
   display: inline-flex;
   align-items: center;
@@ -2398,7 +2260,6 @@ html { scroll-padding-block-start: calc(var(--sticky-top) + var(--space-2)); }
   font-size: var(--text-md);
 }
 .query-library > summary:hover { background: var(--selected-bg); }
-/* Queries opens as a dialog over the page, so it takes no room beside the editor. */
 .query-library[open]::before {
   content: "";
   position: fixed;
@@ -2517,20 +2378,7 @@ html { scroll-padding-block-start: calc(var(--sticky-top) + var(--space-2)); }
   }
 }
 
-/* ── Loading affordances ───────────────────────────────────────────────────
-   Every asynchronous region here already announced itself: `aria-busy` is set
-   on #results, #detail-body, #sample-results and the inspector body, and the
-   pattern detail additionally sets `data-loading` and marks its stale children
-   `inert`. None of that was ever drawn, so a sighted user clicking a pattern
-   watched a still page — with a stale, silently non-interactive panel on it —
-   until the response landed. These rules render what the DOM already says;
-   they add no JavaScript and no new state.
-
-   The sweep is painted as a background layer rather than a positioned
-   pseudo-element, deliberately: `position: relative` on a region would make it
-   the containing block for every absolutely-positioned descendant, and
-   `.kwic-expand` lives inside one of them. A background layer cannot move
-   anything. */
+/* Background-layer sweep avoids position: relative on async regions, which would create a containing block for .kwic-expand. */
 @keyframes lingrep-loading-sweep {
   from { background-position-x: -60%; }
   to { background-position-x: 160%; }
@@ -2547,12 +2395,9 @@ html { scroll-padding-block-start: calc(var(--sticky-top) + var(--space-2)); }
   animation: lingrep-loading-sweep 1.1s linear infinite;
 }
 
-/* The stale panel is `inert` while a new pattern loads. */
 [data-loading="true"] { cursor: progress; }
 [data-loading="true"] > :not(.detail-loading) { opacity: 0.55; }
 
-/* htmx marks the element that triggered an in-flight request. That is the one
-   thing the page could never say before: which row the click landed on. */
 .htmx-request { cursor: progress; }
 .pattern-selector.htmx-request,
 .kwic-row.htmx-request > td {
@@ -2562,8 +2407,6 @@ html { scroll-padding-block-start: calc(var(--sticky-top) + var(--space-2)); }
 .btn.htmx-request { opacity: 0.7; }
 
 @media (prefers-reduced-motion: reduce) {
-  /* A static full-width bar, not a moving one: the region is still visibly
-     busy, and nothing animates. */
   #results[aria-busy="true"],
   #detail-body[aria-busy="true"],
   #sample-results[aria-busy="true"],
@@ -2575,7 +2418,6 @@ html { scroll-padding-block-start: calc(var(--sticky-top) + var(--space-2)); }
   }
 }
 
-/* Chains tab: compound items containing the selected pattern. */
 .chain-groups { display: grid; gap: var(--space-3); }
 @media (min-width: 64rem) {
   .chain-groups { grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr)); }
@@ -2668,7 +2510,6 @@ html { scroll-padding-block-start: calc(var(--sticky-top) + var(--space-2)); }
 .empty-run-cause p { margin-block-end: var(--space-2); font-weight: 600; }
 .pattern-detail-summary h2 { font-size: var(--font-size-title); }
 
-/* The final rule overrides compact sizes at the touch breakpoint. */
 @media (pointer: coarse) {
   .btn, .link-button, .pattern-selector, .export-download, .editor-collapsed-bar,
   .site .routes a, .site .site-tools button, .site button.locale-toggle, .site button,
@@ -2868,7 +2709,6 @@ html { scroll-padding-block-start: calc(var(--sticky-top) + var(--space-2)); }
 }
 .kwic-token[data-route-focus], .dependency-route button[aria-current="step"] { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
 
-/* Dependency exploration */
 [data-explore-tree] { margin-block: var(--space-2); overflow-wrap: anywhere; }
 [data-explore-focus] { color: var(--link-color); margin-inline-start: .35em; }
 #dependency-explorer {

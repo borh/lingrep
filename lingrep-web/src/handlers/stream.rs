@@ -32,9 +32,7 @@ pub(crate) struct StreamFrame {
     pub body: String,
 }
 
-/// Pure projection of one coordinator view to its SSE frame. Lifted verbatim
-/// from the stream `map` closure so the closure only wires transport; the
-/// event-name selection and body strings are the observable SSE contract.
+/// Projects a [`CoordinatorView`] to its SSE event name and HTML payload.
 pub(crate) fn render_stream_event(view: &CoordinatorView, request_id: &str) -> StreamFrame {
     let status = project_revision_status(Some(view));
     if let Some(AttemptPhase::Completed) =
@@ -122,9 +120,9 @@ fn close_event() -> Event {
     Event::default().event("close").data("done")
 }
 
-/// Assemble the completed-`result` SSE body: an out-of-band swap of the rendered
-/// results explorer, a clear of the stale banner, and the status announcement.
-/// The two `_html` inputs are already-rendered fragments and are emitted verbatim.
+/// Assembles the `result` SSE payload; `explorer`, `scope_control`, and
+/// `announcement` must be already-escaped HTML fragments and are emitted
+/// verbatim.
 fn result_event_body(explorer: &str, scope_control: &str, announcement: &str) -> String {
     ResultEventFragment {
         explorer,
@@ -172,11 +170,6 @@ fn progress_event_body(status: &str, live_results: Option<&str>) -> String {
     }
 }
 
-/// Render the completed results explorer for `snapshot` (or the empty explorer
-/// when there is none). Pure: this is the projection half of the completed SSE
-/// event, lifted out of the stream `map` closure so the closure only wires
-/// transport. `displayed_snapshot()` is a pure getter, so the value is taken
-/// once.
 fn render_completed_results(snapshot: Option<&CompletedSnapshot>, workbench_id: &str) -> String {
     let projection = snapshot.map_or_default(|snapshot| {
         let catalog = project_pattern_catalog(&snapshot.patterns);
@@ -291,9 +284,6 @@ mod tests {
 
     #[test]
     fn result_event_body_pins_the_oob_swap_wrapper() {
-        // The `explorer`/`announcement` inputs are pre-rendered fragments and are
-        // emitted verbatim (angle brackets included) — this is the observable SSE
-        // `result` payload, so it is pinned to the byte.
         let body = result_event_body("<EXPLORER/>", "<SCOPE/>", "<ANNOUNCE/>");
         assert_eq!(
             body,
@@ -453,7 +443,7 @@ mod tests {
     }
 
     #[test]
-    fn a_search_the_reader_stopped_keeps_its_partial_totals() {
+    fn a_user_stopped_search_keeps_its_partial_totals() {
         let mut view = running_view(3, 7);
         view.live_summary = Some(crate::coordinator::LiveSummary {
             corpus_identity: crate::corpus_runtime::CorpusIdentity::new("fixture"),

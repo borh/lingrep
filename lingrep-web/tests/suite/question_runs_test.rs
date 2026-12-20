@@ -232,8 +232,6 @@ fn expected_match(sequence: u64) -> Value {
         (1, sentence - 35, "b.md", "B Study", "B")
     };
     let cat = json!({"index":0,"attributes":{"text":"cat","lemma":"cat"}});
-    // The fixture's tokens carry no source spans, so the space between the
-    // two Latin words is the one guessed from their script.
     let copula = json!({"index":1,"space_before":true,"attributes":{"text":"is","lemma":"be"}});
     let punctuation = json!({"index":2,"attributes":{"text":"。"}});
     let mut row = json!({
@@ -1288,8 +1286,6 @@ async fn read_endpoints_complete_while_export_streams_are_paused() {
     let frames = updates(&app, &id).await;
     assert_eq!(frames.last().unwrap()["patch"]["phase"], "complete");
 
-    // Open two export streams (equal to READING_CONCURRENCY) and pause them mid-stream
-    // after the first matches, once both have needed a read permit.
     let mut paused_exports = Vec::new();
     for _ in 0..2 {
         let response = request(
@@ -1313,8 +1309,6 @@ async fn read_endpoints_complete_while_export_streams_are_paused() {
         paused_exports.push((bytes, body));
     }
 
-    // While both export streams are paused between chunks, read endpoints must
-    // still acquire reading permits without starving.
     let snapshot_response = tokio::time::timeout(
         Duration::from_secs(2),
         request(
@@ -1329,7 +1323,6 @@ async fn read_endpoints_complete_while_export_streams_are_paused() {
     let snapshot = json_response(snapshot_response, StatusCode::OK).await;
     assert_eq!(snapshot["counts"], json!({"phrase": 42, "copula": 42}));
 
-    // Draining the paused exports afterward still yields the complete NDJSON stream.
     for (mut bytes, body) in paused_exports {
         let rest = tokio::time::timeout(Duration::from_secs(5), body.collect())
             .await
@@ -1392,7 +1385,6 @@ async fn updates_survive_byte_splits_inside_utf8_and_event_boundaries() {
     assert_eq!(UpdateReader::new(response).rest().await, [json!("猫")]);
 }
 
-/// Reads `update` events from an open question SSE response one at a time.
 struct UpdateReader {
     body: Body,
     buffered: Vec<u8>,
@@ -1457,8 +1449,6 @@ impl UpdateReader {
     }
 }
 
-/// Replaces every frame's `patch.version` with `"<version>"` after checking
-/// that the versions strictly increase.
 fn without_versions(frames: &[Value]) -> Vec<Value> {
     let versions: Vec<u64> = frames
         .iter()
@@ -1475,9 +1465,6 @@ fn without_versions(frames: &[Value]) -> Vec<Value> {
         .collect()
 }
 
-/// The snapshot a client holds after applying `frames` in order: a reset
-/// replaces the whole snapshot, a patch replaces its top-level fields, and an
-/// append extends each pattern's rows.
 fn fold_updates(frames: &[Value]) -> Value {
     frames.iter().fold(json!({}), |mut state, frame| {
         if frame["reset"] == true {
@@ -1505,7 +1492,6 @@ async fn run_snapshot(app: &Router, id: &str) -> Value {
     .await
 }
 
-/// A queued run's first frame, with its version replaced.
 fn queued_frame(id: &str, identity: &str) -> Value {
     json!({
         "id": id,
@@ -1733,8 +1719,8 @@ async fn a_stream_whose_run_was_replaced_ends_with_a_failed_patch() {
     drop(permit);
 }
 
-/// `question-ui/run-snapshot.json` is the snapshot of this run with its
-/// `id` and `analysis_identity` replaced; `run-snapshot.test.mjs` parses it.
+/// Verifies that `question-ui/run-snapshot.json` (parsed by `run-snapshot.test.mjs`)
+/// matches a completed run snapshot.
 #[tokio::test]
 async fn a_completed_run_snapshot_is_the_question_ui_fixture() {
     let (_fixture, store, _) = fixture(8);

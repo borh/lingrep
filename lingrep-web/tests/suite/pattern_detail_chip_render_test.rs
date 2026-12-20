@@ -47,8 +47,6 @@ fn hit(reference_ordinal: usize, section_labels: Box<[String]>) -> RetainedHitTe
 
 #[test]
 fn rows_without_section_labels_render_no_section_labels() {
-    // Degradation path: when provenance is absent, section_labels is empty and
-    // the row's section cell stays empty — no label markup, no title tooltip.
     let html = render(vec![hit(0, Box::new([])), hit(1, Box::new([]))]);
     assert_eq!(html.matches("class=\"kwic-row\"").count(), 2);
     assert!(!html.contains("kwic-section-label"));

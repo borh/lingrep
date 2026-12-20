@@ -33,17 +33,13 @@ const MIN_EXPORT_ROWS_PER_PATTERN: usize = 20;
 fn export_rows_per_pattern(patterns: usize) -> usize {
     (MAX_EXPORT_ROWS / patterns.max(1)).max(MIN_EXPORT_ROWS_PER_PATTERN)
 }
-/// Per-field character cap the sink applies to left/key/right, bounding retained
-/// memory. A whole sentence is normally far under this.
-// Practical per-field cap chosen from the peak-RSS measurement in
-// docs/PERFORMANCE_REQUIREMENTS.md — generous for any real whole-sentence KWIC
-// context while keeping the worst-case export memory bounded.
+/// Per-field character cap applied to `left`, `key`, and `right` in exported
+/// rows, chosen from the peak-RSS bound in `docs/PERFORMANCE_REQUIREMENTS.md`.
 const EXPORT_KWIC_CHAR_CAP: usize = 256;
 const PROVENANCE_CHUNK: usize = 1_024;
 
-/// Typed failure of the blocking export scan. `CacheCorruption` routes through
-/// the runtime invalidator exactly like the display/inspection decode path;
-/// `Cancelled` never yields a workbook.
+/// Failure of the blocking export scan: `CacheCorruption` triggers runtime
+/// invalidation, and `Cancelled` yields no workbook.
 #[derive(Debug)]
 pub(crate) enum ExportScanError {
     Compile(String),
@@ -57,9 +53,6 @@ pub fn routes() -> Router<RequestStore> {
     Router::new().route("/export/{workbench_id}/{revision}", get(export))
 }
 
-/// Pure mapping of the executor outcome to an export result. Factored out so the
-/// "Cancelled never yields data" / "cache error → corruption" invariants are
-/// unit-testable without a live cache.
 fn classify_outcome(
     outcome: Result<RunOutcome, ExecutionError>,
     sink: ExportSink<'_>,
@@ -123,8 +116,7 @@ fn run_export_scan(
     Ok((data, omissions))
 }
 
-/// Cancel the scan's flag if the request future is dropped (client disconnect),
-/// unless disarmed after a successful await.
+/// Cancels `flag` on drop while `armed` is true.
 pub(super) struct CancelOnDrop {
     pub(super) flag: CancellationFlag,
     pub(super) armed: bool,
@@ -221,7 +213,6 @@ async fn export(
     let workbench = WorkbenchId::new(&workbench_id);
     let revision_id = RevisionId(revision);
 
-    // Fast-fail before queueing for the permit.
     if let Err(error) = store
         .coordinators
         .displayed_snapshot(&workbench, revision_id)
@@ -230,11 +221,9 @@ async fn export(
         return lookup_rejection(error, options.locale);
     }
 
-    // Serialise with display scans; the permit is MOVED into the blocking task
-    // below so it releases when the scan actually ends.
     let permit = store.coordinators.acquire_scan_permit().await;
 
-    // Re-validate: a preceding scan may have made the wait long.
+    // Re-check after waiting for the scan permit.
     let snapshot = match store
         .coordinators
         .displayed_snapshot(&workbench, revision_id)
@@ -243,10 +232,8 @@ async fn export(
         Ok(snapshot) => snapshot,
         Err(error) => return lookup_rejection(error, options.locale),
     };
-    // The workbench's own corpus, not the store's default: the identity check
-    // below is only meaningful against the corpus the snapshot was scanned from.
-    // The key comes back with the runtime because the About sheet must NAME this
-    // same corpus further down, and one binding should cost one lookup.
+    // Resolve the workbench's bound corpus so the identity check and About
+    // sheet label refer to the same slot.
     let Some((corpus_key, runtime)) = store.coordinators.bound_entry(&workbench).await else {
         return results_gone(options.locale);
     };
@@ -275,7 +262,8 @@ async fn export(
         }
     };
     let scan = tokio::task::spawn_blocking(move || {
-        let _permit = permit; // released when the scan ends, not when the future drops
+        // Hold the scan permit until the blocking scan returns.
+        let _permit = permit;
         run_export_scan(
             &displayed.source,
             &artifact,
@@ -287,7 +275,7 @@ async fn export(
         )
     })
     .await;
-    guard.armed = false; // await returned; disarm the cancel-on-drop guard
+    guard.armed = false;
 
     let (data, omissions) = match scan {
         Ok(Ok(scanned)) => scanned,
@@ -319,7 +307,6 @@ async fn export(
     };
     let provenance = BoundProvenance::open(&ready).await.ok();
 
-    // Section labels via CHUNKED provenance reads.
     let mut ids: Vec<u64> = data
         .patterns
         .iter()
@@ -338,10 +325,8 @@ async fn export(
         }
     }
 
-    // The workbench's own corpus. A runtime carries no researcher-facing name,
-    // so the bound KEY resolves the slot that does; the path never leaves the
-    // server. A slot that vanished since admission falls back to the generic
-    // label rather than naming some other corpus.
+    // Resolve the display name from `corpus_key` without exposing filesystem
+    // paths; fall back to `UNNAMED_CORPUS` if the slot is absent.
     let corpus_name = store
         .corpora
         .resolve(Some(corpus_key.as_str()))

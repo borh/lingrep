@@ -106,8 +106,6 @@ async fn context(
 /// The element of the frequency page that `read` fragments are written into.
 const READER_TARGET: &str = "document-reader-body";
 
-/// A sentence of a served corpus in its document, with the words `start`
-/// to `end` marked: the reader a frequency line opens.
 async fn read(
     State(store): State<RequestStore>,
     Path((corpus, sentence, start, end, scope)): Path<(String, u64, usize, usize, String)>,
@@ -188,14 +186,11 @@ struct Opening {
     root_url: String,
     target_id: String,
     document: bool,
-    /// The sentences the displayed run admitted.
     admission: SentenceAdmission,
     corpus: Option<String>,
     search: Option<(String, u64)>,
 }
 
-/// The rendered document when `opening` asks for the document and a sidecar
-/// renders `ready`'s corpus, and the sentence reader otherwise.
 async fn respond(
     store: &RequestStore,
     permit: OwnedSemaphorePermit,
@@ -308,7 +303,6 @@ impl From<tokio::task::JoinError> for Failure {
     }
 }
 
-/// The page of the selected sentence's document around it, from `sidecar`.
 async fn rendered(
     permit: OwnedSemaphorePermit,
     opening: &Opening,
@@ -356,8 +350,6 @@ async fn rendered(
     page.render().map_err(|_| Failure::Task)
 }
 
-/// The blocks of the selected sentence's document before `block`, or from
-/// `block` on, from `sidecar`.
 async fn rendered_pages(
     permit: OwnedSemaphorePermit,
     opening: &Opening,
@@ -389,8 +381,6 @@ async fn rendered_pages(
     .map_err(|_| Failure::Task)
 }
 
-/// Whether the search scope admits each sentence with rendered text on
-/// `page`.
 async fn admissions(
     opening: &Opening,
     page: &lingrep_corpus::ReadingPage,
@@ -457,8 +447,6 @@ fn invalid_request() -> Response {
     )
 }
 
-/// The reading page's title, source and metadata for the selected
-/// sentence, with the sentence's document and paragraph ranges.
 async fn header(
     opening: &Opening,
 ) -> Result<(ReadingPage, lingrep_corpus::SentenceReadingRanges), lingrep_corpus::CorpusError> {

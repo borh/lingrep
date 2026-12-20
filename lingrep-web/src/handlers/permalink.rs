@@ -65,27 +65,11 @@ async fn create_permalink(
         Ok(scope) => scope,
         Err(_) => return error(StatusCode::BAD_REQUEST, "invalid_scope"),
     };
-    // The request's selected corpus, named by the client.
-    //
-    // The lookup must stay FALLIBLE. `resolve(None)` cannot miss for a validated
-    // configuration, but the key arrives from the client, and an undeclared or
-    // malformed one resolves to `None`. Panicking here would then be a panicking
-    // request handler — a trivial denial of service. `resolve` is
-    // two-valued, so both cases are one lookup miss: startup owns validation.
     let Some(slot) = store.corpora.resolve(form.corpus.as_deref()) else {
         return error(StatusCode::NOT_FOUND, "unknown_corpus");
     };
-    // A cold target is not an error. `c` is an assertion about which
-    // content produced a result, so a corpus with no identity yet simply has
-    // nothing to assert — emitting `k` alone is the correct answer, and is what
-    // lets the selector switch to a corpus that has never been built.
-    //
-    // Does not call `start_or_observe`, unlike the landing page, the
-    // search POST and the context poll. Those three either await readiness or
-    // report progress, so leaving a slot Idle hangs. Generating a
-    // link neither waits nor reports progress: it reads the current identity and
-    // returns. Triggering a build here would cause link generation to start an
-    // unsolicited multi-gigabyte build.
+    // Read current readiness without calling `start_or_observe`, so link
+    // generation omits `c` for cold corpora rather than triggering a build.
     let ready = slot.runtime.ready().await;
     let scope = if form.for_question && !scope.selects_every_section() {
         let Some(ready) = ready.as_ref() else {
@@ -99,17 +83,11 @@ async fn create_permalink(
         scope
     };
     let digest = ready.as_ref().map(|ready| identity_digest(&ready.identity));
-    // A query-only response keeps the browser on the current mount: the codec
-    // stays path-agnostic and `encode` returns `/?...` for callers that need a
-    // root target, while this HTTP surface has enough context to promise a
-    // same-document navigation. The conversion belongs to the codec so that no
-    // second producer of this response has to re-derive it.
-    // Clamped as admission clamps a run, so a link never names a retention
-    // this server would not itself have run.
     let retained = form
         .retained
         .filter(|n| *n != 0)
         .map(|asked| asked.clamp(1, store.config.detail_limits.max_kwic));
+    // Return a query-only target (`?...`) to preserve the current mount path.
     match permalink::encode_query_only(
         &form.pattern,
         slot.name.as_str(),

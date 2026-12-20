@@ -183,7 +183,6 @@ async fn test_sse_event_format() {
 
     assert!(sse_data.contains("event:"), "should have event name");
     assert!(sse_data.contains("data:"), "should have data");
-    // Will return error if no channel exists, or progress/complete if channel exists
     assert!(
         sse_data.contains("error")
             || sse_data.contains("progress")

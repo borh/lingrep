@@ -1,35 +1,26 @@
-//! Every pattern's section distribution in one table, on one scale.
+//! Catalog-wide pattern-by-section distribution table on a shared scale.
 //!
-//! The per-pattern panel in `pattern_detail` answers "where does *this*
-//! pattern occur", and answering "does it occur there more than the others do"
-//! meant selecting patterns one at a time and holding bars in memory — bars
-//! that are scaled to each pattern's own maximum, so even a careful reader was
-//! comparing differently-scaled charts.
-//!
-//! Nothing new is measured. [`SectionTally`](crate::section_tally::SectionTally)
-//! is already row-major `patterns × slots` over the whole catalog, so every
-//! row of this table is in the snapshot the detail pane reads; only the
-//! projection was per-pattern.
+//! Projects the row-major `patterns × slots` counts stored in
+//! [`SectionTally`](crate::section_tally::SectionTally) into a table whose
+//! cell intensities are scaled to the table maximum rather than each row's
+//! own maximum.
 
 use std::collections::HashSet;
 
 use crate::section_tally::{SectionAvailability, SectionSlot};
 use crate::snapshot::PatternDescriptor;
 
-/// Labelled sections carried as columns.
+/// Maximum number of labelled sections carried as columns.
 ///
-/// A catalog may record far more labels than a table can be read across. The
-/// cut is by section size rather than by any pattern's counts, so which
-/// columns appear does not depend on which patterns matched.
+/// Columns are chosen by section size rather than pattern counts so the
+/// displayed set depends only on the corpus.
 pub const COMPARISON_SECTION_LIMIT: usize = 12;
 
-/// One section, and how much corpus sits under it.
+/// One section column and its observed sentence count.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ComparisonColumn {
     pub label: String,
-    /// Sentences observed under this section, whatever matched. The
-    /// denominator a rate needs: a section holding ten times the sentences
-    /// tops every pattern's chart on raw counts alone.
+    /// Sentences observed in this section, used as the rate denominator.
     pub universe: u64,
 }
 
@@ -37,39 +28,33 @@ pub struct ComparisonColumn {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ComparisonCell {
     pub count: u64,
-    /// Percent of the **table's** maximum, not the row's. The shared scale is
-    /// the point of the view; a per-row scale would reproduce exactly the
-    /// comparison error this table exists to remove.
+    /// Percent of the table maximum, shared across all rows.
     pub intensity: u64,
-    /// Tenths of a percent of the section's own universe, so a small section
-    /// is not read as unimportant because its bars are short.
+    /// Tenths of a percent of the section's universe.
     pub rate_tenths: u64,
-    /// `rate_tenths` as the template needs it. Formatted here because a
-    /// template doing its own division is a second place for the unit to be
-    /// got wrong.
+    /// Percentage string formatted from `rate_tenths`.
     pub rate_label: String,
 }
 
-/// One pattern, across the columns.
+/// One pattern row across the displayed columns.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ComparisonRow {
     pub pattern_key: usize,
     pub pattern_name: String,
     pub cells: Vec<ComparisonCell>,
-    /// This pattern's total over the displayed columns, which is what makes a
-    /// row whose mass sits in undisplayed sections visible as such.
+    /// Total count for this pattern across the displayed columns.
     pub displayed_total: u64,
 }
 
-/// The catalog-wide table.
+/// Catalog-wide pattern-by-section comparison table.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SectionComparison {
     pub columns: Vec<ComparisonColumn>,
     pub rows: Vec<ComparisonRow>,
-    /// Labelled sections the column limit left out.
+    /// Count of labelled sections omitted by [`COMPARISON_SECTION_LIMIT`].
     pub hidden_sections: usize,
-    /// The largest cell in the table; `0` only when no pattern matched under
-    /// any displayed section.
+    /// Largest cell count in the table; `0` when no pattern matched in any
+    /// displayed section.
     pub max_count: u64,
 }
 
@@ -131,8 +116,8 @@ impl SectionComparison {
         let selected =
             selected_labels.map(|labels| labels.iter().map(String::as_str).collect::<HashSet<_>>());
 
-        // Columns by section size, largest first, so the cut is a property of
-        // the corpus rather than of whichever patterns happened to match.
+        // Rank columns by section size so column selection depends only on the
+        // corpus.
         let mut labelled = tally
             .slots()
             .iter()
@@ -174,8 +159,6 @@ impl SectionComparison {
                 })
                 .collect::<Vec<_>>();
             let displayed_total = counts.iter().copied().fold(0u64, u64::saturating_add);
-            // A pattern with no labelled occurrence contributes an empty row
-            // and nothing else, so leave it out rather than pad the table.
             if displayed_total == 0 {
                 continue;
             }
@@ -249,9 +232,8 @@ pub(crate) fn metadata_patterns(
         .collect()
 }
 
-/// `value / total * factor`, rounded to nearest, saturating, and `0` when
-/// there is no denominator. Kept in one place because the two callers differ
-/// only in `factor` and an inconsistency between them would be invisible.
+/// Returns `value * factor / total` rounded to nearest, saturating on overflow
+/// and returning `0` when `total == 0`.
 pub(crate) fn scale(value: u64, total: u64, factor: u64) -> u64 {
     if total == 0 {
         return 0;
@@ -266,9 +248,13 @@ mod tests {
     use crate::section_tally::{SpanEvent, SpanEvents, build};
     use crate::snapshot::{PatternKey, test_catalog};
 
-    /// `spans` are `(slot, sentence_count)` laid end to end; `matches` gives
-    /// the patterns that matched in each sentence, by ordinal.
-    fn tally(labels: &[&str], spans: &[(u32, u64)], matches: &[&[usize]]) -> SectionAvailability {
+    /// Builds section counts from `(slot, sentence_count)` spans laid end to
+    /// end and per-sentence matching pattern ordinals.
+    fn section_counts(
+        labels: &[&str],
+        spans: &[(u32, u64)],
+        matches: &[&[usize]],
+    ) -> SectionAvailability {
         let coverage = labels
             .iter()
             .map(|label| lingrep_corpus::SectionCoverage {
@@ -300,9 +286,7 @@ mod tests {
 
     #[test]
     fn intensity_is_scaled_to_the_table_not_to_each_row() {
-        // methods holds sentences 0..2, results 2..4. `a` matches twice under
-        // methods and once under results; `b` matches once under results.
-        let sections = tally(
+        let sections = section_counts(
             &["methods", "results"],
             &[(0, 2), (1, 2)],
             &[&[0], &[0], &[0, 1], &[]],
@@ -313,17 +297,13 @@ mod tests {
         assert_eq!(comparison.max_count, 2);
         let a = &comparison.rows[0];
         let b = &comparison.rows[1];
-        // `a`'s own maximum is 2 and `b`'s is 1. Under a per-row scale both
-        // rows would show a full cell, which is the error this pins.
         assert_eq!(a.cells[0].intensity, 100, "2 of the table maximum 2");
         assert_eq!(b.cells[1].intensity, 50, "1 of the table maximum 2");
     }
 
     #[test]
     fn a_rate_reads_against_the_section_rather_than_the_table() {
-        // methods is twice the size of results, so equal counts are not equal
-        // densities and the rate is what says so.
-        let sections = tally(
+        let sections = section_counts(
             &["methods", "results"],
             &[(0, 4), (1, 2)],
             &[&[0], &[0], &[], &[], &[0], &[1]],
@@ -343,13 +323,12 @@ mod tests {
             .map(|index| format!("s{index:02}"))
             .collect::<Vec<_>>();
         let borrowed = labels.iter().map(String::as_str).collect::<Vec<_>>();
-        // Section n holds n + 1 sentences, so the two smallest are cut.
         let spans = (0..borrowed.len())
             .map(|slot| (slot as u32, slot as u64 + 1))
             .collect::<Vec<_>>();
         let sentences = spans.iter().map(|(_, count)| count).sum::<u64>() as usize;
         let matches = vec![&[0usize, 1usize][..]; sentences];
-        let sections = tally(&borrowed, &spans, &matches);
+        let sections = section_counts(&borrowed, &spans, &matches);
         let comparison = SectionComparison::new(&sections, &test_catalog(&["a", "b"]))
             .expect("two patterns with labelled counts");
 
@@ -370,7 +349,7 @@ mod tests {
 
     #[test]
     fn one_comparable_pattern_is_not_a_comparison() {
-        let sections = tally(&["methods"], &[(0, 2)], &[&[0], &[0]]);
+        let sections = section_counts(&["methods"], &[(0, 2)], &[&[0], &[0]]);
         assert!(
             SectionComparison::new(&sections, &test_catalog(&["a", "b"])).is_none(),
             "`b` has no labelled count, so there is one row and nothing to compare"
@@ -378,12 +357,12 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_projection_has_nothing_to_compare() {
-        let refused =
+    fn a_rejected_projection_has_nothing_to_compare() {
+        let rejected =
             SectionAvailability::VocabularyTooLarge(crate::section_tally::SectionRefusal {
                 labels: 100,
                 patterns: 100,
             });
-        assert!(SectionComparison::new(&refused, &test_catalog(&["a"])).is_none());
+        assert!(SectionComparison::new(&rejected, &test_catalog(&["a"])).is_none());
     }
 }

@@ -141,7 +141,7 @@ export function entryFieldNames(fields: string[]) {
   return captures.every(Boolean) ? captures.join(" · ") : fields.map(keyFieldLabel).join(" · ");
 }
 
-/** A line's `left` or `right` text as HTML, with the role words its `bound` places on that side marked. Offsets count code points. */
+/** Renders a line's `left` or `right` text as HTML, marking the role words that `bound` places on that side using code-point offsets. */
 export function contextHtml(text: string, bound: Bound[], side: Bound["side"]) {
   const chars = Array.from(text), marks = (bound ?? []).filter((b) => b.side === side).sort((a, b) => a.start - b.start);
   let html = "", at = 0;
@@ -314,7 +314,6 @@ export function mountFrequency(root: HTMLElement) {
 
   const keyFields = () => pair()?.patterns.find((x) => x.name === s.pattern)?.key_fields ?? [];
   const keyEquals = () => Object.fromEntries(Object.entries(s.k).filter(([, v]) => v !== ""));
-  /** One exact-match input per field of the pattern's compound key. */
   function keyFieldsHtml() {
     const fields = keyFields();
     if (fields.length < 2) return "";
@@ -439,7 +438,6 @@ export function mountFrequency(root: HTMLElement) {
     const subset = answer.subset ? `<td class="fig r" title="${esc(`${num(r.count)} / ${num(answer.subset.occurrences)}`)}">${answer.subset.occurrences ? ((r.count / answer.subset.occurrences) * 100).toFixed(1) : "0.0"}%</td>` : "";
     return `<tr data-i="${i}"><td class="fig r">${num(r.rank)}</td><td class="entry-cell"><button class="open-entry" data-i="${i}">${esc(r.text)}</button>${glossHtml(r.group)}</td><td class="fig r"><b>${num(r.count)}</b></td>${subset}<td class="fig r">${num(r.works)}</td><td class="spread" title="${share > 0 && share < 0.001 ? "&lt;0.1" : (share * 100).toFixed(1)}%"><span><i style="width:${Math.max(1, share * 100).toFixed(1)}%"></i></span></td><td class="fig r pm" data-v="${pm}"></td></tr>`;
   }
-  /** The table's terms, explained in a disclosure under it: the exact-value fields when the key has them, the field names `names`, and the two rate columns. */
   function legend(names: string[] | null) {
     const details = document.createElement("details");
     details.className = "fq-legend";
@@ -836,12 +834,6 @@ export function mountFrequency(root: HTMLElement) {
     const key = e.target.closest<HTMLElement>(".fq-chart")?.dataset.key;
     if (key) e.target.open ? opened.add(key) : opened.delete(key);
   }, true);
-  // The reader shows a line's occurrence in its document. `read` names the
-  // occurrence as `sentence.start.end` and `scope` its paragraph scope, so
-  // the address reopens the reader; opening from a line adds a history entry,
-  // which Back removes. The lines stay drawn behind the modal dialog, which
-  // keeps their scroll and pages; closing it focuses the line it was opened
-  // from.
   const readerEl = $<HTMLDialogElement>("[data-fq-reader]"), readerBody = readerEl.querySelector<HTMLElement>(".reading-body")!;
   let shownLine: ReturnType<typeof readingTarget> = null;
   function showReader() {

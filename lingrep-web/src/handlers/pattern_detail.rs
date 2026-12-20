@@ -109,8 +109,6 @@ async fn hit_detail(
     )
 }
 
-/// The `/sample` address for `sentence` of `corpus`, seeded with the pattern
-/// of `revision`. Without `corpus` the page reads the default corpus.
 fn debug_href(corpus: Option<&str>, workbench_id: &str, revision: u64, sentence: u64) -> String {
     super::sample::debug_href(corpus, Some((workbench_id, revision)), sentence)
 }
@@ -443,13 +441,8 @@ async fn pattern_detail(
     response
 }
 
-/// Resolve the selected pattern against the catalog *this revision ran*.
-///
-/// `CompletedSnapshot` keeps that source, which is what makes this honest: the
-/// definition shown is the one the counts and hits beside it came from, not
-/// whatever the editor holds now. An expansion failure yields no band at all —
-/// the run compiled, so this can only fail on a defect here, and a reader of
-/// finished results has nothing to do with the message either way.
+/// Expands `pattern` against `snapshot.source`, returning `None` if expansion
+/// fails.
 fn definition_view(
     snapshot: &CompletedSnapshot,
     pattern: &PatternDescriptor,
@@ -489,7 +482,6 @@ fn definition_view(
     })
 }
 
-/// How many of a `near` test's values the Definition tab prints.
 const NEAR_VALUES_SHOWN: usize = 40;
 
 fn near_test_view(test: &lingrep_core::fsm::NearTest) -> crate::templates::NearTestView {

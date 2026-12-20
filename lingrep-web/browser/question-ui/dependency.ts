@@ -1,7 +1,7 @@
 import {attributeMembers,basicAttributeKeys,surfaceOf} from './model.js';
 import type {Token,MatchRecord,Locale,SentenceSpan,GraphNode,DocumentEndpoint} from './model.js';
 
-/** A word the match binds: the span, every capture, and every word a `where` clause binds, as `ling matches --evidence` lists them. */
+/** A word bound by the match: the span, every capture, and every word bound by a `where` clause, matching `ling matches --evidence`. */
 export interface EvidenceWord { readonly index:number; readonly roles:readonly string[]; readonly inSpan:boolean; }
 /** A word or a 文節: tokens `first..=last`, attached to unit `head` (null at the root) by `rel`. */
 export interface Unit { readonly first:number; readonly last:number; readonly head:number|null; readonly rel:string; }
@@ -203,7 +203,7 @@ export function verticalArcs(tokens:readonly Token[], words:readonly EvidenceWor
   return arcs;
 }
 
-/** The context words a match binds outside its span, by sentence token index, with their roles. */
+/** Maps each sentence token index bound outside the match span within `from..to` to its role names. */
 export function boundOutside(row:Row,from:number,to:number):ReadonlyMap<number,readonly string[]> {
   const bound = new Map<number,readonly string[]>();
   if (!row.captures?.length && !row.graph_bindings?.length) return bound;
@@ -219,7 +219,7 @@ export function dependencyView(choice:DependencyView|null,bunsetsu:boolean,compa
   return bunsetsu?'bunsetsu':compact?'vertical':'words';
 }
 
-/** The word a token attaches to and its 1-based number, as `抜かし·17`; null at the root. */
+/** Formats the head word of `tokens[index]` and its 1-based position (e.g. `抜かし·17`), or returns null at the root. */
 export function headLabel(tokens:readonly Token[],index:number):string|null {
   const head=headIndex(tokens[index]);
   return head===null||!tokens[head]?null:`${surfaceOf(tokens[head])}·${head+1}`;

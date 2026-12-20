@@ -110,8 +110,7 @@ impl GraphBindingView<'_> {
         }
     }
 
-    /// The bound node, edge endpoints, measurement or count as the hit
-    /// detail displays it.
+    /// Display string for the bound node, edge endpoints, measurement, or count.
     pub fn identity(&self) -> String {
         match self.0 {
             GraphBinding::Node { node, .. } => node.spelling(),

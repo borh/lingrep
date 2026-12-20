@@ -289,7 +289,7 @@ async fn the_compare_page_loads_an_address_as_written_and_round_trips_its_state(
 
 #[tokio::test]
 #[ignore = "requires a browser and WebDriver"]
-async fn the_compare_page_states_identical_and_empty_scopes() -> WebDriverResult<()> {
+async fn the_compare_page_displays_identical_and_empty_scopes() -> WebDriverResult<()> {
     let driver = driver(420).await?;
     let served = serve().await;
     for (w, v, relation, note) in [

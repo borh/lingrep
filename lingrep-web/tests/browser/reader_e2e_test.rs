@@ -26,10 +26,6 @@ mod support;
 
 const CATALOG: &str = "pattern cat := [text=猫] [text=が].\n";
 
-/// A paper whose 猫が occurrences fill more than one page of lines, under
-/// headings, in paragraphs, a list and a table, in words the test
-/// dictionary segments. Its first occurrence crosses into bold text, and
-/// paragraphs without one after them make it more than one reader page.
 fn paper() -> String {
     let subjects = ["犬", "鳥", "私", "彼"];
     let verbs = ["走る", "眠る", "進む", "食べる"];
@@ -51,8 +47,6 @@ fn paper() -> String {
     text
 }
 
-/// Writes the count table `ling summarize --write-table` writes for
-/// `CATALOG`, from each document's sentences as their written words.
 fn write_table(artifact: &Path, destination: &Path, documents: &[Vec<Vec<String>>]) {
     let totals = documents
         .iter()
@@ -98,7 +92,6 @@ fn write_table(artifact: &Path, destination: &Path, documents: &[Vec<Vec<String>
         .unwrap();
 }
 
-/// Each document's sentences of the Markdown artifact, as written words.
 fn markdown_words(fixture: &support::MarkdownFixture) -> Vec<Vec<Vec<String>>> {
     let artifact = CorpusArtifact::open(&fixture.artifact).unwrap();
     let sidecar = ReadingSidecar::open(
@@ -124,7 +117,6 @@ fn markdown_words(fixture: &support::MarkdownFixture) -> Vec<Vec<Vec<String>>> {
         .collect()
 }
 
-/// A plaintext work: sentences with no headings or paragraphs.
 fn plain_words() -> Vec<Vec<Vec<String>>> {
     vec![
         (0..6)
@@ -156,9 +148,6 @@ struct Served {
     server: tokio::task::JoinHandle<()>,
 }
 
-/// Serves the Markdown corpus as `default` and the plaintext corpus as
-/// `plain`, each with its count table, and the Markdown sidecar when
-/// `sidecar` is set.
 async fn serve(
     markdown: &support::MarkdownFixture,
     plain: &support::ArtifactFixture,
@@ -222,7 +211,6 @@ async fn serve(
     }
 }
 
-/// The address of 猫が's entry level in `corpus`.
 fn entry(served: &Served, corpus: &str) -> String {
     format!(
         "{}#corpus={corpus}&catalog=cat.lx&pattern=cat&entry=%7B%22kind%22%3A%22surface%22%2C%22value%22%3A%22%E7%8C%AB%E3%81%8C%22%7D",
@@ -233,8 +221,6 @@ fn entry(served: &Served, corpus: &str) -> String {
 const LINES_READY: &str = "const e = document.querySelector('[data-fq-entry]'), n = document.querySelectorAll('.fq-kwic li').length; \
     return !e.hasAttribute('aria-busy') && n > 0 && n";
 
-/// Clicks `part` of line `index` of the entry level with a layout-shift
-/// observer running, and waits until the reader holds `ready`.
 async fn open_line(
     driver: &WebDriver,
     index: usize,
@@ -262,9 +248,6 @@ async fn open_line(
     two_frames(driver).await
 }
 
-/// The reader's occurrence: its text, its background against the KWIC
-/// match token's, whether it lies inside the reader's view, and the
-/// layout shift since `open_line`.
 const OCCURRENCE: &str = "const body = document.querySelector('#document-reader-body'), marks = [...body.querySelectorAll('mark')]; \
     const probe = document.createElement('span'); probe.style.background = 'var(--match-bg)'; document.body.append(probe); \
     const token = getComputedStyle(probe).backgroundColor; probe.remove(); \
@@ -272,8 +255,6 @@ const OCCURRENCE: &str = "const body = document.querySelector('#document-reader-
     return {text: marks.map((m) => m.textContent).join(''), background: getComputedStyle(marks[0]).backgroundColor, token, \
       inView: box.top >= view.top && box.bottom <= view.bottom, shift: __shift, shifted: __shifted}";
 
-/// The reader's state: whether it is open, the `read` and `scope` the
-/// address holds, the focused line and the window's scroll.
 const READER_STATE: &str = "const h = new URLSearchParams(location.hash.slice(1)); \
     return {open: document.querySelector('[data-fq-reader]').open, read: h.get('read'), scope: h.get('scope'), entry: h.has('entry'), \
       focused: document.activeElement.closest('li')?.dataset.i ?? null, y: scrollY, lines: document.querySelectorAll('.fq-kwic li').length}";
@@ -309,8 +290,6 @@ async fn a_line_opens_its_document_and_returning_restores_the_lines() -> WebDriv
         .clone();
     assert!(before["y"].as_f64().unwrap() > 0.0, "{before}");
 
-    // The rendered document opens without moving anything, at the
-    // occurrence, marked with the KWIC match token, and the address names it.
     open_line(&driver, 60, ".kl", "[data-doc-reader][data-marked]").await?;
     let shown = driver.execute(OCCURRENCE, Vec::new()).await?.json().clone();
     assert_eq!(shown["text"], before["node"], "{shown}");
@@ -339,7 +318,6 @@ async fn a_line_opens_its_document_and_returning_restores_the_lines() -> WebDriv
     assert!(structure["p"].as_u64().unwrap() >= 20, "{structure}");
     assert_eq!(structure["controls"], json!(2), "{structure}");
 
-    // Later text that fails to load says so on its control.
     driver
         .execute(
             "const more = document.querySelector('#document-reader-body [data-reader-later]'), failing = more.cloneNode(true); \
@@ -358,16 +336,13 @@ async fn a_line_opens_its_document_and_returning_restores_the_lines() -> WebDriv
         failed,
         json!("The text could not load. Select to try again.")
     );
-    let refused = std::mem::take(&mut *served.statuses.lock().unwrap());
-    assert_eq!(refused.len(), 1, "{refused:?}");
+    let rejected = std::mem::take(&mut *served.statuses.lock().unwrap());
+    assert_eq!(rejected.len(), 1, "{rejected:?}");
     assert!(
-        refused[0].starts_with("400 Bad Request /sub/api/read/default/"),
-        "{refused:?}"
+        rejected[0].starts_with("400 Bad Request /sub/api/read/default/"),
+        "{rejected:?}"
     );
 
-    // Returning closes the reader with the lines, their scroll and the
-    // opened line's focus as they were, and takes the reader out of the
-    // address.
     driver
         .find(By::Css("[data-fq-return]"))
         .await?
@@ -389,7 +364,6 @@ async fn a_line_opens_its_document_and_returning_restores_the_lines() -> WebDriv
         json!({"open": false, "read": null, "scope": null, "entry": true, "focused": "60", "y": before["y"], "lines": lines})
     );
 
-    // Escape also returns to the lines, not to the table.
     open_line(&driver, 3, ".kn", "[data-doc-reader][data-marked]").await?;
     driver
         .find(By::Css("body"))
@@ -405,7 +379,6 @@ async fn a_line_opens_its_document_and_returning_restores_the_lines() -> WebDriv
     .await?;
     assert_eq!(escaped, json!(["3", true, true]));
 
-    // The browser's Back closes the reader and keeps the lines.
     open_line(&driver, 0, ".kn", "[data-doc-reader][data-marked]").await?;
     let y = driver
         .execute("return scrollY", Vec::new())
@@ -443,8 +416,6 @@ async fn a_line_opens_its_document_and_returning_restores_the_lines() -> WebDriv
         json!({"open": false, "read": null, "scope": null, "entry": true, "focused": "0", "y": y, "lines": lines})
     );
 
-    // A line opened before the reader's close event, or before the Back that
-    // the close starts, opens that line, and Back from it returns to the lines.
     for opening in [
         "document.querySelector('[data-fq-return]').click(); open();",
         "reader.addEventListener('close', open, {once: true}); document.querySelector('[data-fq-return]').click();",
@@ -459,7 +430,7 @@ async fn a_line_opens_its_document_and_returning_restores_the_lines() -> WebDriv
                 Vec::new(),
             )
             .await?;
-        // Long enough for a pending Back to be traversed.
+        // Allow time for any pending history.back() navigation to settle.
         tokio::time::sleep(Duration::from_millis(300)).await;
         let reopened = wait_for(
             &driver,
@@ -480,7 +451,6 @@ async fn a_line_opens_its_document_and_returning_restores_the_lines() -> WebDriv
         assert_eq!(lines_again, json!(true), "{opening}");
     }
 
-    // A reader closed before its document arrives stays empty.
     driver
         .execute(
             "window.__settled = 0; document.addEventListener('htmx:afterRequest', () => __settled++); \
@@ -505,8 +475,6 @@ async fn a_line_opens_its_document_and_returning_restores_the_lines() -> WebDriv
         .clone();
     assert_eq!(emptied, json!([false, 0, false]));
 
-    // An address that names an occurrence reopens the reader on load, and
-    // on reload, in the scope it names.
     let address = format!(
         "{}&read={}",
         entry(&served, "default"),
@@ -519,7 +487,7 @@ async fn a_line_opens_its_document_and_returning_restores_the_lines() -> WebDriv
         "const marks = document.querySelectorAll('#document-reader-body [data-doc-reader][data-marked] mark'); \
          return document.querySelector('[data-fq-reader]').open && marks.length > 0 && !document.querySelector('#document-reader-body .htmx-added') && \
            [...marks].map((m) => m.textContent).join('')",
-        "the reader the address names",
+        "the reader identified by the address",
     )
     .await?;
     assert_eq!(deep, before["node"]);
@@ -560,8 +528,6 @@ async fn a_line_opens_its_document_and_returning_restores_the_lines() -> WebDriv
     .await?;
     assert_eq!(closed, json!(true));
 
-    // A plaintext work has no sidecar: its sentences are one run, with the
-    // occurrence marked with the same token.
     driver.goto("about:blank").await?;
     driver.goto(entry(&served, "plain")).await?;
     assert_eq!(
@@ -606,7 +572,6 @@ async fn a_line_opens_its_document_and_returning_restores_the_lines() -> WebDriv
     assert_eq!(*served.statuses.lock().unwrap(), Vec::<String>::new());
     served.server.abort();
 
-    // Without the sidecar, the Markdown corpus keeps the sentence reader.
     let served = serve(&markdown, &plain, false).await;
     driver.goto(entry(&served, "default")).await?;
     wait_for(&driver, LINES_READY, "the lines without a sidecar").await?;

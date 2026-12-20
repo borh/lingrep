@@ -122,7 +122,6 @@ async fn an_unreferenced_fragment_is_a_warning_on_an_otherwise_valid_pattern() {
     let source = "fragment orphan := [upos=NOUN].\np := [upos=VERB].";
     let (status, body) = post("/check", json!({"source": source})).await;
 
-    // The program is well formed: a warning must not turn into a rejection.
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["status"], "valid");
     assert_eq!(body["stats"]["definitions"], 2);
@@ -132,8 +131,6 @@ async fn an_unreferenced_fragment_is_a_warning_on_an_otherwise_valid_pattern() {
     assert_eq!(diagnostics[0]["code"], "UnusedFragment");
     assert_eq!(diagnostics[0]["severity"], "warning");
     assert_eq!(diagnostics[0]["category"], "lint");
-    // The message is canned, not the compiler's: lingrep-web never echoes submitted
-    // pattern text, and the compiler's message embeds the definition name.
     assert_eq!(diagnostics[0]["message"], "A fragment is never referenced.");
     assert_eq!(diagnostics[0]["location"]["line"], 1);
     assert_eq!(diagnostics[0]["location"]["byte_range"]["start"], 0);
@@ -296,7 +293,7 @@ async fn check_with_a_corpus_warns_of_attributes_its_schema_lacks_and_without_on
 }
 
 #[tokio::test]
-async fn check_with_a_corpus_refuses_a_dependency_where_its_schema_cannot_answer() {
+async fn check_with_a_corpus_rejects_a_dependency_where_unsupported_by_schema() {
     let (_fixture, store) = morphology_store();
     let corpus = lingrep_web::corpus_set::CorpusName::default_key();
     let source = "pattern edge := (?<d> []) where (?<h> []) -[*]-> $d.\n";

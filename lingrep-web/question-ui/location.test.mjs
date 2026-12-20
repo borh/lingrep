@@ -276,7 +276,7 @@ test('a question that names no corpus opens with an empty corpus for the page to
   assert.equal(portable.analysis,'');
   assert.throws(()=>savedQuestion({format:'lingrep.question/v2',catalog:{source:'a.'},corpus:{analysis:'05'}}),/question document/);
 });
-test('a lingrep.question/v2 file this reader cannot answer in full is rejected by field name',()=>{
+test('a lingrep.question/v2 file that this reader cannot answer in full is rejected by field name',()=>{
   const v2=fixture('./question-v2.json');
   assert.throws(()=>savedQuestion({...v2,sample:{rate:0.1}}),/`sample`/);
   assert.throws(()=>savedQuestion({...v2,catalog:{...v2.catalog,path:'a.lx'}}),/`catalog\.path`/);
@@ -307,7 +307,7 @@ test('saved where clause takes precedence over conditions inferred from the form
   const raw = '  '+essays+'  ';
   assert.equal(savedQuestion({...v2,where:essays,presentation:{...v2.presentation,raw}}).raw,raw);
 });
-test('presentation entries the page does not read are saved back unchanged',()=>{
+test('presentation entries that the page does not read are saved back unchanged',()=>{
   const v2=fixture('./question-v2.json');
   const saved={...v2,presentation:{...v2.presentation,pinned:true,note:{by:'me'},tags:['a'],run:'1'}};
   const opened=savedQuestion(saved);

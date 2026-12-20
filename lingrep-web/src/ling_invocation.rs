@@ -1,5 +1,4 @@
-//! `ling` command lines the server runs as subprocesses or displays for a
-//! reader to copy.
+//! Builds and executes `ling` subprocess invocations and shell-quoted copyable commands.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -8,9 +7,9 @@ use std::process::{ExitStatus, Stdio};
 use lingrep_core::fsm::policy_program::Overlaps;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 
-/// Stderr bytes read from a `ling` child before the run fails.
+/// Maximum stderr bytes read from a `ling` child before failing.
 const ERROR_BYTES: u64 = 1024 * 1024;
-/// Trailing stderr bytes a failed run reports.
+/// Maximum trailing stderr bytes reported on failure.
 const STDERR_TAIL_BYTES: usize = 2 * 1024;
 
 #[derive(Debug, Clone)]
@@ -73,8 +72,7 @@ impl LingInvocation {
         }
     }
 
-    /// Appends the worker count and temporary-storage ceiling of a run the
-    /// server starts.
+    /// Appends the worker count and temporary-storage ceiling for server-launched runs.
     pub(crate) fn server_limits(self) -> Self {
         self.setting("--workers", "8")
             .setting("--max-temp-bytes", "1073741824")
@@ -108,7 +106,7 @@ impl LingInvocation {
             .join(" ")
     }
 
-    /// The command as shell text a reader can paste.
+    /// Formats the command as a pasteable POSIX shell command.
     pub(crate) fn to_shell(&self) -> String {
         format!("ling {}", self.shell_arguments())
     }

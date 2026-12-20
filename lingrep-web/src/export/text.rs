@@ -25,10 +25,10 @@ fn split_chars(text: &str, limit: usize) -> (&str, &str) {
     text.split_at(end)
 }
 
-/// Truncate `text` to at most `limit` characters. When truncation happens and
-/// `limit` leaves room for the marker, the returned value ends with
-/// `TRUNCATION_MARKER` and is still ≤ `limit` characters; if `limit` is smaller
-/// than the marker, the value is a bare `limit`-char prefix.
+/// Truncates `text` to at most `limit` characters. When `text` is truncated and
+/// `limit` is at least `TRUNCATION_MARKER.chars().count()`, the returned value
+/// ends with [`TRUNCATION_MARKER`] within `limit` characters; otherwise it is a
+/// bare `limit`-character prefix.
 pub(super) fn truncate_cell<'a>(text: impl Into<Cow<'a, str>>, limit: usize) -> String {
     truncate(text.into(), limit, split_chars)
 }

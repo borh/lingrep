@@ -1,4 +1,4 @@
-//! Snapshot tests for the lingrep-web CLI surface (help text etc.).
+//! CLI snapshot and exit-code tests for `lingrep-web`.
 
 #[test]
 fn cli_snapshots() {

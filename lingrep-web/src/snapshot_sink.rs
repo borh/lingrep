@@ -29,12 +29,12 @@ pub(crate) enum SectionScanState {
     Refused(SectionRefusal),
 }
 
-/// Lifecycle phase of the per-scan section tally.
+/// Lifecycle state of the per-scan section counter.
 ///
 /// The span channel receiver lives only inside `Collecting`. Transitioning to
 /// `Finalized` or `Discarded` drops that receiver before the producer is
-/// joined, and `Finalized` is the single state that `into_completed_snapshot`
-/// accepts for publication.
+/// joined, and `Finalized` is the only state accepted by
+/// `into_completed_snapshot`.
 #[derive(Debug)]
 enum SectionTallyState {
     Collecting(Box<SectionTallyBuilder>),
@@ -128,7 +128,7 @@ struct ResultIndexRecorder {
     publication_attributes: Arc<[AttributeKey]>,
 }
 
-/// Lifecycle phase of the optional full-result index and its live preview.
+/// Lifecycle state of the optional full-result index and its live preview.
 #[derive(Debug, Default)]
 enum ResultIndexState {
     #[default]
@@ -269,23 +269,11 @@ impl ResultIndexState {
     }
 }
 
-/// Fixed, so one corpus and one catalog always retain the same sample.
-///
-/// A user who reruns a query to see *different* examples is not a case worth
-/// trading reproducibility for: a screenshot, a permalink and a citation all
-/// assume the pane shows the same rows tomorrow.
+/// Fixed seed so identical corpus and catalog inputs retain the same sample.
 const RESERVOIR_SEED: u64 = 0x5647_5F52_4553_5631;
 
-/// Algorithm R's draw for the `seen`-th match of one pattern.
-///
-/// A pure function of `(pattern, seen)` rather than a step of a mutable
-/// generator, so the sample does not depend on how the scan was scheduled,
-/// how many workers ran, or what any other pattern drew. Two patterns
-/// reaching their tenth match draw independently because the pattern index is
-/// mixed in, and the same pattern draws the same value on every rerun.
-///
-/// The caller reduces modulo `seen`. The bias that introduces is bounded by
-/// `seen / 2^64` and a corpus cannot approach it.
+/// Pure Algorithm R draw for the `seen`-th match of `pattern`, independent of
+/// scheduling and other patterns.
 fn reservoir_draw(pattern: PatternKey, seen: u64) -> u64 {
     lingrep_core::execution::reservoir_draw(RESERVOIR_SEED, pattern.index() as u64, seen)
 }
@@ -471,10 +459,7 @@ enum ReservoirSlot {
 struct MatchReservoir {
     refs: Vec<MatchRef>,
     max_refs: usize,
-    /// Per pattern, the positions in `refs` this pattern's reservoir occupies.
-    ///
-    /// Replaces a bare retained-count: a reservoir must be able to *overwrite*
-    /// a slot it already holds, which a count cannot express.
+    /// Positions in `refs` held by each pattern's reservoir.
     slots: HashMap<PatternKey, Vec<usize>>,
 }
 
@@ -487,7 +472,7 @@ impl MatchReservoir {
         }
     }
 
-    fn decide(&self, pattern_key: PatternKey, seen: u64) -> Option<ReservoirSlot> {
+    fn select_slot(&self, pattern_key: PatternKey, seen: u64) -> Option<ReservoirSlot> {
         let held = self.slots.get(&pattern_key).map_or(0, Vec::len);
         if held < self.max_refs {
             Some(ReservoirSlot::Append)
@@ -512,12 +497,7 @@ impl MatchReservoir {
         }
     }
 
-    /// A reservoir fills in arrival order and is then overwritten in place,
-    /// so its slots end up in no order at all. Restore corpus order, which
-    /// is what the KWIC pane's reading order means and what `match_ref`'s
-    /// ordinal indexes. Under the cap this sort is a no-op — nothing was
-    /// replaced, so the vector is already ascending — which is why a corpus
-    /// that fits retains exactly what it always did.
+    /// Restores ascending corpus order across retained reservoir slots.
     fn sort_corpus_order(&mut self) {
         self.refs.sort_by(|left, right| {
             left.sentence_index
@@ -584,18 +564,14 @@ impl CaptureInterner {
     }
 }
 
-/// Reused per-sentence scratch buffers so neither distinct-pattern tracking
-/// nor section-tally surface joining allocates in steady state.
+/// Reused per-sentence scratch buffers for distinct-pattern tracking and
+/// surface joining.
 #[derive(Debug, Default)]
 struct SentenceScratch {
     chained: Vec<PatternKey>,
     matched: Vec<PatternKey>,
-    /// The distinct `(pattern, surface)` pairs of one sentence, for the
-    /// section tally's surface axis.
-    ///
-    /// Reused rather than rebuilt: `surface_used` is the live prefix and the
-    /// `String`s past it keep their capacity, so joining one surface per match
-    /// over a whole corpus allocates only while the longest surface grows.
+    /// Distinct `(pattern, surface)` pairs for the current sentence;
+    /// `surface_used` tracks the live prefix so `String` capacities are reused.
     surfaces: Vec<(PatternKey, String)>,
     surface_used: usize,
 }
@@ -630,8 +606,7 @@ impl SentenceScratch {
         *slot_pattern = pattern;
         joined.clear();
         lingrep_core::token_match::push_display_text(joined, sentence, span);
-        // A sentence carrying one surface of one pattern twice is one
-        // sentence, which is the unit the section table counts in.
+        // Deduplicate per sentence because section counts are sentence-based.
         let duplicate = self.surfaces[..self.surface_used]
             .iter()
             .any(|(held, text)| *held == pattern && text == &self.surfaces[self.surface_used].1);
@@ -814,13 +789,9 @@ impl SnapshotSink {
         self.meta.unavailable_attributes.as_ref()
     }
 
-    /// Completed run: drain the span stream through `End`, consume the
-    /// builder, and leave the lean result in `SectionTallyState::Finalized`.
-    ///
-    /// Consuming the builder drops the channel receiver, which is what
-    /// releases a producer parked on a full channel before it is joined.
-    /// Called from the scan's blocking thread, never from the async
-    /// coordinator: the production span source blocks on its channel.
+    /// Drains the section span stream through `End`, drops the channel
+    /// receiver before joining the producer, and finalizes reservoir ordering
+    /// and compound metadata. Must run on the blocking scan thread.
     pub(crate) fn finish(&mut self) -> Result<(), ExecutionError> {
         if let Some(tally) = &mut self.document_tally
             && tally.current.is_some()
@@ -850,18 +821,13 @@ impl SnapshotSink {
         self.result_index.finish()
     }
 
-    /// Cancelled or failed run: drop the builder undrained. Nothing will be
-    /// published, but the receiver must still go away before the producer is
-    /// joined, or the join waits on a task parked on a full channel.
+    /// Drops the section builder and result index without draining so the
+    /// producer unblocks on cancel or failure.
     pub(crate) fn discard_sections(&mut self) {
         self.sections.discard();
         self.result_index.discard();
     }
 
-    /// Consumes a finalized sink to produce the immutable [`CompletedSnapshot`].
-    ///
-    /// Returns `None` if `finish` never ran (or sections were discarded), which
-    /// acts as the lifecycle guard preventing an unfinalized scan from publishing.
     pub(crate) fn finish_catalog_summary(&mut self, compiled: &CompileOutput) {
         self.definition_coverage = Some(compiled.definition_coverage(&self.definition_hits));
         self.named_groups = compiled
@@ -879,6 +845,9 @@ impl SnapshotSink {
             .collect();
     }
 
+    /// Consumes a finalized sink to produce the immutable [`CompletedSnapshot`].
+    ///
+    /// Returns `None` if `finish` never ran or sections were discarded.
     pub(crate) fn into_completed_snapshot(
         self,
         revision: crate::revision::RevisionId,
@@ -916,7 +885,7 @@ impl SnapshotSink {
 
     /// Derives this sentence's compound matches and reports, per base match,
     /// whether it is a component of any chain. Registers new compounds and
-    /// their same-span coincidences, and widens the section tally to them.
+    /// their same-span coincidences, and widens the section counter to them.
     fn derive_chains<'a>(
         &mut self,
         records: impl Iterator<Item = RecordView<'a>>,
@@ -974,10 +943,8 @@ impl SnapshotSink {
     ) -> Result<(), ExecutionError> {
         let sentence_index = location.corpus_sentence_ordinal;
         let pattern_key = self.catalog.key_of(matched.pattern)?;
-        // Reservoir sampling (Algorithm R). `record_match` increments
-        // `exact_total` and returns this match's 1-based arrival number among
-        // the pattern's matches — the denominator the algorithm needs, and
-        // already exact because publication was never capped.
+        // Algorithm R uses the 1-based arrival count `seen` as its sampling
+        // denominator.
         let seen = self.catalog.record_match(pattern_key, in_chain);
         self.scratch.note_pattern(pattern_key);
         if in_chain && self.sections.counts_chains() && !self.scratch.chained.contains(&pattern_key)
@@ -990,7 +957,7 @@ impl SnapshotSink {
         }
         let slot = if self.result_index.is_recording() {
             None
-        } else if let Some(slot) = self.reservoir.decide(pattern_key, seen) {
+        } else if let Some(slot) = self.reservoir.select_slot(pattern_key, seen) {
             Some(slot)
         } else {
             return Ok(());
@@ -1239,9 +1206,8 @@ impl SnapshotSink {
     ) -> Result<SinkControl, ExecutionError> {
         let records_emitted = records.len();
         let sentence_index = location.corpus_sentence_ordinal;
-        // The section sweep's cursor cannot move backwards, so an out-of-order
-        // ordinal would miscount silently rather than merely produce unsorted
-        // data. Reject it whether or not sections are available.
+        // Reject decreasing sentence ordinals because the section span cursor
+        // advances monotonically.
         if let Some(previous) = self.last_ordinal
             && sentence_index < previous
         {
@@ -1347,13 +1313,9 @@ impl SnapshotSink {
             self.scratch.surfaces(),
             &self.scratch.chained,
         )?;
-        // `max_refs` caps retained detail, not publication: every match still
-        // increments the pattern's exact total, which the snapshot publishes.
-        // That is also what makes the reservoir above unbiased — the cap never
-        // hid a match from the denominator.
-        //
-        // The runner validates this count against the supplied slice; a derived
-        // compound is output built from these records, not one of them.
+        // `max_refs` bounds retained detail only; exact totals and section
+        // counts include all matches. `records_emitted` reports base records
+        // supplied to this sink, excluding derived compounds.
         Ok(SinkControl::Continue { records_emitted })
     }
 }
@@ -1415,8 +1377,6 @@ mod tests {
         .unwrap()
     }
 
-    /// A match over a token span, so a fixture can give the sink a surface to
-    /// join rather than the empty sentence the older tests use.
     fn a_span_match(pattern: &str, span: std::ops::Range<usize>) -> lingrep_core::fsm::Match {
         lingrep_core::fsm::Match {
             witnesses: Box::default(),
@@ -1474,9 +1434,8 @@ mod tests {
         }
     }
 
-    /// Drives `count` matching sentences through a sink capped at `max_refs`
-    /// and returns the sentence ordinals it ended up retaining, in the order
-    /// the KWIC pane would show them.
+    /// Runs `count` matching sentences through a sink capped at `max_refs` and
+    /// returns retained sentence ordinals.
     fn retained_ordinals(max_refs: usize, count: u64) -> Vec<u64> {
         let mut sink = sink_with_sections(max_refs, &["p"], vec![]);
         for ordinal in 0..count {
@@ -1681,15 +1640,11 @@ mod tests {
         );
     }
 
-    /// Below the cap nothing is sampled: every match is retained, in corpus
-    /// order.
     #[test]
     fn a_corpus_under_the_cap_retains_every_match_in_corpus_order() {
         assert_eq!(retained_ordinals(10, 6), vec![0, 1, 2, 3, 4, 5]);
     }
 
-    /// Over the cap the pane does not show only the first N matches, which in a
-    /// date- or document-ordered corpus would be its opening.
     #[test]
     fn a_corpus_over_the_cap_retains_beyond_the_opening_matches() {
         let retained = retained_ordinals(20, 4_000);
@@ -1708,17 +1663,11 @@ mod tests {
         );
     }
 
-    /// A screenshot, a permalink and a citation all assume the pane shows the
-    /// same rows tomorrow, so the draw is a pure function of the arrival
-    /// number rather than a step of a mutable generator.
     #[test]
     fn the_retained_sample_is_the_same_on_every_rerun() {
         assert_eq!(retained_ordinals(15, 900), retained_ordinals(15, 900));
     }
 
-    /// Two patterns matching in lockstep must not retain the same rows: the
-    /// pattern index is mixed into the draw precisely so their samples are
-    /// independent rather than a shared coin flip.
     #[test]
     fn patterns_matching_together_still_sample_independently() {
         let mut sink = sink_with_sections(12, &["p", "q"], vec![]);
@@ -1806,7 +1755,6 @@ mod tests {
 
     #[test]
     fn exact_section_counts_outlive_the_retained_sample() {
-        // max_refs = 1, but three sentences match: the tally must see all three.
         let mut sink = sink_with_sections(
             1,
             &["p"],
@@ -1822,13 +1770,13 @@ mod tests {
         }
         assert_eq!(sink.refs().len(), 1, "the retained prefix is still capped");
         sink.finish().unwrap();
-        let Some(SectionAvailability::Available(tally)) = sink.finalized_sections() else {
+        let Some(SectionAvailability::Available(sections)) = sink.finalized_sections() else {
             panic!("sections available after finish");
         };
         assert_eq!(
-            tally.count(PatternKey::new(0).unwrap(), 0),
+            sections.count(PatternKey::new(0).unwrap(), 0),
             3,
-            "the count the retained refs cannot produce"
+            "section count exceeds retained cap"
         );
     }
 
@@ -1897,7 +1845,7 @@ mod tests {
             1
         );
         let Some(SectionAvailability::Available(tally)) = sink.finalized_sections() else {
-            panic!("completed section tally");
+            panic!("completed section counts");
         };
         assert_eq!(
             (0..3)
@@ -2043,9 +1991,6 @@ mod tests {
         );
     }
 
-    /// `こと` `が` chains with `できる` on exactly the span the authored
-    /// `ことができる` covers, so every such occurrence is a same-span
-    /// coincidence; a sentence where the longer pattern did not fire is not.
     #[test]
     fn a_compound_counts_its_same_span_coincidences_per_authored_pattern() {
         let mut sink = SnapshotSink::new_with_compounds(
@@ -2108,9 +2053,6 @@ mod tests {
         );
     }
 
-    /// `ことができる` ends where `だろう` starts in the first sentence and
-    /// stands alone in the second, so one of its two retained occurrences is
-    /// a chain component and the other is not.
     #[test]
     fn a_retained_occurrence_records_whether_it_is_a_chain_component() {
         let patterns = || {
@@ -2119,7 +2061,7 @@ mod tests {
                 ("だろう".into(), Box::default()),
             ]
         };
-        let refused = || {
+        let unavailable = || {
             SectionScanState::Refused(SectionRefusal {
                 labels: 0,
                 patterns: 2,
@@ -2154,7 +2096,7 @@ mod tests {
         let mut sink = SnapshotSink::new_with_compounds(
             10,
             patterns(),
-            refused(),
+            unavailable(),
             RunOptions {
                 compounds: Compounds::Derive(CompoundCategory::Compound),
                 ..RunOptions::default()
@@ -2194,7 +2136,7 @@ mod tests {
         let mut sink = SnapshotSink::new_with_compounds(
             10,
             patterns(),
-            refused(),
+            unavailable(),
             RunOptions {
                 compounds: Compounds::Off,
                 ..RunOptions::default()
@@ -2341,8 +2283,12 @@ mod tests {
 
     #[test]
     fn a_run_without_the_option_keeps_no_document_state() {
-        let mut sink =
-            SnapshotSink::new(5, vec![("p".into(), Box::default())], no_refusal()).unwrap();
+        let mut sink = SnapshotSink::new(
+            5,
+            vec![("p".into(), Box::default())],
+            unavailable_sections(),
+        )
+        .unwrap();
         sink.push(&located(0, 0), &(&[] as &[TokenInfo]), &[a_match("p")])
             .unwrap();
         sink.push(&located(1, 1), &(&[] as &[TokenInfo]), &[a_match("p")])
@@ -2357,7 +2303,7 @@ mod tests {
         let mut sink = SnapshotSink::new_with_compounds(
             5,
             vec![("p".into(), Box::default())],
-            no_refusal(),
+            unavailable_sections(),
             RunOptions {
                 compounds: Compounds::Off,
                 document_reach: true,
@@ -2391,7 +2337,7 @@ mod tests {
         let mut sink = SnapshotSink::new_with_compounds(
             5,
             vec![("p".into(), Box::default())],
-            no_refusal(),
+            unavailable_sections(),
             RunOptions {
                 compounds: Compounds::Off,
                 document_reach: true,
@@ -2414,7 +2360,7 @@ mod tests {
         );
     }
 
-    fn no_refusal() -> SectionScanState {
+    fn unavailable_sections() -> SectionScanState {
         SectionScanState::Refused(SectionRefusal {
             labels: 0,
             patterns: 1,
@@ -2460,18 +2406,8 @@ mod tests {
         }));
     }
 
-    /// The guarantee an operator lowering `--max-kwic-lines-per-pattern`
-    /// depends on: the cap bounds what is **kept for reading** and nothing
-    /// that is **reported**. Every exact total and every section count is
-    /// identical at a cap of 2 and a cap of 1,000 over the same match stream,
-    /// so the per-pattern distribution, the all-patterns comparison and the
-    /// dendrogram built from it are all counts over the whole corpus whatever
-    /// the cap says. Deployments run this at 20; the test asserts the property
-    /// rather than a value.
     #[test]
     fn the_retained_cap_changes_the_sample_and_no_published_count() {
-        // Three sections laid end to end, and two patterns matching in
-        // overlapping but different parts of the corpus.
         let spans = vec![
             SpanEvent {
                 slot: 0,
@@ -2520,8 +2456,6 @@ mod tests {
             "nor a section count, which is what the distributions and the \
              dendrogram are computed from"
         );
-        // Without this the assertions above could hold because the cap did
-        // nothing at all.
         assert_eq!(small_retained, 4, "two patterns held to two hits each");
         assert_eq!(
             large_retained, 120,
@@ -2542,27 +2476,27 @@ mod tests {
 
     #[test]
     fn sentences_are_counted_even_when_sections_are_unavailable() {
-        let refusal = SectionRefusal {
+        let limits = SectionRefusal {
             labels: 1,
             patterns: 1,
         };
         let mut sink = SnapshotSink::new(
             5,
             vec![("p".to_string(), Box::default())],
-            SectionScanState::Refused(refusal.clone()),
+            SectionScanState::Refused(limits.clone()),
         )
         .unwrap();
         sink.push(&location(0), &(&[] as &[TokenInfo]), &[])
             .unwrap();
         assert_eq!(
             sink.observed_sentences, 1,
-            "the publication gate must hold in the refused branch too"
+            "observed_sentences counts sentences when sections are unavailable"
         );
         sink.finish().unwrap();
         assert_eq!(
             sink.finalized_sections(),
-            Some(&SectionAvailability::VocabularyTooLarge(refusal)),
-            "finish resolves the refused branch too, so resolve_scan has a value"
+            Some(&SectionAvailability::VocabularyTooLarge(limits)),
+            "finish finalizes the unavailable-sections state"
         );
     }
 
@@ -2757,9 +2691,6 @@ mod tests {
         ));
     }
 
-    /// The surface axis is the KWIC key, joined the same way. A test that
-    /// asserted some other string would pass while the pane's variation and
-    /// the counted row named two different things.
     #[test]
     fn a_matched_surface_is_counted_under_the_sections_active_at_its_sentence() {
         let mut sink = sink_with_sections(
@@ -2776,7 +2707,6 @@ mod tests {
             TokenInfo::default().with_orth("た"),
             TokenInfo::default().with_orth("走る"),
         ];
-        // Sentences 0 and 1 are inside `methods`; sentence 2 is outside it.
         sink.push(&location(0), &tokens.as_slice(), &[a_span_match("p", 0..2)])
             .unwrap();
         sink.push(&location(1), &tokens.as_slice(), &[a_span_match("p", 2..3)])
@@ -2794,15 +2724,10 @@ mod tests {
         assert_eq!(surfaces.count("走った", 1), Some(1), "no section");
         assert_eq!(surfaces.count("走る", 0), Some(1));
         assert_eq!(surfaces.count("走る", 1), Some(0));
-        // The two-dimensional table is unchanged by the new axis, and the
-        // surfaces of one pattern sum to it here because no sentence carried
-        // two of them.
         assert_eq!(tally.count(key, 0), 2);
         assert_eq!(tally.count(key, 1), 1);
     }
 
-    /// One sentence, one surface, twice. The unit is the sentence in both
-    /// tables, so a repeat cannot make the surface row exceed the row above it.
     #[test]
     fn one_sentence_carrying_a_surface_twice_counts_it_once() {
         let mut sink = sink_with_sections(8, &["p"], Vec::new());
@@ -2823,7 +2748,7 @@ mod tests {
         };
         let key = PatternKey::new(0).unwrap();
         assert_eq!(tally.surfaces(key).count("あ", 1), Some(1));
-        assert_eq!(tally.count(key, 1), 1, "and the pattern's own row agrees");
+        assert_eq!(tally.count(key, 1), 1, "pattern section count matches");
     }
 
     #[test]

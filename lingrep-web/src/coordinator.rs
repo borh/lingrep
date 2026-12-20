@@ -40,13 +40,13 @@ pub struct RevisionRequest {
     pub cache_namespace: Option<uuid::Uuid>,
     pub expected_analysis_identity: Option<String>,
     pub expected_vectors_blake3: Option<blake3::Hash>,
-    /// Defaults to 1,000 lines and respects the server ceiling.
+    /// Defaults to 1,000 lines and is clamped to the server ceiling.
     pub retained: Option<usize>,
     pub run_options: RunOptions,
     pub search_scope: crate::search_scope::SearchScope,
 }
 
-/// Matches a revision's scan retains per pattern, clamped to the registry's
+/// Per-pattern match retention limit for a revision, clamped to the registry
 /// ceiling at admission.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Retained(usize);
@@ -142,9 +142,7 @@ impl EntryState {
 }
 
 struct Entry {
-    /// The corpus this workbench was admitted under. Fixed at admission — see
-    /// `admit`'s `CorpusConflict` check — so a workbench's revisions can never
-    /// straddle two corpora.
+    /// Corpus fixed at workbench admission so revisions cannot span two corpora.
     corpus: CorpusName,
     runtime: Arc<CorpusRuntime>,
     /// The revision, its cancellation flag, and its task handle change under one lock.
@@ -294,13 +292,10 @@ pub(crate) enum PatternTaskError {
 pub enum AdmitError {
     /// Every entry is active, subscribed, or unfinished, and the id is new.
     RegistryFull,
-    /// The workbench exists and is bound to a different corpus. A workbench's
-    /// corpus is fixed at admission, so honouring either corpus would let one
-    /// workbench's revisions straddle two.
+    /// The workbench exists and is bound to a different corpus.
     CorpusConflict,
 }
 
-// `.unwrap()` in const position needs Rust 1.83+; this toolchain is Rust 2024.
 const DEFAULT_MAX_ENTRIES: NonZeroUsize = NonZeroUsize::new(256).unwrap();
 const INITIAL_INDEX_BYTES: u64 = 64 * 1024;
 pub(crate) const DEFAULT_SCAN_CONCURRENCY: NonZeroUsize = NonZeroUsize::new(1).unwrap();
@@ -368,12 +363,7 @@ impl CoordinatorRegistry {
         self.inner.tick.fetch_add(1, Ordering::Relaxed)
     }
 
-    /// Test-only convenience over `admit`: same corpus-conflict enforcement,
-    /// panicking instead of returning `Result` so callers that only care about
-    /// getting an entry don't have to unwrap at every call site. Delegating
-    /// (rather than reimplementing the insert) means a test that readmits a
-    /// workbench under a different corpus panics here exactly as `admit` would,
-    /// instead of silently keeping the first entry's corpus.
+    /// Test helper over `admit` that panics on corpus conflict or full registry.
     #[cfg(test)]
     async fn entry(&self, workbench: &WorkbenchId, slot: &CorpusSlot) -> Arc<Entry> {
         self.admit(workbench, slot).await.expect(
@@ -381,13 +371,12 @@ impl CoordinatorRegistry {
         )
     }
 
-    /// Admit a coordinator entry for `workbench`, evicting the least-recently
-    /// touched *evictable* entry (terminal, unsubscribed, and finished) when the
-    /// registry is at capacity. An existing id under the same corpus is always
-    /// readmitted (and touched); an existing id under a different corpus is
-    /// rejected with `AdmitError::CorpusConflict` — a workbench's corpus is fixed
-    /// at admission. A new id is rejected with `AdmitError::RegistryFull` when no
-    /// entry is evictable.
+    /// Admits `workbench` under `slot`, evicting the least-recently touched
+    /// evictable entry (terminal, unsubscribed, and finished) when full.
+    ///
+    /// Readmits an existing id under the same corpus, returns
+    /// `AdmitError::CorpusConflict` for a different corpus, and returns
+    /// `AdmitError::RegistryFull` when no entry is evictable.
     async fn admit(
         &self,
         workbench: &WorkbenchId,
@@ -403,7 +392,6 @@ impl CoordinatorRegistry {
             return Ok(Arc::clone(existing));
         }
         if entries.len() >= self.inner.max_entries.get() {
-            // Least-recently-touched evictable entry: terminal + unsubscribed + finished.
             let mut victim: Option<(WorkbenchId, u64)> = None;
             for (id, entry) in entries.iter() {
                 let unsubscribed = entry.view_tx.receiver_count() == 0;
@@ -482,17 +470,11 @@ impl CoordinatorRegistry {
         Ok(revision)
     }
 
-    /// The corpus the workbench was admitted against — its key and its runtime
-    /// — or `None` if the workbench is unknown.
+    /// Returns the corpus key and runtime bound to `workbench` at admission, or
+    /// `None` if unknown.
     ///
-    /// The single authoritative answer to "which corpus does this request
-    /// concern". Handlers must not consult the corpus set directly for a
-    /// workbench-scoped request: the workbench, not the URL, decides.
-    ///
-    /// Both halves come back together because the binding is one fact and one
-    /// `entries` acquisition: a runtime is what a request *reads*, while only
-    /// the key resolves the `CorpusSet` slot that can *name* the corpus to a
-    /// researcher. A caller wanting just the runtime uses
+    /// Workbench-scoped request handlers use this binding rather than URL
+    /// parameters. Callers that require only the runtime can use
     /// [`CoordinatorRegistry::bound_corpus`].
     pub async fn bound_entry(
         &self,
@@ -506,8 +488,7 @@ impl CoordinatorRegistry {
             .map(|entry| (entry.corpus.clone(), Arc::clone(&entry.runtime)))
     }
 
-    /// The runtime half of [`CoordinatorRegistry::bound_entry`], for the
-    /// callers that only read from the corpus and never name it.
+    /// Returns the corpus runtime bound to `workbench`, or `None` if unknown.
     pub async fn bound_corpus(&self, workbench: &WorkbenchId) -> Option<Arc<CorpusRuntime>> {
         self.bound_entry(workbench)
             .await
@@ -561,9 +542,9 @@ impl CoordinatorRegistry {
         .map_err(PatternTaskError::Worker)
     }
 
-    /// Acquire the shared scan permit. The export path holds this INSIDE its
-    /// blocking task so it is released when the scan actually ends — not when the
-    /// request future drops — and so exports never oversubscribe the Rayon pool.
+    /// Acquires the shared scan permit. Export tasks hold the permit inside
+    /// their blocking task so it is released when the scan finishes rather than
+    /// when the request future drops.
     pub(crate) fn try_acquire_scan_permit(&self) -> Option<tokio::sync::OwnedSemaphorePermit> {
         self.inner.budgets.try_acquire_scan_permit()
     }
@@ -572,8 +553,7 @@ impl CoordinatorRegistry {
         self.inner.budgets.acquire_scan_permit().await
     }
 
-    /// Acquire one of the permits for bounded document reads, which are
-    /// separate from the scan permit.
+    /// Acquires a bounded document-reading permit, separate from scan permits.
     pub async fn acquire_reading_permit(&self) -> tokio::sync::OwnedSemaphorePermit {
         self.inner.budgets.acquire_reading_permit().await
     }
@@ -794,8 +774,6 @@ impl CoordinatorRegistry {
             identity.clone(),
             progress_tx.subscribe(),
         )));
-        // What this revision was accepted with, not the registry's ceiling:
-        // the reader chose it and the clamp already happened at admission.
         let expected_sentence_count = ready.sentence_count().ok();
         let source = Arc::clone(&request.source);
 
@@ -1072,7 +1050,7 @@ impl Entry {
         let changed = change(coordinator);
         if changed {
             self.view_tx.send_modify(|view| {
-                // A search the reader stopped keeps the totals it had counted.
+                // Retain provisional totals when the user cancels the current revision.
                 let live_summary = view.live_summary.take().filter(|summary| {
                     coordinator.current_attempt().is_some_and(|attempt| {
                         attempt.revision == summary.revision
@@ -1134,8 +1112,7 @@ mod tests {
     use lingrep_core::testing::execution::execute_fixture;
     use lingrep_core::token_match::TokenInfo;
 
-    /// A minimal `CorpusSlot` for tests that need one only to admit an entry,
-    /// not to exercise a particular corpus's content.
+    /// Minimal `CorpusSlot` for tests that only admit a registry entry.
     fn test_slot() -> CorpusSlot {
         let context = Arc::new(crate::server_context::ServerContext::new("/tmp/dict").unwrap());
         let runtime = Arc::new(CorpusRuntime::new(context, "unused-corpus").unwrap());
@@ -1578,11 +1555,11 @@ mod tests {
             worker.abort();
             assert!(matches!(worker.await, Err(error) if error.is_cancelled()));
         }
-        let refused = registry.pattern_task(|| ()).await;
+        let rejected = registry.pattern_task(|| ()).await;
         for release in releases {
             release.send(()).unwrap();
         }
-        assert!(matches!(refused, Err(PatternTaskError::Busy)));
+        assert!(matches!(rejected, Err(PatternTaskError::Busy)));
         let all = tokio::time::timeout(
             Duration::from_secs(10),
             registry
@@ -1841,7 +1818,7 @@ mod tests {
     }
 
     #[test]
-    fn cli_arguments_name_the_artifact_clause_and_non_catalog_overlaps() {
+    fn cli_arguments_include_the_artifact_clause_and_non_catalog_overlaps() {
         let (_dir, ready) = tiny_ready_corpus(1);
         for (clause, overlaps, expected) in [
             (
@@ -2043,9 +2020,6 @@ mod tests {
         assert!(actual > limit);
     }
 
-    /// A corpus whose second sentence cannot be materialized under the
-    /// default resident bound must not fail the run: the sentence is omitted
-    /// and the completed scan carries the omission summary for the banner.
     #[test]
     fn run_scan_blocking_omits_oversized_sentences_and_reports_them() {
         let token = TokenInfo::default().with_lemma("x".repeat(600_000));
@@ -2061,12 +2035,7 @@ mod tests {
         ];
         let (_dir, ready) = crate::corpus_runtime::test_ready_corpus(sentences);
         let (progress_tx, _rx) = watch::channel(None::<ScanProgress>);
-        // Demand the fat attribute: an empty projection would never
-        // materialize it, so the resident bound would never trip (projection-
-        // based admission, per workbench_projection_enforces_projected_residency).
         let (outcome, sink, omissions) = run_scan_blocking(
-            // Match any nonempty lemma. The third (default) sentence has no
-            // lemma at all, so only the two small sentences can match.
             &ready,
             crate::patterns::compile_web_pattern("p := ^ [lemma~/.+/]+ $.").unwrap(),
             5,
@@ -2076,8 +2045,6 @@ mod tests {
         )
         .expect("the oversized sentence is omitted, not fatal");
         assert!(matches!(outcome, RunOutcome::Completed(_)));
-        // Only sentence 0 matches (both its tokens carry the demanded lemma);
-        // sentence 1 is omitted for residency, sentence 2 has no lemma.
         assert_eq!(sink.patterns()[0].exact_total, 1);
         let omissions = omissions.expect("completion reports the omissions");
         assert_eq!(omissions.count, 1);
@@ -2086,8 +2053,6 @@ mod tests {
         assert!(omissions.first_source_name.is_some());
     }
 
-    /// The completed status projects the omission summary into a banner the
-    /// user sees with the results.
     #[test]
     fn completed_status_carries_the_omission_banner() {
         let workbench = WorkbenchId::new("wb");
@@ -2123,8 +2088,6 @@ mod tests {
         );
     }
 
-    /// A completed count check must not invalidate the run for omitted
-    /// sentences: matched + omitted equals the artifact's sentence total.
     #[test]
     fn resolve_scan_counts_omitted_sentences_toward_completion_integrity() {
         let sink = completed_sink(6);
@@ -2178,9 +2141,7 @@ mod tests {
         assert!(matches!(resolution.event, CoordinatorEvent::Failed { .. }));
     }
 
-    /// A section state over an empty vocabulary: always admitted, so the sweep
-    /// runs and every sentence lands in the `None` slot. Used where the test is
-    /// about something other than sections but the gates still apply.
+    /// Empty-vocabulary section scan state for tests unrelated to section counts.
     fn no_sections() -> SectionScanState {
         SectionScanState::Building(Box::new(
             crate::section_tally::build(
@@ -2204,8 +2165,7 @@ mod tests {
         }
     }
 
-    /// A sink that observed `sentences` published sentences and was finalized,
-    /// so only the property under test can fail a gate.
+    /// Sink populated with `sentences` observed empty sentences.
     fn test_sink(sentences: u64) -> SnapshotSink {
         let mut sink =
             SnapshotSink::new(5, vec![("p".to_string(), Box::default())], no_sections()).unwrap();
@@ -2243,10 +2203,8 @@ mod tests {
         }
     }
 
-    /// The control for the gate tests below: same shape, agreeing counts, so a
-    /// `Failed` elsewhere can only come from the disagreement under test.
     #[test]
-    fn a_finalized_sink_whose_count_agrees_publishes() {
+    fn a_finalized_sink_with_matching_count_publishes() {
         let mut sink = test_sink(1);
         sink.finish().unwrap();
         let resolution = resolve_scan(
@@ -2268,14 +2226,11 @@ mod tests {
     }
 
     #[test]
-    fn a_sentence_count_disagreement_fails_publication() {
+    fn a_sentence_count_mismatch_fails_publication() {
         let mut sink = test_sink(1);
-        // Finalize first. Without this the `finalized_sections.is_none()` guard
-        // would fail the scan for the wrong reason, and deleting the
-        // sentence-count guard would leave this test green.
+        // Finalize first so the test isolates the sentence-count check.
         sink.finish().unwrap();
         assert!(sink.finalized_sections().is_some());
-        // The sink saw one sentence; the report claims two.
         let resolution = resolve_scan(
             ScanTaskResult::Finished(Ok((
                 RunOutcome::Completed(completion_report(2)),
@@ -2316,8 +2271,6 @@ mod tests {
 
     #[test]
     fn an_unfinalized_sink_never_publishes() {
-        // The lifecycle guard in its own test, so it is not doing the
-        // sentence-count guard's work in the tests above.
         let resolution = resolve_scan(
             ScanTaskResult::Finished(Ok((
                 RunOutcome::Completed(completion_report(1)),
@@ -2333,10 +2286,8 @@ mod tests {
         assert!(matches!(resolution.event, CoordinatorEvent::Failed { .. }));
     }
 
-    /// Sections reach the published snapshot, so the panel reads exact counts
-    /// rather than recomputing them from the retained refs.
     #[test]
-    fn a_published_snapshot_carries_its_section_tally() {
+    fn a_published_snapshot_carries_its_section_counts() {
         let mut sink = test_sink(2);
         sink.finish().unwrap();
         let resolution = resolve_scan(
@@ -2358,7 +2309,6 @@ mod tests {
         let SectionAvailability::Available(tally) = &snapshot.sections else {
             panic!("an empty vocabulary is admitted");
         };
-        // One slot, `None`, holding both published sentences.
         assert_eq!(tally.slots().len(), 1);
         assert_eq!(tally.universe(0), 2);
     }
@@ -2422,8 +2372,8 @@ mod tests {
         .unwrap();
         let full = run_full_scan_for_test(&ready, source);
 
-        // RunOutcome equality includes policy_stats.records_unkeyed. Do not narrow
-        // this comparison: it makes the policy-only Norm demand observable.
+        // Assert full RunOutcome equality so policy-only Norm demand is checked
+        // via policy_stats.records_unkeyed.
         assert_eq!(projected.0, full.0);
         assert_eq!(projected.1.refs(), full.1.refs());
         assert_eq!(projected.1.patterns(), full.1.patterns());
@@ -2434,9 +2384,6 @@ mod tests {
         assert_eq!(report.policy_stats.records_unkeyed, 0);
     }
 
-    /// Compilation moved out of the blocking scan and into `prepare_scan`,
-    /// because admission needs the pattern count before a producer may start.
-    /// The user-facing mapping is unchanged and is asserted where it now lives.
     #[tokio::test(flavor = "multi_thread")]
     async fn prepare_scan_maps_a_compile_error_to_a_compile_failure() {
         let (_dir, ready) = tiny_ready_corpus(1);
@@ -2458,8 +2405,6 @@ mod tests {
         assert_eq!(failure.category, ErrorCategory::Compile);
     }
 
-    /// A corpus with no section labels is admitted — an empty vocabulary always
-    /// fits — so the sweep runs and the producer is started and joins.
     #[tokio::test(flavor = "multi_thread")]
     async fn prepare_scan_admits_a_corpus_without_sections() {
         let (_dir, ready) = tiny_ready_corpus(1);
@@ -3104,7 +3049,6 @@ mod tests {
         let mut state = RevisionCoordinatorState::default();
         let revision = RevisionId(1);
 
-        // Corpus still building → the attempt starts as WaitingForCorpus.
         assert!(state.accept(
             revision,
             "p := [upos=NOUN].".into(),
@@ -3116,7 +3060,6 @@ mod tests {
             AttemptPhase::WaitingForCorpus
         );
 
-        // Scheduler order: WaitingForCorpus -> Queued -> Running.
         assert!(state.mark_queued(revision));
         assert_eq!(state.current_attempt().unwrap().phase, AttemptPhase::Queued);
         assert!(state.mark_running(revision));

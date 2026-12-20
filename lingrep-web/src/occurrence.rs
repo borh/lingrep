@@ -1,5 +1,5 @@
-//! The words an occurrence binds, which identify it across a frequency line
-//! and a question run over the same analysis.
+//! Token spans bound by a match occurrence, used to identify it across
+//! frequency lines and question runs over the same analysis.
 
 use std::ops::Range;
 
@@ -66,7 +66,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn roles_name_captures_graph_words_and_edge_endpoints_once_each() {
+    fn roles_collects_captures_graph_words_and_edge_endpoints_once_each() {
         let graph = [
             GraphBinding::Node {
                 name: "v".into(),

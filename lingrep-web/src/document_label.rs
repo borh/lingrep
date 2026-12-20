@@ -9,8 +9,8 @@ pub(crate) fn basename(source_name: &str) -> String {
         .map_or_else(|| "(unknown source)".to_owned(), str::to_owned)
 }
 
-/// `title`, or when it is empty the source file name without a corpus
-/// extension, as the question page's `documentTitle` names a row.
+/// Returns `title`, or when empty, the source file name without a corpus
+/// extension, matching the question page's `documentTitle`.
 pub(crate) fn document_title(title: String, source_name: &str) -> String {
     if !title.is_empty() {
         return title;

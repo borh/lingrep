@@ -1,10 +1,8 @@
-//! Pure sample-text analysis over `CompiledCatalog`.
+//! Sample-text analysis over `CompiledCatalog`.
 //!
-//! `analyze_tokens` is the unit-testable core: it takes pre-tokenized lines
-//! and never touches a tokenizer. `analyze_sample` is a thin wrapper that
-//! tokenizes sample text and delegates. Projection failures (rendering a
-//! token or capture inspection fragment) propagate as `SampleAnalysis::Failed`
-//! rather than being swallowed into an empty result.
+//! `analyze_tokens` runs over pre-tokenized lines without invoking a tokenizer;
+//! `analyze_sample` tokenizes text and delegates. Rendering and projection
+//! failures return `SampleAnalysis::Failed`.
 
 use askama::Template;
 
@@ -71,9 +69,9 @@ pub struct MatchView {
     /// The pattern element that consumed each token, in token order. `None`
     /// when the explanation pass has no derivation of this match.
     pub consumed: Option<Vec<ConsumedRow>>,
-    /// The classes the catalog assigns to the reported match.
+    /// Classes assigned by the catalog to the reported match.
     pub classes: Box<[String]>,
-    /// The edit that adds this match's sentence to the definition's `examples`.
+    /// Edit that inserts this match's sentence into the definition's `examples`.
     pub add_example: Option<ClaimInsert>,
 }
 
@@ -85,7 +83,7 @@ pub struct ConsumedRow {
     pub orth: String,
     /// The token element's source text.
     pub element: String,
-    /// Source text of each reference the element was reached through,
+    /// Source text of each reference through which the element was reached,
     /// outermost first.
     pub via: Vec<String>,
     pub tests: Vec<lingrep_core::fsm::AttributeTestOutcome>,
@@ -187,8 +185,8 @@ pub fn sample_capture_view(
 }
 
 /// Result of analyzing sample text (or pre-tokenized lines) against a lingrep patterns
-/// pattern source. Projection failures surface as `Failed`, never as a
-/// silently-empty `Matched`.
+/// pattern source. Projection failures surface as `Failed`, never as an empty
+/// `Matched`.
 #[derive(Debug, Clone)]
 pub enum SampleAnalysis {
     /// The matcher saw a candidate on at least one sentence.
@@ -223,14 +221,8 @@ struct LineAnalysis {
     candidates: Box<[lingrep_core::fsm::ExplainedMatch]>,
 }
 
-// The error is `SampleAnalysisError` rather than `askama::Error` because two
-// independent operations can fail here, and only one is rendering: a
-// declared admission anchor the catalog cannot resolve stops the seam before
-// any view is built. Reporting that as "Rendering failed" would name the wrong
-// stage, and reporting it as an empty match list would show the researcher a
-// sample that matched nothing.
-/// `line` holds the tokens as displayed, `sequence` the same tokens as the
-/// matcher read them, and `explanation` what the matcher found on `sequence`.
+/// Builds the display view and candidate set for one sentence from its
+/// display tokens `line`, matcher sequence `sequence`, and `explanation`.
 fn build_line_analysis<S: lingrep_core::token_match::TokenSequence + ?Sized>(
     line: &[TokenInfo],
     sequence: &S,
@@ -257,7 +249,7 @@ fn build_line_analysis<S: lingrep_core::token_match::TokenSequence + ?Sized>(
             .enumerate()
             .map(|(i, t)| TokenView::from_token_info(t, base_index + m.start + i))
             .collect::<Result<_, _>>()
-            .map_err(rendering_failed)?; // propagate, do NOT unwrap_or_default
+            .map_err(rendering_failed)?;
         let utf16 = |byte: usize| {
             pattern_source
                 .get(..byte)
@@ -313,7 +305,7 @@ fn build_line_analysis<S: lingrep_core::token_match::TokenSequence + ?Sized>(
                 .collect::<Vec<_>>()
                 .join(" ");
         }
-        let capture_view = sample_capture_view(line, m, 0).map_err(rendering_failed)?; // propagate
+        let capture_view = sample_capture_view(line, m, 0).map_err(rendering_failed)?;
         out.push(MatchView {
             render_index: render_offset + out.len(),
             pattern_name: m.pattern.to_string(),
@@ -334,8 +326,8 @@ fn build_line_analysis<S: lingrep_core::token_match::TokenSequence + ?Sized>(
         .map(|(index, token)| TokenView::from_token_info(token, base_index + index))
         .collect::<Result<Vec<_>, _>>()
         .map_err(rendering_failed)?;
-    // One projection pass feeds both the raw constellation and the published
-    // composition; they must not be derived from two different explanations.
+    // Derive both the raw constellation and published composition from one
+    // explanation pass.
     let analysis = project_sentence_patterns(matcher, &explanation, line, 0);
     for reported in &mut out {
         if let Some(alternative) = analysis
@@ -427,9 +419,8 @@ fn analyze_sequences<S: TokenSequence>(
                 },
             )]),
         };
-        // The editor needs both raw candidates and what policy publishes. The
-        // matcher owns that one policy application so this view cannot drift
-        // from normal publication behavior.
+        // Compute raw candidates and published matches in one policy pass so
+        // inspection stays consistent with normal publication.
         let explanation = match matcher.try_explain_sentence_in_context(line, &context) {
             Ok(explanation) => explanation,
             Err(error) => {
@@ -505,7 +496,7 @@ fn surface_text(tokens: &[TokenInfo]) -> String {
 pub struct WhyNot {
     pub definition: String,
     pub outcome: WhyNotOutcome,
-    /// Start positions the explanation pass attempted.
+    /// Start positions attempted by the explanation pass.
     pub starts_tried: usize,
     /// The explanation pass reached its step limit.
     pub truncated: bool,
@@ -731,7 +722,7 @@ fn why_not_over<S: lingrep_core::token_match::TokenSequence + ?Sized>(
     })
 }
 
-/// A referenced attribute the sample's tokenizer does not supply.
+/// A referenced attribute that the sample's tokenizer does not supply.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnavailableAttribute {
     pub attribute: String,
@@ -791,8 +782,7 @@ pub struct ClaimBudget {
 }
 
 impl ClaimBudget {
-    /// The budget of a sample request. The largest tracked catalog declares
-    /// 116 claims and its relaxations take milliseconds.
+    /// Default claim verification budget for a sample request.
     pub const REQUEST: Self = Self {
         claims: 256,
         relaxation: std::time::Duration::from_secs(2),
@@ -823,7 +813,7 @@ pub struct ClaimFailure {
     pub definition: String,
     pub example: String,
     pub kind: ClaimFailureKind,
-    /// For an example the definition does not match or publish.
+    /// Explanation for an example that the definition neither matched nor published.
     pub why_not: Option<WhyNot>,
 }
 
@@ -1229,12 +1219,12 @@ pub(crate) fn analyze_sample_for(
     }
 }
 
-/// A corpus sentence explained with its stored analysis: the catalog is bound
-/// to the corpus's token schema and reads the stored tokens, including the
-/// attributes the sample tokenizer cannot supply.
+/// Explains a corpus sentence using its stored analysis: the catalog binds to
+/// the corpus's token schema and reads the stored tokens, including attributes
+/// that the sample tokenizer cannot supply.
 ///
-/// The catalog's examples and counterexamples are not checked, because the
-/// corpus's analyzer is not available to analyze them.
+/// The catalog's examples and counterexamples are not checked because the
+/// corpus's analyzer is unavailable to tokenize them.
 pub fn analyze_stored_sentence(
     pattern_source: &str,
     schema: &TokenSchema,
@@ -1403,7 +1393,7 @@ pub(crate) fn analyze_stored_with(
     }
 }
 
-/// The stored token at `index` as the sample view displays one.
+/// Projects the stored token at `index` into a display [`TokenInfo`].
 fn stored_token(
     schema: &TokenSchema,
     sentence: &lingrep_core::token_match::BoundTokenSentence,

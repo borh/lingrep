@@ -106,7 +106,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn help_examples_tag_their_japanese_source_for_the_browser() {
+    async fn help_page_tags_japanese_example_source_for_the_browser() {
         let Html(html) = help_page().await;
 
         assert!(

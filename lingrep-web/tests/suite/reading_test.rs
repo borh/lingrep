@@ -632,7 +632,7 @@ async fn search_scope_includes_before_matching_and_keeps_revision_totals_consist
         if offset == 0 {
             let sections = match &snapshot.sections {
                 lingrep_web::section_tally::SectionAvailability::Available(sections) => sections,
-                _ => panic!("section tally unavailable"),
+                _ => panic!("section counts unavailable"),
             };
             let abstract_slot = sections.slots().iter().position(|slot| matches!(slot, lingrep_web::section_tally::SectionSlot::Label(label) if label == "abstract")).unwrap();
             assert_eq!(sections.universe(abstract_slot), 1);
@@ -767,8 +767,6 @@ async fn search_scope_includes_before_matching_and_keeps_revision_totals_consist
     }
 }
 
-/// A store serving one Markdown document as the default corpus with its
-/// reading sidecar bound, after a completed revision of `hit := HIT.`.
 async fn sidecar_fixture(text: &str) -> Fixture {
     let markdown = crate::v6_support::markdown_fixture(&[("a.md", text)]).await;
     let sidecars = lingrep_web::document_reader::ReadingSidecars::bind(
@@ -813,7 +811,6 @@ async fn fetch(fixture: &Fixture, path: &str) -> (StatusCode, String) {
     (status, String::from_utf8(bytes.to_vec()).unwrap())
 }
 
-/// The `hx-get` address of the element of `html` that carries `marker`.
 fn control(html: &str, marker: &str) -> String {
     let at = html
         .find(marker)
@@ -851,7 +848,6 @@ async fn a_bound_sidecar_renders_the_document_scope_and_leaves_the_paragraph_sco
     assert!(!document.contains("data-reader-scoped"), "{document}");
     assert_eq!(control(&document, "data-reading-selected"), opened);
 
-    // The scope controls switch to the paragraph and back to the document.
     let paragraph_url = control(&document, "data-reading-scope=\"paragraph\"");
     assert_eq!(paragraph_url, "api/hit-context/reading/1/0/0/paragraph");
     let (status, paragraph) = fetch(&f, &paragraph_url).await;

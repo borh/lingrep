@@ -21,10 +21,6 @@ struct Served {
     _dictionary: lingrep_core::testing::MiniDictionary,
 }
 
-/// Serves one sentence, `NHK news`, whose tokens carry no character offsets,
-/// with a table that counts `word` under each token. `pair_entry` adds a
-/// two-token `pair` entry, which `ling summarize --write-table` cannot write:
-/// it fails with `missing_surface_offsets` and leaves no table.
 async fn serve(pair_entry: bool) -> Served {
     let artifact = support::build_artifact(vec![(
         "doc.md",

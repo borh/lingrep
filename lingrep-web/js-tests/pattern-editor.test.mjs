@@ -79,8 +79,6 @@ test("selection mapping preserves UTF-16 positions around Japanese text", () => 
   );
 });
 
-// Reference for the position index: the exact walk the index replaces,
-// computed with real UTF-8 encoding of every code point.
 function referenceByteToUtf16(source, byteOffset) {
   let bytes = 0;
   let utf16 = 0;
@@ -112,7 +110,6 @@ test("position index matches the reference walk at every byte offset", () => {
   assert.equal(utf8RangeToUtf16(source, { start: 0, end: total + 1 }), null);
 });
 
-// Completion contexts. `cursor` marks the cursor position with `|`.
 function contextAt(source) {
   const pos = source.indexOf("|");
   return patternCompletionContext(source.slice(0, pos) + source.slice(pos + 1), pos);
@@ -150,7 +147,6 @@ test("upos and dep.rel values complete and hover with the names in the shared la
   assert.equal(relations.find((option) => option.label === "dobj").info, "Direct object · ClearNLP");
   assert.equal(hoverAt("p := [upos=VE|RB].").detail, "Verb (動詞)");
   assert.equal(hoverAt("p := [dep.rel=ob|j].").detail, "Object");
-  // Other attributes are free-form: no completion noise.
   assert.equal(contextAt("verb := [lemma=食|").kind, "none");
 });
 
@@ -169,9 +165,6 @@ test("definition references complete after @", () => {
   assert.equal(options[0].info, "fragment (emits nothing)");
 });
 
-// `@` reaches a set as well as a fragment and a pattern, so the two places
-// that describe a reference must tell all three apart. A binary test called a
-// set "pattern (emits matches)", which is exactly backwards.
 test("a set is described as itself, not as a pattern", () => {
   const source = "set CONTENT := {動詞, 助動詞}.\npattern p := [unidic.pos1 in @C|";
   const context = contextAt(source);
@@ -369,19 +362,12 @@ test("top-level and metadata contexts are distinguished", () => {
   const top = patternCompletionOptions(contextAt("|"));
   assert.ok(top.some((option) => option.label === "pattern"));
   assert.ok(top.some((option) => option.label === "preceded_by"));
-  // Metadata keys live inside `defaults` and `schema`, and the block ends at
-  // `end`. The retired `metadata … begin … end` block is gone, so a document
-  // spelling it gets no key completion — it does not parse either.
   assert.equal(contextAt("defaults\n  stat|").kind, "metadata-key");
   assert.equal(contextAt("schema\n  pattern lay|").kind, "metadata-key");
   assert.equal(contextAt("defaults\n  status: \"x\"\nend\nfrag|").kind, "top-level");
   assert.equal(contextAt("metadata\n  cat|").kind, "top-level");
 });
 
-// The editor's own keyword list is a syntax claim, and an author reaches for
-// completion precisely when they are unsure. Offering a construct the compiler
-// refuses — or omitting one it requires — is how the editor teaches a syntax
-// the compiler does not have.
 test("top-level completion offers every current declaration and no retired one", () => {
   const labels = patternCompletionOptions(contextAt("|")).map((option) => option.label);
   for (const declaration of ["pattern", "fragment", "set", "defaults", "schema", "policy"]) {
@@ -390,7 +376,6 @@ test("top-level completion offers every current declaration and no retired one",
   for (const retired of ["metadata", "begin"]) {
     assert.ok(!labels.includes(retired), `${retired} is not offered`);
   }
-  // Nothing may insert text the current grammar rejects.
   for (const option of patternCompletionOptions(contextAt("|"))) {
     assert.ok(
       !/\bbegin\b/.test(option.template ?? ""),
@@ -412,7 +397,6 @@ test("definition extraction handles Japanese names and dedupes", () => {
   );
 });
 
-// Hover documentation. `|` marks the hover position.
 function hoverAt(source) {
   const pos = source.indexOf("|");
   return patternHoverInfo(source.slice(0, pos) + source.slice(pos + 1), pos);
@@ -438,7 +422,6 @@ test("hover documents upos= and by= values", () => {
   assert.match(formHover.detail, /surface forms/);
   const byHover = hoverAt("p := (?<u> [upos=ADV]) same_as($u, b|y=text).");
   assert.equal(byHover.title, "by=");
-  // Free-form values and unknown tags stay quiet.
   assert.equal(hoverAt("verb := [lemma=食|べる]."), null);
   assert.equal(hoverAt("verb := [upos=NO|TAG]."), null);
 });
@@ -467,7 +450,6 @@ test("hover documents keywords and calls, but not definition names or comments",
   assert.equal(hoverAt("p := [upos=VERB] | ."), null);
 });
 
-// Signature help. `|` marks the cursor position.
 function signatureAt(source) {
   const pos = source.indexOf("|");
   return patternSignatureContext(source.slice(0, pos) + source.slice(pos + 1), pos);
@@ -481,7 +463,6 @@ test("signature help tracks the active same_as argument", () => {
   const second = signatureAt("p := (?<unit> [upos=ADV]) same_as($unit, |");
   assert.equal(second.argIndex, 1);
   assert.equal(second.signature.params[1].label, "by=text");
-  // Extra commas clamp to the last parameter instead of overflowing.
   assert.equal(signatureAt("p := same_as($a, by=text, stray|").argIndex, 1);
 });
 
@@ -489,7 +470,6 @@ test("signature help ignores completed, nested, and non-signature calls", () => 
   assert.equal(signatureAt("p := same_as($u, by=orth)|."), null);
   assert.equal(signatureAt("p := followed_by([pos=NOUN]|"), null);
   assert.equal(signatureAt("p := [pos=VERB]|"), null);
-  // A nested same_as still wins while its own argument list is open.
   const nested = signatureAt("p := followed_by(same_as($u, |");
   assert.equal(nested.name, "same_as");
   assert.equal(nested.argIndex, 1);
@@ -498,7 +478,6 @@ test("signature help ignores completed, nested, and non-signature calls", () => 
 test("signature help skips comments and regex literals", () => {
   assert.equal(signatureAt("# same_as($x, \np := a|"), null);
   assert.equal(signatureAt("x := [orth=/a(b,/]|"), null);
-  // A comment after the open paren does not close the call.
   const afterComment = signatureAt("p := same_as($u, # note\n |");
   assert.equal(afterComment.argIndex, 1);
 });
@@ -512,13 +491,10 @@ test("stats summary reads as prose, and is absent without stats", () => {
     statsSummary({ definitions: 1, references: 0, depth: 1, expressions: 2, nfa_states: 3, transitions: 4 }),
     "1 definition, 0 references",
   );
-  // A stubbed or older server sends `valid` with no stats; that must not throw.
   assert.equal(statsSummary(undefined), null);
   assert.equal(statsSummary(null), null);
 });
 
-// The bug being fixed is that diagnostics on the VALID path were discarded.
-// These assertions fail against any implementation that keeps discarding them.
 const validWithWarning = () => ({
   status: "valid",
   stats: { definitions: 2, expressions: 2, references: 0, depth: 1, nfa_states: 3, transitions: 4 },
@@ -562,7 +538,7 @@ test("an error keeps error severity, and an unknown severity is treated as one",
     { code: "Mystery", severity: "catastrophe", message: "?",
       location: { byte_range: { start: 0, end: 1 } } },
   ]);
-  assert.equal(unknown.severity, "error", "an unrecognised severity must stay loud");
+  assert.equal(unknown.severity, "error", "an unrecognized severity must remain an error");
 });
 
 test("the status line reports warnings alongside the stats", () => {
@@ -579,7 +555,6 @@ test("the status line reports warnings alongside the stats", () => {
     checkStatusLine(clean, [{ summary: "“VREB” is not a Universal POS tag, so this test matches no token." }]),
     "Pattern is valid, 1 warning. “VREB” is not a Universal POS tag, so this test matches no token.",
   );
-  // The browser fixture stubs a bare `{"status":"valid"}`; it must degrade.
   assert.equal(checkStatusLine({ status: "valid" }), "Pattern is valid.");
   assert.equal(checkStatusLine({ status: "invalid" }), null);
 });
@@ -641,9 +616,6 @@ test("the symbol under the cursor is found at either end, and on the @", () => {
   assert.equal(symbolAtPosition(index, 20), null);
 });
 
-// A duplicate definition is a compile error, but the editor is in that state
-// every time a declaration is being copied or renamed. Both declarations must
-// stay addressable.
 test("every declaration of a duplicated name is recognised by the cursor", () => {
   const index = patternNavigationIndex([
     capture("kind", "fragment", 0),
@@ -652,9 +624,7 @@ test("every declaration of a duplicated name is recognised by the cursor", () =>
     ...referenceAt("F", 40),
   ]);
 
-  // The first declaration is the canonical jump target.
   assert.deepEqual(index.definitions.get("F"), { from: 9, to: 10, kind: "fragment" });
-  // Both are addressable from the cursor.
   assert.deepEqual(symbolAtPosition(index, 9), { name: "F", role: "definition" });
   assert.deepEqual(symbolAtPosition(index, 26), { name: "F", role: "definition" });
   assert.deepEqual(
@@ -708,19 +678,15 @@ test("reference cycling wraps and starts from the definition", () => {
   assert.deepEqual(navigationTarget(index, 32, "previous"), { from: 40, to: 41, message: "Reference 2 of 2." });
 });
 
-test("navigation says so rather than moving when there is nowhere to go", () => {
+test("navigation reports a status message without moving when no target exists", () => {
   const index = navIndex();
-  // Cursor on nothing.
   assert.deepEqual(navigationTarget(index, 20, "definition"), { message: "No definition or reference here." });
-  // A reference whose definition is absent — the compiler would reject this,
-  // but the editor sees it constantly while typing.
   assert.deepEqual(navigationTarget(index, 50, "definition"), { message: "`ghost` is not defined in this document." });
-  // A definition nothing references.
   const lonely = patternNavigationIndex([capture("definition", "only", 0)]);
   assert.deepEqual(navigationTarget(lonely, 0, "next"), { message: "`only` has no references." });
 });
 
-test("a duplicated definition is reported rather than silently picking one", () => {
+test("a duplicated definition reports the duplication alongside the first jump target", () => {
   const index = patternNavigationIndex([
     capture("definition", "F", 9),
     capture("definition", "F", 26),
@@ -730,7 +696,7 @@ test("a duplicated definition is reported rather than silently picking one", () 
   assert.deepEqual(navigationTarget(index, 41, "definition"), {
     from: 9,
     to: 10,
-    message: "pattern F, 1 reference — 2 declarations, showing the first.",
+    message: "pattern F, 1 reference — 2 declarations; showing the first.",
   });
 });
 
@@ -833,7 +799,6 @@ test("a local syntax error names an unprefixed attribute outside the portable se
   for (const text of ["lemma=", " := [upos=", "unidic.cform~連用形", "猫"]) {
     assert.deepEqual(localSyntaxMessage(text), { key: "editor.diag_syntax_local", args: null }, text);
   }
-  // `=` for `:=` at the start of a definition is not a token test.
   for (const preceding of ["", "."]) {
     assert.deepEqual(localSyntaxMessage("verb = [upos=VERB].", preceding), { key: "editor.diag_syntax_local", args: null });
   }

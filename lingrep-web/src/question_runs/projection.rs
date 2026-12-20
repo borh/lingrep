@@ -1,5 +1,5 @@
 //! Projection of indexed occurrences and their documents into the JSON rows
-//! the question pages read.
+//! that the question pages read.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;

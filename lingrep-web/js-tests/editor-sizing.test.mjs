@@ -10,7 +10,6 @@ import {
 import { localize } from "../assets/i18n.js";
 
 test("editor height clamps between 4.5rem and 90vh", () => {
-  // The floor is the pinned band's four-line editor, not the ten-line default.
   assert.equal(parseEditorHeight("50", 1000, 16), 72);
   assert.equal(parseEditorHeight("100", 1000, 16), 100);
   assert.equal(parseEditorHeight("500", 1000, 16), 500);
@@ -26,8 +25,6 @@ test("expanded preference is strict", () => {
 });
 
 test("the expand toggle relabels its i18n span rather than replacing it", () => {
-  // Writing the button's own textContent deleted the translated span, so the
-  // label stopped being translated the first time it was pressed.
   const span = { attributes: {}, textContent: "Taller editor",
     setAttribute(name, value) { this.attributes[name] = value; },
     removeAttribute(name) { delete this.attributes[name]; } };

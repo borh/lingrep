@@ -40,8 +40,8 @@ impl ScopeFilter {
         self.included_sections.is_none() && self.include_unlabelled
     }
 
-    /// The filter as one `--where` clause, given every section label the
-    /// corpus records; `None` when every sentence is admitted.
+    /// Formats the filter as one `--where` clause given all section labels
+    /// recorded by the corpus; returns `None` when every sentence is admitted.
     ///
     /// # Errors
     ///
@@ -293,8 +293,8 @@ impl SearchScope {
         }
     }
 
-    /// The scope as one `--where` clause, given every section label the
-    /// corpus records; `None` when every sentence is admitted.
+    /// Formats the scope as one `--where` clause given all section labels
+    /// recorded by the corpus; returns `None` when every sentence is admitted.
     ///
     /// # Errors
     ///

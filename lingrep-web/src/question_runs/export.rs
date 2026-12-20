@@ -236,7 +236,7 @@ pub(super) async fn download(
 #[cfg(test)]
 mod tests {
     #[test]
-    fn an_exported_match_keeps_only_what_its_span_and_surface_do_not_already_say() {
+    fn an_exported_match_omits_redundant_context_indices_and_folded_text() {
         let mut row = serde_json::json!({
             "span": {"start": 2, "end": 3},
             "tokens": [{"index": 2, "attributes": {"surface": "猫", "text": "猫"}}],

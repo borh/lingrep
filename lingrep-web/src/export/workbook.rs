@@ -6,6 +6,7 @@ use crate::export::names::SheetNames;
 use crate::export::sink::PatternScan;
 use crate::export::text::{split_utf16, truncate_excel};
 
+// Excel cell character limit (32,767 UTF-16 code units).
 const EXCEL_CELL_LIMIT: usize = 32_767;
 
 #[derive(Clone, Copy, Default, serde::Deserialize)]
@@ -109,8 +110,6 @@ pub(crate) struct AboutMeta {
     pub pattern_source: String,
 }
 
-/// Every string cell goes through this so the writer — not the caller — owns the
-/// Excel-limit invariant.
 fn write_cell<'a>(
     sheet: &mut Worksheet,
     row: u32,
@@ -197,7 +196,6 @@ pub(crate) fn build_workbook(
             source = remaining;
         }
 
-        // per-pattern breakdown
         r += 1;
         for (i, h) in ["pattern", "sheet", "exact_matches", "exported_rows"]
             .into_iter()
@@ -481,17 +479,12 @@ mod tests {
         }
     }
 
-    // Measurement harness (ignored, not a correctness assertion): build a
-    // full-cap export so `/usr/bin/time -v` can capture the process peak RSS.
-    // Run: /usr/bin/time -v cargo test -p lingrep-web --lib --release \
-    //        measure_peak_rss_full_export -- --ignored --nocapture --exact
+    // Run under `/usr/bin/time -v` to measure peak RSS at full export capacity:
+    // `/usr/bin/time -v cargo test -p lingrep-web --lib --release measure_peak_rss_full_export -- --ignored --nocapture --exact`
     #[test]
     #[ignore = "measurement only; see docs/PERFORMANCE_REQUIREMENTS.md"]
     fn measure_peak_rss_full_export() {
-        const ROWS: usize = 100_000; // MAX_EXPORT_ROWS
-        // Worst case: every KWIC field at EXPORT_KWIC_CHAR_CAP (256 chars) of
-        // multibyte text — the memory ceiling the cap guarantees, far beyond
-        // any real whole-sentence context.
+        const ROWS: usize = 100_000;
         let left = "あ".repeat(256);
         let key = "い".repeat(256);
         let right = "う".repeat(256);

@@ -69,6 +69,6 @@
   <p><span data-i18n="sample.why_unexplained">No explanation is available:</span> <span lang="en">{{ reason }}</span></p>
 {% endmatch %}
 {% match item.add_counterexample %}{% when Some with (edit) %}<p><button type="button" class="btn btn-secondary btn-compact" data-claim-insert="counterexamples" data-claim-offset="{{ edit.offset }}" data-claim-text="{{ edit.text }}" data-claim-expects="{{ edit.expects }}"><span data-i18n="sample.add_counterexample">Add this sentence to the definition's counterexamples</span></button></p>{% when None %}{% endmatch %}
-{% if item.starts_tried > 0 %}<p class="why-not-note"><span data-i18n="sample.why_pass" data-i18n-args='{"starts": {{ item.starts_tried }}}'>From a separate explanation pass over the compiled pattern. Start positions tried: {{ item.starts_tried }}.</span>{% if item.truncated %} <span data-i18n="sample.why_truncated">It stopped at its step limit, so a later start position could have gone further.</span>{% endif %}</p>{% endif %}
+{% if item.starts_tried > 0 %}<p class="why-not-note"><span data-i18n="sample.why_pass" data-i18n-args='{"starts": {{ item.starts_tried }}}'>From a separate explanation pass over the compiled pattern. Start positions tried: {{ item.starts_tried }}.</span>{% if item.truncated %} <span data-i18n="sample.why_truncated">The explanation pass stopped at its step limit, so a later start position could have gone further.</span>{% endif %}</p>{% endif %}
 </div>
 {% endmacro %}

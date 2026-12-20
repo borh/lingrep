@@ -196,7 +196,7 @@ async fn subscribed_entry_is_pinned_and_new_id_is_rejected_when_full() {
     let a = WorkbenchId::new("a");
     run_to_terminal(&registry, &slot, &a, "verb := [upos=VERB].").await;
 
-    let _sub = registry.subscribe(&a).await.unwrap(); // pins `a` even though terminal
+    let _sub = registry.subscribe(&a).await.unwrap();
     let rejected = registry
         .accept_revision(
             WorkbenchId::new("b"),
@@ -224,7 +224,6 @@ async fn terminal_unsubscribed_entry_is_evicted_for_a_new_id() {
     let registry = CoordinatorRegistry::with_max_entries(5, NonZeroUsize::new(1).unwrap());
     let a = WorkbenchId::new("a");
     run_to_terminal(&registry, &slot, &a, "verb := [upos=VERB].").await;
-    // no subscriber held → a is terminal + unsubscribed + finished
 
     assert!(
         registry
@@ -545,9 +544,7 @@ async fn a_superseding_revision_starts_scanning_only_after_the_superseded_scan_e
         .accept_next_revision(workbench.clone(), &slot, "r1 := [text=食べる].".into())
         .await;
     let mut views = registry.subscribe(&workbench).await.unwrap();
-    // A scan cancelled between two pool jobs ends without the pool, and the
-    // superseding revision then starts at once. Supersede again until one
-    // cancellation reaches a scan that is waiting for the held pool.
+    // Retry superseding until cancellation catches a scan blocked on the held pool.
     let queued = 'held: {
         for next in 2..=6 {
             while views
@@ -903,8 +900,6 @@ async fn completed_snapshot_resolves_surface_and_kwic_lazily() {
     }
 }
 
-/// Two declared corpora sharing one registry, the shape B2 introduced and B3
-/// makes admission aware of.
 struct TwoCorpusHarness {
     _dir_a: tempfile::TempDir,
     _dir_b: tempfile::TempDir,
@@ -963,9 +958,6 @@ async fn two_corpus_registry_with_capacity(max_entries: usize) -> TwoCorpusHarne
     }
 }
 
-/// A workbench's corpus is fixed at admission. The id arrives in a
-/// client-controlled path, so this must be enforced rather than assumed from
-/// the fact that navigation mints a fresh id.
 #[tokio::test]
 async fn readmitting_a_workbench_under_a_different_corpus_is_a_conflict() {
     let harness = two_corpus_registry().await;
@@ -1022,8 +1014,6 @@ async fn readmitting_under_the_same_corpus_still_succeeds() {
     }
 }
 
-/// The global cap and its LRU are shared across corpora — the reason the
-/// registry stays singular.
 #[tokio::test]
 async fn the_entry_cap_is_global_across_corpora() {
     let harness = two_corpus_registry_with_capacity(1).await;
@@ -1042,15 +1032,9 @@ async fn the_entry_cap_is_global_across_corpora() {
         .await
         .unwrap();
 
-    // Hold a live subscription on `first` so its entry stays subscribed (and
-    // therefore non-evictable) across the second admission below. Without
-    // this, the first revision's background scan can reach terminal before
-    // the second admission takes the entries lock, making the first entry
-    // evictable and the second admission succeed — flaking the assertion for
-    // a timing reason that has nothing to do with corpora.
+    // Pin `first` with a subscriber so its background scan cannot complete and become evictable before the second admission.
     let _sub = harness.registry.subscribe(&first).await.unwrap();
 
-    // A different corpus does not get its own capacity.
     let second = WorkbenchId::random();
     let result = harness
         .registry

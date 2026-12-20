@@ -111,9 +111,6 @@ mod kwic_split_tests {
 
     #[test]
     fn kwic_orth_split_without_spans_spaces_adjacent_spaced_script_tokens() {
-        // tokens (idx 0..7): 前 DNA machine learning 解析 model 評価, match 2..5.
-        // Without source spans a space is guessed between two letters of a
-        // spaced script: DNA→machine, which ends `left`, and machine→learning.
         let tokens = vec![
             tok("前"),
             tok("DNA"),
@@ -158,31 +155,25 @@ mod kwic_split_tests {
     }
 
     fn none_tok() -> TokenInfo {
-        TokenInfo::default() // orth = None
+        TokenInfo::default()
     }
 
     #[test]
     fn degenerate_all_none_match_span_has_empty_display_text() {
-        // All-None degenerate record: matched tokens carry no orth.
         let tokens: Vec<TokenInfo> = vec![none_tok(), none_tok(), none_tok()];
         let span = 0..2;
         let (left, key, right) = kwic_orth_split(&tokens, span);
         assert_eq!((left.as_str(), key.as_str(), right.as_str()), ("", "", ""));
-        // The match is not hidden in a way that breaks the invariant: the key
-        // text is empty, but the match span offsets (and upstream detection)
-        // still mark it.
         assert_eq!(key, "", "all-None match span → empty key text");
     }
 
     #[test]
     fn degenerate_mixed_none_in_key_is_transparent() {
-        // [Some("a"), None, Some("b")] in the key field: the token without a
-        // text contributes nothing, and no space is guessed beside it.
         let t1 = TokenInfo::default().with_orth("a");
-        let t2 = TokenInfo::default(); // None
+        let t2 = TokenInfo::default();
         let t3 = TokenInfo::default().with_orth("b");
         let tokens = vec![t1, t2, t3];
-        let span = 0..3; // whole span is the key
+        let span = 0..3;
         let (left, key, right) = kwic_orth_split(&tokens, span);
         assert_eq!(key, "ab");
         assert_eq!((left.as_str(), right.as_str()), ("", ""));

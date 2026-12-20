@@ -106,7 +106,7 @@ impl<'a> ExportSink<'a> {
         if self.exported_rows >= self.max_rows || pattern.rows.len() >= self.max_rows_per_pattern {
             return;
         }
-        // Keep enough UTF-8 bytes for one extra character so truncate_cell
+        // Keep enough UTF-8 bytes for one extra character so `truncate_cell`
         // can distinguish an exact fit from a truncated value.
         let max_bytes = self.kwic_char_cap.saturating_add(1).saturating_mul(4);
         write_kwic(&mut self.kwic, sentence, span, max_bytes);
@@ -160,11 +160,9 @@ impl MatchSink for ExportSink<'_> {
                 self.record(ordinal, sentence, key, matched.start..matched.end);
             }
         }
-        // `max_rows` caps exported rows, not publication: a match past the cap
-        // still counts toward the exact totals this scan reports.
-        //
-        // The runner validates this count against the supplied slice; a derived
-        // compound is output built from these records, not one of them.
+        // Report `matches.len()` rather than exported rows or derived
+        // compounds: `execute_analyzed` validates `records_emitted` against
+        // `matches`, and matches past `max_rows` still count toward totals.
         Ok(SinkControl::Continue {
             records_emitted: matches.len(),
         })

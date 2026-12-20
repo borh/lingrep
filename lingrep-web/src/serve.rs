@@ -32,9 +32,8 @@ pub fn run(args: &Args) -> Result<(), ServeError> {
     run_with(args, os_signal_count, None)
 }
 
-/// As [`run`], but stops when `signals`, a count of termination signals the
-/// caller has received, is at least 1, including when it already is. It
-/// installs no signal handlers of its own.
+/// As [`run`], stopping when `signals` (the count of termination signals
+/// received by the caller) is at least 1. Installs no signal handlers.
 ///
 /// # Errors
 ///
@@ -119,7 +118,7 @@ fn block_on<F: Future>(future: F) -> std::io::Result<F::Output> {
     Ok(output)
 }
 
-/// The validated server configuration `args` declare.
+/// Builds and validates the server configuration declared by `args`.
 ///
 /// # Errors
 ///
@@ -317,13 +316,13 @@ fn os_signal_count() -> watch::Receiver<u32> {
     signals
 }
 
-/// The request state `args` and `config` declare, with the default corpus
-/// started and every `--count-table` and `--reading-sidecar` bound.
+/// Builds the request state declared by `args` and `config`, starting the
+/// default corpus and binding every `--count-table` and `--reading-sidecar`.
 ///
 /// # Errors
 ///
-/// A message naming the label file, count table, reading sidecar or corpus
-/// that stops startup.
+/// Returns an error identifying the label file, count table, reading sidecar,
+/// or corpus that prevented startup.
 pub async fn store(args: &Args, config: Config) -> Result<RequestStore, String> {
     let context = Arc::new(
         ServerContext::with_dictionary(config.dict_path.as_ref().map(PathBuf::from))

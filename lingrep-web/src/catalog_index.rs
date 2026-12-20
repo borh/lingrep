@@ -1,48 +1,32 @@
-//! Startup discovery of the tracked lingrep patterns catalogs.
+//! Startup discovery of lingrep pattern catalogs under an operator-supplied root.
 //!
-//! The set is fixed for the process, which is what lets request handling be a
-//! pure lookup against known keys: no browser-supplied string ever reaches the
-//! filesystem, because a request is answered by an exact lookup against the
-//! key set this module fixed at startup, rather than by resolving any
-//! caller-supplied path.
-//!
-//! That guarantee is about request handling, not about the discovery walk
-//! itself. The walk reads whatever the operator placed under the pattern
-//! root, including through file symlinks, so the root is trusted
-//! operator-controlled input, not something this module sandboxes against.
+//! Request handling performs exact lookups against the immutable startup key set
+//! and never resolves caller-supplied paths against the filesystem. Startup
+//! discovery follows file symlinks under the pattern root, which is trusted
+//! operator input.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use indexmap::IndexMap;
 
-/// Catalog file extension. Discovery is by extension rather than by a listed
-/// set of filenames, matching how the workspace's pin tests treat `patterns/`.
 const CATALOG_EXTENSION: &str = "lx";
 
-/// Bound on how deep the discovery walk descends, so a pathologically deep
-/// tree cannot hang startup. This does not guard against a directory-symlink
-/// cycle: `DirEntry::file_type()` does not follow symlinks, so a directory
-/// symlink is never classified `is_dir()` and is never descended into.
+/// Maximum directory recursion depth during startup discovery;
+/// `DirEntry::file_type()` does not follow directory symlinks.
 const MAX_DEPTH: usize = 8;
 
-/// The catalogs available to this process, keyed by path relative to the
-/// discovery root (`sf-experimental.lx`, `sub/other.lx`).
-///
-/// Immutable once built. Sources are read eagerly at startup — the tracked
-/// catalogs total ~111 KB — so serving one is an `IndexMap` lookup.
+/// Immutable map of catalog sources discovered at startup, keyed by
+/// slash-separated paths relative to the discovery root.
 #[derive(Debug, Default, Clone)]
 pub struct CatalogIndex {
     entries: IndexMap<String, Arc<str>>,
 }
 
 impl CatalogIndex {
-    /// Walk `root` for `*.lx` files and read each into memory, ordered by
-    /// relative path.
+    /// Recursively loads `*.lx` files under `root`, sorted by relative path.
     ///
-    /// Infallible: an unreadable or absent root yields an empty
-    /// index and a warning, because lingrep-web must start regardless of the
-    /// directory a relative default resolves against.
+    /// Logs a warning and returns an empty index if `root` is absent or unreadable.
     #[must_use]
     pub fn discover(root: &Path) -> Self {
         let mut found: Vec<(String, Arc<str>)> = Vec::new();
@@ -59,7 +43,7 @@ impl CatalogIndex {
         }
     }
 
-    /// Source for an exact key, or `None`. The only lookup handlers perform.
+    /// Returns the catalog source for an exact relative path key, or `None` if absent.
     #[must_use]
     pub fn get(&self, key: &str) -> Option<&Arc<str>> {
         self.entries.get(key)
@@ -90,7 +74,6 @@ fn collect(root: &Path, current: &Path, depth: usize, found: &mut Vec<(String, A
         return;
     }
     let Ok(listing) = std::fs::read_dir(current) else {
-        // Absent or unreadable: the caller degrades to an empty index.
         return;
     };
     for entry in listing.flatten() {
@@ -104,8 +87,7 @@ fn collect(root: &Path, current: &Path, depth: usize, found: &mut Vec<(String, A
             let Ok(relative) = path.strip_prefix(root) else {
                 continue;
             };
-            // Keys are always slash-separated so they are usable verbatim as
-            // URL path suffixes on every platform.
+            // Use forward slashes so keys work verbatim as URL path suffixes on every platform.
             let key = relative
                 .components()
                 .map(|component| component.as_os_str().to_string_lossy())
@@ -123,10 +105,7 @@ fn collect(root: &Path, current: &Path, depth: usize, found: &mut Vec<(String, A
     }
 }
 
-/// Discovery root implied by an explicit `--patterns` path.
-///
-/// A bare filename has an empty parent, which would never open; the current
-/// directory is the intended meaning.
+/// Returns the parent directory of `patterns`, or `.` when `patterns` has no parent component.
 #[must_use]
 pub fn default_root(patterns: &Path) -> PathBuf {
     match patterns.parent() {
@@ -158,8 +137,6 @@ mod tests {
         assert!(index.get("ignored.txt").is_none());
     }
 
-    /// Non-ASCII names stay admitted: a researcher-authored `パターン.lx` is
-    /// ordinary, and nothing in it is significant to a route pattern.
     #[test]
     fn non_ascii_keys_are_admitted() {
         let dir = tempfile::tempdir().unwrap();
@@ -195,8 +172,6 @@ mod tests {
         );
     }
 
-    /// A bare filename has no parent directory component; the root is the
-    /// current directory rather than an empty path, which would never open.
     #[test]
     fn default_root_of_a_bare_filename_is_the_current_directory() {
         assert_eq!(

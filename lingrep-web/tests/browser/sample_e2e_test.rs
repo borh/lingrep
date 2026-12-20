@@ -27,7 +27,6 @@ const SEED: &str = "seed := [upos=NOUN].\n";
 
 const HANDED: &str = "handed := [text=x].";
 
-/// A Sample draft edited from some other seed, as `pattern-editor.js` stores it.
 const SAVED_DRAFT: &str = r#"{"seed":"0:0","draft":"saved := [].\n"}"#;
 
 const GATEWAY_PAGE: &str =
@@ -282,7 +281,6 @@ async fn a_sample_sentence_becomes_an_example_and_a_counterexample_that_are_chec
             "a match bar and the counterexample action",
         )
         .await?;
-        // The example action belongs to a match and is shown with its detail.
         driver
             .execute("document.querySelector('button[data-sample-bar]').click()", vec![])
             .await?;
@@ -374,7 +372,6 @@ async fn the_theme_switch_overrides_the_system_theme_and_is_kept_across_pages()
             .await?;
         let dark = json!(["dark", "dark", "rgb(21, 23, 27)", "Switch to light theme", true]);
         observed(&driver, theme, dark.clone(), "the chosen theme").await?;
-        // The question page is a separate document with its own scripts.
         let sample = driver.window().await?;
         driver.switch_to_window(driver.new_tab().await?).await?;
         driver.goto(served.base.trim_end_matches("sample")).await?;
@@ -611,8 +608,6 @@ async fn the_editor_shows_the_diagram_of_the_definition_at_the_cursor() -> WebDr
     let pattern = "fragment N := [text=猫].\npattern p := @N [text=だ].\n";
     let place_cursor = "return import(new URL('assets/editor/pattern-editor.js', document.baseURI).href) \
         .then((editor) => { editor.selectSource(document.querySelector('#sample-pattern'), arguments[0]); return true; })";
-    // The definition named, whether the drawing spells out the fragment's
-    // test, and whether the panel is marked stale.
     let shows = |name: &str, fragment_body: bool, stale: bool| {
         format!(
             "const panel = document.querySelector('[data-pattern-diagram]'); \
@@ -882,8 +877,6 @@ async fn a_hit_opens_in_the_sample_debugger_with_stored_tokens_until_the_text_is
         let theme = "return document.documentElement.dataset.theme";
         let choice = driver.execute(theme, vec![]).await?.json().clone();
         let workbench = driver.window().await?;
-        // A modified click opens the link's own address in a new tab; no
-        // script on the Analysis tools page completes it.
         driver
             .action_chain()
             .key_down(crate::MOD)
@@ -1043,8 +1036,6 @@ async fn the_comparison_panel_posts_the_last_searched_and_the_edited_pattern() -
             )
             .await?;
         driver.execute(press, vec![]).await?;
-        // The test server has no `ling` binary beside it, so the run itself
-        // fails; the request and the swapped answer are what is checked.
         wait_for(
             &driver,
             "return !!document.querySelector('[data-compare-body] [data-compare-error]')",
@@ -1060,7 +1051,6 @@ async fn the_comparison_panel_posts_the_last_searched_and_the_edited_pattern() -
         )
         .await?;
 
-        // A one-sided occurrence of a comparison opens the reader on its sentence.
         driver
             .execute(
                 "document.querySelector('[data-compare-body]').innerHTML = \
@@ -1152,7 +1142,6 @@ async fn japanese_is_applied_to_stream_swaps_replaced_elements_and_attribute_slo
 
         driver
             .execute(
-                // Posted past the editor, which holds a pattern it has marked invalid.
                 "const form = document.querySelector('[data-corpus-search]'); \
                  htmx.ajax('POST', form.getAttribute('hx-post'), {target: '#search-status', swap: 'innerHTML', \
                  values: {pattern: 'p := [upos=VERB', corpus: form.querySelector('input[name=corpus]').value}});",
@@ -1540,7 +1529,7 @@ async fn workbench_checks_fragment_examples_and_jumps_to_the_checked_source() ->
                 vec![],
             )
             .await?;
-        wait_for(&driver, &format!("return {jump}?.disabled"), "stale jump refused").await?;
+        wait_for(&driver, &format!("return {jump}?.disabled"), "stale jump disabled").await?;
         observed(&driver, "return !document.querySelector('[data-sample-stale]').hidden", json!(true), "previous example labelled").await?;
         driver.execute("const text = document.querySelector('[data-inline-sample-text]'); text.value = ''; text.dispatchEvent(new Event('input', {bubbles:true}));", vec![]).await?;
         observed(&driver, "return document.querySelector('#inline-sample-results').childElementCount", json!(0), "clearing the sample clears results").await?;

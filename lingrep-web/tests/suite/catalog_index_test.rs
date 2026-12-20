@@ -10,7 +10,6 @@ use lingrep_web::catalog_index::CatalogIndex;
 use lingrep_web::{RequestStore, handlers::catalogs};
 use tower::ServiceExt;
 
-/// Build a router over a temp root containing one flat and one nested catalog.
 fn fixture() -> (tempfile::TempDir, Arc<CatalogIndex>) {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir(dir.path().join("sub")).unwrap();
@@ -40,10 +39,6 @@ async fn a_flat_catalog_is_served_as_plain_text() {
     assert_eq!(body, "flat := [].\n");
 }
 
-/// The route is a single catch-all rather than one literal path per key:
-/// discovery admits nested keys, and this must resolve through the real
-/// router (a percent-decoded capture matched against the index), not merely
-/// through an index lookup.
 #[tokio::test]
 async fn a_nested_catalog_resolves_through_the_router() {
     let (_dir, index) = fixture();
@@ -79,12 +74,6 @@ async fn an_empty_index_registers_no_routes() {
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
-/// The catch-all route accepts any path shape; safety comes entirely from the
-/// exact lookup against the index, not from what the router will register. This
-/// proves the whole namespace discovery admits — including bytes that are
-/// axum route-pattern syntax (`{`, `}`, `%`, `#`, `?`, `*`) and would have been
-/// unsafe to interpolate into a literal route — resolves correctly through the
-/// real router now that no key is ever interpolated into a route pattern.
 #[tokio::test]
 async fn every_admitted_name_shape_builds_a_router_and_resolves() {
     let dir = tempfile::tempdir().unwrap();
@@ -120,8 +109,6 @@ async fn every_admitted_name_shape_builds_a_router_and_resolves() {
     }
 }
 
-/// Percent-encode one path segment the way the browser will. Written out rather
-/// than pulled from a crate so the test has no new dependency.
 fn urlencoding_encode(segment: &str) -> String {
     let mut out = String::new();
     for byte in segment.as_bytes() {

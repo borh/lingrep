@@ -35,7 +35,7 @@ use crate::corpus_set::{CorpusName, CorpusSet};
 use crate::ling_invocation::LingInvocation;
 use crate::metadata_labels::KeyLabels;
 
-/// Rows a query returns when it names no limit.
+/// Default row limit when a query omits `limit`.
 pub const PAGE_ROWS: usize = 100;
 const MAX_PAGE_ROWS: usize = 1_000;
 const MAX_QUERY_ITEMS: usize = 100_000;
@@ -128,11 +128,11 @@ pub enum Unsupported {
     Syntax {
         message: String,
     },
-    /// The clause names `@section`; a count table holds counts per document.
+    /// The clause references `@section`; a count table stores counts per document.
     Section,
     /// The clause references sentence metadata or divisions.
     Sentence,
-    /// A condition names a key this corpus does not offer.
+    /// A condition references a metadata key absent from this corpus.
     UnknownKey {
         key: String,
     },
@@ -141,14 +141,13 @@ pub enum Unsupported {
         key: String,
         value: String,
     },
-    /// A condition does not fit its key's kind.
+    /// A condition does not match its key's kind.
     Shape {
         key: String,
     },
     /// The pattern has no entry with the given group.
     UnknownEntry,
-    /// An exact key predicate names a field the pattern's keys lack, or one
-    /// holding a list.
+    /// An exact key predicate references a field absent from the pattern's keys or holding a list.
     KeyField {
         message: String,
     },
@@ -204,9 +203,9 @@ pub struct Answer {
     pub works: u64,
     pub documents_admitted: u64,
     pub tokens_admitted: u64,
-    /// Entries with a nonzero count, or under exact key predicates those
-    /// they admit, and those the text filter keeps.
+    /// Nonzero entries admitted by exact key predicates (before text filtering).
     pub entries: u64,
+    /// Entries remaining after applying the text filter.
     pub matching: u64,
     /// For each condition that writes a predicate, the occurrences under
     /// every condition and under every condition except it.
@@ -237,8 +236,7 @@ pub enum QueryError {
     Table(#[from] CountTableError),
     #[error(transparent)]
     Metadata(#[from] std::io::Error),
-    /// An entry's lines that could not be matched, or that disagree with
-    /// the table's counts.
+    /// Entry lines that could not be matched or whose count differs from the table.
     #[error("{0}")]
     Lines(String),
 }
@@ -1153,9 +1151,8 @@ impl FrequencyPair {
         &self.patterns
     }
 
-    /// The definition the view opens on when the address names none: the
-    /// question page's default, the catalog's first definition that is not
-    /// a count of single tokens by a key, when the table counts it.
+    /// Default pattern opened when the URL omits one: the first non-count-only
+    /// catalog definition present in the table.
     #[must_use]
     pub fn default_pattern(&self) -> Option<&str> {
         self.default_pattern.as_deref()

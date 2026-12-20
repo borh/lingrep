@@ -261,14 +261,9 @@ export function nextTab(current: string, key: string) {
 }
 
 /**
- * Fetch one catalog's lingrep patterns source.
- *
- * The server route is a single catch-all that captures the remainder of the
- * path; `Path<String>` percent-decodes it, and the decoded string is looked
- * up as an exact key against the catalog index. So each path segment is
- * encoded individually (for non-ASCII and reserved characters) while the
- * separators stay real slashes, so the captured, decoded path matches the
- * stored key.
+ * Fetches one catalog's source by percent-encoding each path segment while
+ * preserving `/` separators so the server's catch-all `Path<String>` route
+ * decodes back to the exact catalog key.
  */
 export async function loadCatalog(key: string, fetchImpl = fetch) {
   const path = key.split("/").map(encodeURIComponent).join("/");
@@ -734,12 +729,7 @@ function initCatalogTab(root: Document, textarea: HTMLTextAreaElement) {
       return;
     }
     restoreSource(textarea, result.source);
-    // `anchorSource` is intentionally left alone here (unlike `restore()`
-    // below): a catalog load is not a saved query, and leaving the anchor at
-    // its prior value is what keeps `[data-query-edited]` visible after the
-    // load, which is the documented, tested behavior. Do not "fix" this.
-    // A load must still be visible, matching `restore()`: unfold a folded
-    // editor workspace (app.js listens for this) and move focus there.
+    // Leave `anchorSource` unchanged because a catalog load is not a saved query and keeps `[data-query-edited]` visible.
     document.dispatchEvent(new CustomEvent("lingrep-web:query-restored"));
     list.closest<HTMLDetailsElement>("[data-query-library]")!.open = false;
     focusEditor(textarea);
@@ -769,8 +759,7 @@ async function installLibrary(root: Document, panel: HTMLDetailsElement, form: H
   panel.addEventListener("toggle", () => {
     if (panel.open) panel.querySelector<HTMLElement>(".query-library-body")!.focus({ preventScroll: true });
   });
-  // The backdrop is drawn on the panel itself, so a click that lands on the
-  // panel and not inside its dialog is a click on the backdrop.
+  // Clicking the panel element itself hits its backdrop outside the dialog body.
   panel.addEventListener("click", (event) => {
     if (event.target === panel || (event.target as Element).closest("[data-query-close]")) closeLibrary();
   });
@@ -882,8 +871,7 @@ async function installLibrary(root: Document, panel: HTMLDetailsElement, form: H
     restorePanelFocus(focusRequest);
   }
 
-  // Attach at once so a request released while IndexedDB opens is queued, not
-  // silently omitted from Recent. Persistence remains off the request path.
+  // Attach before opening IndexedDB so submissions sent while storage opens are queued for Recent without blocking requests.
   form.addEventListener("htmx:beforeRequest", (event) => {
     if (event.detail?.elt !== form || form.hasAttribute("data-live-submitting")) return;
     const capture = captureSubmission({
@@ -897,12 +885,7 @@ async function installLibrary(root: Document, panel: HTMLDetailsElement, form: H
     renderEdited();
   });
 
-  // Catalogs are server-rendered and need no database, so this tab and its
-  // wiring are installed unconditionally, above the IndexedDB open below.
-  // Recent/Saved still depend on `store`, so their render() calls below are
-  // guarded on it being present; with no database, Catalogs still switches
-  // panels and loads an entry, while Recent/Saved show their existing
-  // unavailable-storage state instead of throwing.
+  // Initialize the server-rendered Catalogs tab before opening IndexedDB so it works when storage is unavailable.
   initCatalogTab(root, textarea);
 
   for (const tab of tabs) {
@@ -958,8 +941,6 @@ async function installLibrary(root: Document, panel: HTMLDetailsElement, form: H
     restoreSource(textarea, entry.source);
     anchorSource = entry.source;
     renderEdited();
-    // A restore must be visible: if the editor workspace is folded, unfold it
-    // (app.js owns folding and listens for this).
     document.dispatchEvent(new CustomEvent("lingrep-web:query-restored"));
     panel.open = false;
     focusEditor(textarea);

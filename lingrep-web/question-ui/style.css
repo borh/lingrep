@@ -231,7 +231,6 @@ input[type=range]{min-height:24px}
 .run-action[data-running]{opacity:.55;pointer-events:none}
 .work-controls label{font-size:14px}
 .work-controls [data-work-context].number-span{border:0;border-bottom:1.5px solid var(--green);padding:0 1px 2px;min-height:0;min-width:0}
-/* By work reads as one run of text: each work's title leads into its excerpts on the same line. */
 .work-sample-list .document-heading,.work-sample-list .document-heading:not(:first-child){display:inline;border:0;margin:0;padding:0;font-size:13px}
 .work-sample-list .document-heading>*{margin-inline-end:6px}
 .work-sample-list .work-heading-title{

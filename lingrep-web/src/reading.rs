@@ -32,9 +32,9 @@ impl ReadingQuery {
         self.start.is_some() || self.before.is_some() || self.paragraph.is_some()
     }
 
-    /// The rendered blocks the query names: `Some(Ok((true, block)))` for
-    /// the blocks before `block`, `Some(Ok((false, block)))` for the blocks
-    /// from `block` on, and `Some(Err(()))` when it names both.
+    /// Returns the requested block page: `Some(Ok((true, block)))` for blocks
+    /// before `block`, `Some(Ok((false, block)))` for blocks from `block` on,
+    /// and `Some(Err(()))` when both parameters are set.
     pub fn blocks(&self) -> Option<Result<(bool, u32), ()>> {
         match (self.blocks_before, self.blocks_from) {
             (None, None) => None,

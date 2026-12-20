@@ -3,9 +3,8 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use lingrep_web::corpus_set::CorpusName;
 use lingrep_web::{Config, RequestStore, app_router, state::DetailLimits};
-use tower::ServiceExt; // oneshot
+use tower::ServiceExt;
 
-/// The display name `declared_corpora` would compute: the path's file stem.
 fn display_name_of(path: &str) -> String {
     std::path::Path::new(path)
         .file_stem()
@@ -15,8 +14,6 @@ fn display_name_of(path: &str) -> String {
 }
 
 fn store_with_corpus_path(path: &str) -> RequestStore {
-    // A never-discovered path leaves the runtime not-ready (state 4). The pool
-    // constructs without touching the path, so this is cheap and deterministic.
     RequestStore::new(Config {
         dict_path: Some("/nonexistent/dict".into()),
         corpora: vec![(
@@ -54,9 +51,8 @@ async fn workbench_shows_preparation_with_the_corpus_stem_and_no_full_path() {
         html.contains(
             r#"<span data-i18n="corpus.label">Corpus:</span> <span>secret-corpus</span>"#
         )
-    ); // stem only, no tooltip yet
+    );
     assert!(html.contains("Corpus is preparing"));
-    // Trust boundary: the full path must never reach the page.
     assert!(!html.contains("/private/data/"));
     assert!(!html.contains("secret-corpus.jsonl"));
 }
@@ -84,17 +80,11 @@ async fn corpus_context_partial_route_serves_the_strip() {
     let html = body_string(response).await;
     assert!(html.contains("class=\"corpus-context\""));
     assert!(html.contains("demo-corpus"));
-    // Preparing → polls, and the poll names the corpus it is about. A keyless
-    // request means the default, so that is what the next poll carries.
     assert!(html.contains("hx-get=\"api/corpus-context?k=default\""));
 }
 
-/// The poll must observe the corpus the page *selected*. A `k` naming a corpus
-/// this server does not declare is a lookup miss, not a validation error, and is
-/// answered as an unavailable corpus rather than by silently describing the
-/// default — which would report readiness when the requested corpus does not exist.
 #[tokio::test]
-async fn the_poll_answers_for_its_key_and_refuses_an_undeclared_one() {
+async fn context_poll_uses_requested_key_and_rejects_undeclared_key() {
     let app = app_router(store_with_corpus_path("/x/demo-corpus.jsonl"));
     let response = app
         .oneshot(
@@ -108,5 +98,5 @@ async fn the_poll_answers_for_its_key_and_refuses_an_undeclared_one() {
     let html = body_string(response).await;
     assert!(html.contains("Corpus unavailable."));
     assert!(!html.contains("demo-corpus"));
-    assert!(!html.contains("hx-get")); // terminal: nothing to wait for
+    assert!(!html.contains("hx-get"));
 }

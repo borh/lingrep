@@ -40,9 +40,9 @@ test("every grammar highlight maps to a styled editor class", () => {
 
 test("highlight spans use tree-sitter (UTF-16) indices verbatim", () => {
   const ranges = highlightRangesFromCaptures([
-    capture("entity.name.function", 0, 2), // 猫犬
+    capture("entity.name.function", 0, 2),
     capture("keyword", 10, 15),
-    capture("not-a-highlight-name", 16, 20), // filtered out
+    capture("not-a-highlight-name", 16, 20),
     capture("entity.name.function", 24_000, 24_002),
   ]);
   assert.deepEqual(ranges, [
@@ -54,10 +54,10 @@ test("highlight spans use tree-sitter (UTF-16) indices verbatim", () => {
 
 test("overlapping captures collapse to a single longest-wins cover", () => {
   const ranges = highlightRangesFromCaptures([
-    capture("comment", 5, 40), // outer, wins its span
-    capture("keyword", 10, 15), // inside the comment, dropped
-    capture("operator", 40, 45), // abuts, kept
-    capture("property", 42, 43), // inside operator, dropped
+    capture("comment", 5, 40),
+    capture("keyword", 10, 15),
+    capture("operator", 40, 45),
+    capture("property", 42, 43),
   ]);
   assert.deepEqual(ranges, [
     { cls: "pattern-comment", start: 5, end: 40 },
@@ -91,9 +91,6 @@ test("the seeded grammar file highlights all the way to EOF", () => {
 test("token-test syntax is highlighted in the catalog that uses it", () => {
   const source = readFileSync("patterns/argument-structure/double-wo.lx", "utf8");
   const spans = highlights(source);
-  // Union coverage, not a single containing span: a reference is captured as
-  // two abutting spans, the `@` and the identifier, and demanding one span
-  // cover both would fail on a query that is correct.
   const covers = (at, length) =>
     [...Array(length).keys()].every((offset) =>
       spans.some((span) => span.start <= at + offset && span.end > at + offset),
@@ -188,7 +185,7 @@ test("constants, numbers, booleans and metadata types are highlighted", () => {
   }
 });
 
-test("incremental trees and highlights agree with fresh parses after edits", () => {
+test("incremental trees and highlights match fresh parses after edits", () => {
   let state = EditorState.create({doc: "一 := [lemma ~ /猫/].\n二 := [upos=VERB].\n三 := []."});
   let tree = parser.parse(state.doc.toString());
   let ranges = highlights(state.doc.toString());

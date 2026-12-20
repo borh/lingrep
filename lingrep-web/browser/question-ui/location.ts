@@ -165,7 +165,7 @@ export function resolveCatalog(params:URLSearchParams,served:ServedCatalog):{cha
   return {changed:linked===served.fingerprint?null:linked};
 }
 
-/** The analysis identity a search of `params`' corpus expects: the address's own, else `run`'s when `run` read that corpus. */
+/** Returns the target analysis identity for `params`'s corpus: `params.get('analysis')`, or `run`'s analysis identity when `run` used that corpus. */
 export function expectedAnalysis(params:URLSearchParams,run:{readonly dataset:string;readonly contract_run:{readonly analysis_identity:string}|null}|null):string|null {
   if(params.get('analysis'))return params.get('analysis');
   return run&&run.dataset===params.get('corpus')?run.contract_run?.analysis_identity??null:null;
@@ -180,7 +180,7 @@ export function draftFromAddress(params: URLSearchParams, source: string, run: R
   });
 }
 
-/** A frequency line's occurrence: its pattern, corpus sentence, corpus document ID and role words, with the identity of the table it was counted in. */
+/** A frequency line's occurrence: its pattern, corpus sentence, corpus document ID, role words, and source table identity. */
 export interface OccurrenceTarget { readonly pattern:string; readonly sentence:number; readonly document:number; readonly roles:readonly {readonly name:string;readonly start:number;readonly end:number}[]; readonly analysis:string; readonly fingerprint:string; }
 export function parseOccurrence(text:string|null):OccurrenceTarget|null {
   if(!text)return null;
@@ -190,7 +190,7 @@ export function parseOccurrence(text:string|null):OccurrenceTarget|null {
   if(!record(value)||typeof value.pattern!=='string'||!value.pattern||!ordinal(value.sentence)||!ordinal(value.document)||!Array.isArray(value.roles)||!value.roles.every(role)||typeof value.analysis!=='string'||typeof value.fingerprint!=='string')throw new Error('The frequency occurrence in this address is invalid. Open it again from the frequency view.');
   return {pattern:value.pattern,sentence:value.sentence,document:value.document,roles:value.roles.map(({name,start,end}:{name:string;start:number;end:number})=>({name,start,end})),analysis:value.analysis,fingerprint:value.fingerprint};
 }
-/** A frequency entry's words, its occurrence and document counts, the lines the frequency view listed for it with their spans and their documents' names, and the index among them of the line opened. */
+/** A frequency entry's words, occurrence and document counts, listed lines (with spans and document names), and the index `at` of the opened line. */
 export interface EntryLines { readonly words:readonly string[]; readonly total:number; readonly works?:number; readonly at:number; readonly names?:Readonly<Record<string,string>>; readonly lines:readonly EntryLine[]; }
 /** One listed line: its sentence, its document, its match span when the hand-off carried it, and its role words. */
 export type EntryLine=Pick<OccurrenceTarget,'sentence'|'document'|'roles'>&{readonly start?:number;readonly end?:number};

@@ -195,7 +195,7 @@ fn web_read_config_keeps_the_recovering_markdown_policy() {
     assert_ne!(source.config().reader_tag(), 0);
 }
 #[test]
-fn a_bccwj_corpus_declaration_is_refused_at_validation() {
+fn a_bccwj_corpus_declaration_is_rejected_at_validation() {
     use lingrep_core::corpus::{CorpusFormat, MarkdownReaderConfig, SectionPolicy};
     use lingrep_web::corpus_set::CorpusName;
     use lingrep_web::state::{Config, ConfigError, DetailLimits};
@@ -215,7 +215,7 @@ fn a_bccwj_corpus_declaration_is_refused_at_validation() {
         max_record_bytes: lingrep_core::execution::DEFAULT_MAX_INPUT_RECORD_BYTES,
         detail_limits: DetailLimits { max_kwic: 100 },
     };
-    let error = config.validate().expect_err("bccwj must be refused");
+    let error = config.validate().expect_err("bccwj must be rejected");
     assert!(
         matches!(error, ConfigError::UnreadablePath { .. }),
         "unexpected variant: {error:?}"
@@ -223,14 +223,6 @@ fn a_bccwj_corpus_declaration_is_refused_at_validation() {
     assert!(error.to_string().contains("bccwj"), "{error}");
 }
 
-/// A prepared artifact is admitted where a corpus *source* is expected.
-///
-/// The neighbouring `a_bccwj_corpus_declaration_is_refused_at_validation` is
-/// the other half of the same story and still holds: lingrep-web cannot read a
-/// BCCWJ distribution, and says so. What it can do is serve one that
-/// `ling corpus build --input-format bccwj` already prepared, because a
-/// prepared artifact is producer-free — the reader that made it is recorded in
-/// it, and nothing here re-reads the source.
 #[test]
 fn a_prepared_artifact_is_admitted_as_a_declared_corpus() {
     use lingrep_core::corpus::{MarkdownReaderConfig, SectionPolicy};
@@ -266,14 +258,8 @@ fn a_prepared_artifact_is_admitted_as_a_declared_corpus() {
         .expect("a prepared artifact is a valid declared corpus");
 }
 
-/// A directory that looks like an artifact but will not open reports the
-/// artifact reader's own reason.
-///
-/// Before this path existed such a declaration fell through to the source
-/// reader and produced "path is not a readable file" about a directory that
-/// plainly exists and is readable — true of nothing the operator could act on.
 #[test]
-fn a_malformed_prepared_artifact_names_the_reason_it_was_refused() {
+fn a_malformed_prepared_artifact_reports_its_rejection_reason() {
     use lingrep_core::corpus::{MarkdownReaderConfig, SectionPolicy};
     use lingrep_web::corpus_set::CorpusName;
     use lingrep_web::state::{Config, ConfigError, DetailLimits};
@@ -299,20 +285,18 @@ fn a_malformed_prepared_artifact_names_the_reason_it_was_refused() {
     };
     let error = config
         .validate()
-        .expect_err("a malformed artifact must be refused");
+        .expect_err("a malformed artifact must be rejected");
     assert!(
         matches!(error, ConfigError::UnreadableArtifact { .. }),
         "unexpected variant: {error:?}"
     );
     let message = error.to_string();
-    // Names the declaration, and carries a cause rather than stopping at
-    // "unreadable".
     assert!(message.contains("bccwj"), "{message}");
     assert!(message.contains("prepared artifact"), "{message}");
     assert!(
         message.len()
             > "corpus \"bccwj\" is a prepared artifact that could not be opened: ".len()
                 + artifact.display().to_string().len(),
-        "the refusal must carry the artifact reader's own reason: {message}"
+        "the rejection error must carry the artifact reader's cause: {message}"
     );
 }

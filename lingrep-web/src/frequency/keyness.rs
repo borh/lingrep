@@ -14,8 +14,8 @@ use super::{
     ProjectionBudget, QueryError, Unsupported, group_text, group_value,
 };
 
-/// One scope as the page states it: conditions, or a clause written as text
-/// in their place.
+/// One scope from the request: structured conditions, or a text clause in their
+/// place.
 #[derive(Clone, Debug, Default)]
 pub struct Scope {
     pub conditions: BTreeMap<String, Condition>,
@@ -33,7 +33,7 @@ pub struct ContrastQuery {
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ScopeAnswer {
-    /// The clause the scope was resolved with; empty for every document.
+    /// The clause used to resolve the scope, or empty when every document is admitted.
     pub clause: String,
     pub documents: u64,
     pub tokens: u64,

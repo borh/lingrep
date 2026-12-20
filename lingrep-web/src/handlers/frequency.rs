@@ -293,8 +293,8 @@ pub(super) fn conditions(raw: Option<&str>) -> Result<BTreeMap<String, Condition
         .map_err(|error| bad_request(format!("w is not a set of conditions: {error}")))
 }
 
-/// Runs `work` under a scan permit, which it holds until it returns. Its
-/// cancellation flag is raised when the request is dropped.
+/// Runs `work` on the blocking pool while holding a scan permit until `work`
+/// returns, and cancels the flag if the request future is dropped.
 pub(super) async fn run_frequency_task<T: Send + 'static>(
     coordinators: Arc<crate::coordinator::CoordinatorRegistry>,
     work: impl FnOnce(&CancellationFlag) -> T + Send + 'static,
@@ -634,7 +634,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_request_that_needs_no_scan_is_answered_while_the_scan_permit_is_held() {
+    async fn a_request_requiring_no_scan_is_answered_while_the_scan_permit_is_held() {
         let (_directory, views) = crate::frequency::tests::one_pair_views();
         let views = Arc::new(views);
         let registry = Arc::new(crate::coordinator::CoordinatorRegistry::new(1));

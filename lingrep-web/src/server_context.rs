@@ -60,7 +60,7 @@ impl ServerContext {
         })
     }
 
-    /// The dictionary this server was started with, if any.
+    /// The configured dictionary path, if any.
     #[must_use]
     pub fn dict_path(&self) -> Option<&Path> {
         self.dict_path.as_deref()
@@ -95,14 +95,11 @@ impl ServerContext {
         self.builds_stopping.load(Ordering::Acquire)
     }
 
-    /// The dictionary's blake3 fingerprint, computed once for the process.
+    /// Returns the BLAKE3 fingerprint of the decompressed dictionary, memoized
+    /// for the process.
     ///
-    /// The value is [`lingrep_core::dictionary::dictionary_identity`]'s — blake3 over
-    /// the decompressed dictionary — which is what every build's
-    /// `AnalysisInputs` needs and what an artifact's identity carries. That
-    /// function keeps its own on-disk memo, so a warm machine answers without
-    /// decompressing 1.31 GB; this mutex keeps the answer for the process on
-    /// top of it. A failure is not kept: the next call derives it again.
+    /// Delegates to [`lingrep_core::dictionary::dictionary_identity`], which
+    /// maintains an on-disk cache. Failed lookups are not memoized.
     pub fn dictionary_fingerprint(&self) -> Result<[u8; 32], PipelineError> {
         let mut guard = self.fingerprint.lock().expect("fingerprint mutex poisoned");
         if let Some(existing) = *guard {
@@ -117,16 +114,13 @@ impl ServerContext {
         Ok(fingerprint)
     }
 
-    /// The Vibrato plan over this server's dictionary, built once on first
-    /// use: sample analysis tokenizes with it and every artifact build
-    /// derives its plan from it, so the dictionary is loaded and its
-    /// protected-surface table built once per process.
+    /// Builds and memoizes the Vibrato plan for this server's dictionary on
+    /// first use so sample analysis and artifact builds share one loaded
+    /// dictionary and protected-surface table.
     ///
-    /// Callers that arrive during the build block until it ends. A failure is
-    /// not kept: the next call builds again.
-    ///
-    /// The tokenizer maps the dictionary and reuses cached protected surfaces
-    /// if the loaded dictionary matches the server's fingerprint.
+    /// Concurrent callers block until construction finishes; failures are not
+    /// memoized. Reuses cached protected surfaces when the cached dictionary
+    /// matches this context's fingerprint.
     pub fn plan(&self) -> Result<Arc<VibratoPlan>, TokenizerUnavailable> {
         build_once(&self.plan, || {
             let path = self
@@ -161,8 +155,8 @@ impl ServerContext {
     }
 }
 
-/// The value in `slot`, from `build` when the slot is empty. The slot stays
-/// locked while `build` runs and stays empty when `build` fails.
+/// Returns the cached value in `slot`, calling `build` while holding the lock
+/// if empty. Failures leave `slot` empty.
 fn build_once<T: Clone, E>(
     slot: &Mutex<Option<T>>,
     build: impl FnOnce() -> Result<T, E>,
@@ -195,8 +189,6 @@ mod tests {
         assert_eq!(context.pool().current_num_threads(), POOL_THREADS);
     }
 
-    /// The property Stage A exists for: N corpora share one pool rather than
-    /// each building its own, so thread count is independent of corpus count.
     #[test]
     fn the_pool_is_shared_by_pointer_not_rebuilt_per_caller() {
         let context = ServerContext::new("/tmp/dict").unwrap();
@@ -220,8 +212,6 @@ mod tests {
         let first = context.dictionary_fingerprint().unwrap();
         let second = context.dictionary_fingerprint().unwrap();
 
-        // The fingerprint is derived once, not per build, but is
-        // byte-identical to hashing the bytes directly every time.
         assert_eq!(first, second);
         assert_eq!(first, *blake3::hash(b"not a real dictionary").as_bytes());
     }

@@ -33,7 +33,7 @@ async fn valid_bound_reader_decodes_a_sentence() {
 }
 
 #[tokio::test]
-async fn corruption_is_a_pure_value_and_does_not_flip_readiness() {
+async fn corruption_returns_an_error_without_changing_readiness() {
     let (fixture, runtime) = runtime_fixture("current", vec![vec![token("食べる")]]);
     let ready = runtime.ready().await.unwrap();
     let reader = ready.reader().unwrap();

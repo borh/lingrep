@@ -10,9 +10,8 @@ pub const SURFACE_CEILING_BYTES: usize = 262_144;
 /// Why one pattern has no cross-tabulation.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SurfaceRefusal {
-    /// [`SURFACE_CEILING_BYTES`] was already spent when this pattern required a
-    /// new surface. Order-dependent: the alternative requires predicting
-    /// vocabulary in advance.
+    /// [`SURFACE_CEILING_BYTES`] was exhausted before this pattern could
+    /// allocate a new surface (order-dependent).
     BudgetExhausted,
 }
 
@@ -24,12 +23,10 @@ pub enum SurfaceSections<'a> {
         surfaces: &'a [Box<str>],
         /// Row-major `surfaces × slots`.
         counts: &'a [u64],
-        /// Per surface, sentences in which the pattern matched as it *at all*.
+        /// Distinct sentences matched per surface across the whole corpus.
         ///
-        /// Not the row sum: a sentence inside two sections is counted in both
-        /// slots, so summing `counts` across a row over-counts exactly the
-        /// sentences the section vocabulary overlaps on. This is recorded once
-        /// per sentence instead, which is why it is a column of its own.
+        /// Differs from the sum of `counts` across a row because a sentence in
+        /// overlapping sections is counted in each active slot but once here.
         totals: &'a [u64],
         slots: usize,
     },
@@ -37,11 +34,10 @@ pub enum SurfaceSections<'a> {
 }
 
 impl SurfaceSections<'_> {
-    /// Sentences in which `pattern` matched as `surface`, within `slot`.
+    /// Sentences in which the pattern matched as `surface` within `slot`.
     ///
-    /// `None` when the pattern was withheld or the surface was never seen,
-    /// which a caller must not read as zero: the first is "not counted" and
-    /// the second cannot arise for a surface the run actually observed.
+    /// Returns `None` when the pattern's cross-tabulation was withheld or
+    /// `surface` was never observed (distinct from `Some(0)`).
     #[must_use]
     pub fn count(&self, surface: &str, slot: usize) -> Option<u64> {
         let Self::Counted {
@@ -57,9 +53,8 @@ impl SurfaceSections<'_> {
         counts.get(row * slots + slot).copied()
     }
 
-    /// Every counted surface with the sentences it matched in, in first-seen
-    /// order. Empty for a withheld pattern, which a caller must tell apart from
-    /// a pattern that matched nothing.
+    /// Yields `(surface, total_sentences)` in first-seen order; empty both for
+    /// withheld patterns and patterns with zero matches.
     pub fn variations(&self) -> impl Iterator<Item = (&str, u64)> {
         let (surfaces, totals) = match self {
             Self::Counted {
@@ -123,8 +118,8 @@ pub(crate) struct SurfaceTallyBuilder {
 #[derive(Debug)]
 enum SurfaceRowBuilder {
     Counted {
-        /// Surface to its row index. Owned keys, so a lookup by `&str` costs
-        /// nothing and only a first sighting allocates.
+        /// Maps each surface to its row index; owned keys allow `&str` lookups
+        /// without allocating.
         index: HashMap<Box<str>, usize>,
         order: Vec<Box<str>>,
         counts: Vec<u64>,
@@ -133,8 +128,8 @@ enum SurfaceRowBuilder {
     Refused(SurfaceRefusal),
 }
 
-/// What one more surface costs: its counts, its total, its two owned copies,
-/// and the map and vector overhead the two containers carry per entry.
+/// Estimated retained bytes for one surface row (counts, total, two owned
+/// copies, and ~64 B container overhead).
 fn surface_cost(slots: usize, surface: &str) -> usize {
     slots * 8 + 8 + 2 * surface.len() + 64
 }
@@ -152,12 +147,8 @@ impl SurfaceTallyBuilder {
         self.rows.resize_with(patterns, empty_row);
     }
 
-    /// Records one sentence in which `pattern` matched as `surface`, within
-    /// `slot`.
-    ///
-    /// The caller supplies distinct `(pattern, surface)` pairs per sentence;
-    /// the unit is the sentence, matching the two-dimensional table this
-    /// extends, so a sentence carrying one surface twice counts once.
+    /// Records one sentence match for `(pattern, surface)` in `slot`; callers
+    /// must pass distinct `(pattern, surface)` pairs per sentence.
     pub(crate) fn record(&mut self, pattern: PatternKey, surface: &str, slot: usize) {
         let Some(position) = self.position_of(pattern, surface) else {
             return;
@@ -172,13 +163,8 @@ impl SurfaceTallyBuilder {
         }
     }
 
-    /// Records one sentence in which `pattern` matched as `surface`, whatever
-    /// sections held it.
-    ///
-    /// Called once per sentence, ahead of the per-slot [`Self::record`] calls,
-    /// because the whole-corpus figure the variation list ranks on cannot be
-    /// recovered from the slot row: a sentence inside two sections appears in
-    /// two slots and is still one sentence.
+    /// Increments the whole-corpus sentence total for `(pattern, surface)`;
+    /// call once per sentence before per-slot [`Self::record`] calls.
     pub(crate) fn record_sentence(&mut self, pattern: PatternKey, surface: &str) {
         let Some(position) = self.position_of(pattern, surface) else {
             return;
@@ -296,7 +282,7 @@ mod tests {
     }
 
     #[test]
-    fn a_pattern_with_no_matches_counts_nothing_and_is_not_refused() {
+    fn a_pattern_with_no_matches_counts_nothing_and_is_not_withheld() {
         let builder = SurfaceTallyBuilder::new(2, 3);
         let tally = builder.finish();
         assert!(matches!(
@@ -306,7 +292,7 @@ mod tests {
     }
 
     #[test]
-    fn refusing_a_pattern_returns_its_bytes_to_the_budget() {
+    fn withholding_a_pattern_returns_its_bytes_to_the_budget() {
         let mut builder = SurfaceTallyBuilder::new(2, 2);
         for index in 0..100 {
             builder.record(key(0), &format!("s{index}"), 0);
@@ -314,7 +300,10 @@ mod tests {
         let held = builder.charged;
         assert!(held > 0, "the first pattern charged the budget");
         builder.record(key(0), &"a".repeat(SURFACE_CEILING_BYTES), 0);
-        assert_eq!(builder.charged, 0, "the refusal released every byte");
+        assert_eq!(
+            builder.charged, 0,
+            "withholding the row released every byte"
+        );
         builder.record(key(1), "あ", 0);
         let tally = builder.finish();
         assert_eq!(
@@ -325,8 +314,7 @@ mod tests {
     }
 
     #[test]
-    fn the_budget_refuses_rather_than_growing_without_bound() {
-        // Wide enough that a handful of surfaces exhausts the ceiling.
+    fn the_budget_withholds_rows_rather_than_growing_without_bound() {
         let slots = SURFACE_CEILING_BYTES / 8 / 4;
         let mut builder = SurfaceTallyBuilder::new(1, slots);
         for index in 0..8 {

@@ -133,10 +133,7 @@ async fn stale_detail_revision_never_reinterprets_pattern_key() {
     assert_eq!(ready.decoded_block_count(), before);
 }
 
-/// Builds a store backed by a corpus with three one-token sentences whose
-/// orths differ but which all carry `pos: Some("VERB")`, so a pattern like
-/// `[upos=VERB]` yields three distinct surface forms. The returned `TempDir`
-/// must be kept alive by the caller because the artifact is memory mapped.
+/// Caller must keep the returned `TempDir` alive because the artifact is memory-mapped.
 async fn store_with_three_distinct_verbs(max_kwic: usize) -> (RequestStore, tempfile::TempDir) {
     let (fixture, runtime) = runtime_fixture(
         "surface-cap",
@@ -219,8 +216,6 @@ async fn pattern_detail_projects_one_ordered_sample_for_distribution_and_kwic() 
     let body = body_string(response).await;
     assert!(body.contains("3 corpus matches"));
     assert_eq!(body.matches("class=\"kwic-row\"").count(), 3);
-    // The wired path cross-tabulates, so the variation list reports the corpus
-    // rather than the retained sample.
     assert!(body.contains("Surface variations \u{2014} corpus"));
     assert!(!body.contains("Surface variations in retained sample"));
     assert!(
@@ -237,14 +232,11 @@ async fn pattern_detail_projects_one_ordered_sample_for_distribution_and_kwic() 
     assert!(!body.contains("<th>Left context</th>"));
     assert!(!body.contains("<th>Right context</th>"));
     assert!(body.contains("data-hit-grid data-kwic-pagination"));
-    // One pager, living in the sticky pane header above the KWIC table.
     assert_eq!(body.matches("data-kwic-pager").count(), 1);
     assert_eq!(body.matches("data-page-previous").count(), 1);
     assert_eq!(body.matches("data-page-next").count(), 1);
     assert_eq!(body.matches("data-page-size").count(), 1);
     assert!(body.contains("class=\"kwic-pane-header\""));
-    // The concordance is its own view, and the default one: the charts used
-    // to stack above it and push the first hit off the fold.
     assert!(body.contains("data-detail-view=\"concordance\""));
     assert!(!body.contains("distribution-band"));
     assert!(body.contains("data-pattern-id=\""));

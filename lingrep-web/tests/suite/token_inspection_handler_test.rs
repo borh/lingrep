@@ -133,7 +133,7 @@ async fn stale_revision_never_reinterprets_pattern_or_reference_keys() {
 }
 
 #[tokio::test]
-async fn stale_revision_wins_over_an_out_of_range_snapshot_selector() {
+async fn stale_revision_takes_precedence_over_an_out_of_range_snapshot_selector() {
     let fixture = HandlerFixture::displaying_revision(4).await;
     let before = fixture.cache.decoded_block_count();
     let response = fixture

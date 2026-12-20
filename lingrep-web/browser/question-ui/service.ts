@@ -70,7 +70,7 @@ export class SearchSession {
         await this.send(`${runs}/${previous.id}/cancel`);
       }
       if (pending.signal.aborted) return null;
-      // Keep the POST alive to learn which server run needs cancellation.
+      // Let the POST complete so the client obtains the server run ID to cancel.
       const {id} = await this.send(runs, searchRequest(recipe));
       if (!pending.signal.aborted) return id;
       await this.send(`${runs}/${id}/cancel`);

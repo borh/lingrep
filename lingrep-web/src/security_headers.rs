@@ -1,28 +1,11 @@
-//! Security headers applied to every response.
+//! Security headers applied to every HTTP response.
 //!
-//! The CSP is the interesting one:
-//!
-//! - `script-src 'self' 'wasm-unsafe-eval'` — every script is a vendored,
-//!   self-hosted asset (no inline scripts, no CDN), but the tree-sitter lingrep patterns
-//!   grammar runs as WebAssembly in the page, which requires the wasm escape
-//!   hatch under CSP 3.
-//! - `style-src 'self' 'unsafe-inline'` — capture-lane grids in
-//!   `macros.html` compute `grid-column` spans in the template and emit them
-//!   as inline `style` attributes, so inline styles stay allowed. Static
-//!   inline styles were moved into `app.css`; the remaining ones are
-//!   data-driven.
-//! - `connect-src 'self'` — the SSE progress stream and the fetch-based
-//!   lingrep patterns check/format endpoints are same-origin.
-//! - `img-src 'self' data:` — the favicon is a `data:` URL.
-//!
-//! `base-uri 'none'`, `object-src 'none'`, `frame-ancestors 'none'`, and
-//! `form-action 'self'` close off the usual injection escape hatches for an
-//! app that renders researcher-supplied corpus text.
-//!
-//! - `Permissions-Policy` — denies geolocation/camera/microphone/payment, none
-//!   of which this app uses.
-//! - `Cross-Origin-Opener-Policy: same-origin` — isolates the browsing context;
-//!   safe because nothing here opens cross-origin popups.
+//! CSP directives that relax `'self'`:
+//! - `script-src 'self' 'wasm-unsafe-eval'` — required under CSP 3 for the
+//!   WebAssembly tree-sitter lingrep patterns grammar; scripts are self-hosted.
+//! - `style-src 'self' 'unsafe-inline'` — required for data-driven
+//!   `grid-column` inline styles emitted by capture-lane grids in `macros.html`.
+//! - `img-src 'self' data:` — required for the `data:` URL favicon.
 
 use axum::{extract::Request, http::HeaderValue, middleware::Next, response::Response};
 
@@ -39,7 +22,7 @@ const CSP: &str = concat!(
     "frame-ancestors 'none'"
 );
 
-/// Deny powerful browser features this app never uses; single-origin isolation.
+/// Denies unused browser APIs.
 const PERMISSIONS_POLICY: &str = "geolocation=(), camera=(), microphone=(), payment=()";
 
 pub async fn security_headers(request: Request, next: Next) -> Response {

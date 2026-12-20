@@ -1,5 +1,5 @@
-//! The neighbors page: `GET /neighbors`, which lists the values a `near` test
-//! with one word and threshold selects from the server's word-vector file.
+//! The neighbors page: `GET /neighbors`, which lists the values that a `near`
+//! test with one word and threshold selects from the server's word-vector file.
 
 use askama::Template;
 use axum::{

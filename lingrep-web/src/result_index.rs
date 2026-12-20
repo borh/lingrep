@@ -610,7 +610,7 @@ impl ResultIndex {
             .transpose()
     }
 
-    /// Documents are ordered by their first occurrence; first_sentence is the first matching sentence, not the document's start.
+    /// Documents are ordered by their first occurrence; `first_sentence` is the first matching sentence, not the document's start.
     pub async fn documents(
         &self,
         pattern: PatternKey,
@@ -767,8 +767,8 @@ impl ResultIndex {
         Ok((position, previous, next))
     }
 
-    /// Looks up exact per-document match counts for a batch of documents from the
-    /// indexed `documents` summary table.
+    /// Returns exact per-document match counts for `pattern` across `documents`,
+    /// omitting documents with no matches.
     pub async fn document_matches(
         &self,
         pattern: PatternKey,

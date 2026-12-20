@@ -1,19 +1,6 @@
 #![allow(clippy::unwrap_used)]
-//! Workbench-scoped handlers must answer from the workbench's OWN corpus.
-//!
-//! Two corpora are declared: the default `a` and the declared `b`. Each holds
-//! one sentence of two tokens — the one its pattern matches (`A` / `B`), plus a
-//! marker token unique to that corpus (see [`marker`]). Every assertion here is
-//! about a workbench admitted against `b`, i.e. the NON-default slot — which is
-//! exactly what a process-wide runtime lookup gets wrong.
-//!
-//! Assertions are on rendered CONTENT, not just status. A wrong-corpus answer
-//! is a `200` whenever the two corpora's identities happen to agree, so a status
-//! assertion alone would not discriminate.
-//!
-//! Corruption is reused from `inspect_corruption_teardown_test`: overwrite the
-//! first byte of block 0's payload in `tokens.v1.zst`, which V1 detects on the
-//! next decode because it validates the mapped block checksum every time.
+//! Integration tests verifying that workbench-scoped handlers resolve and
+//! isolate each workbench's bound corpus.
 
 use crate::v6_support::RevisionTestExt;
 use std::collections::HashMap;
@@ -37,11 +24,6 @@ use tower::ServiceExt;
 
 use crate::v6_support::{ArtifactFixture, ready_fixture};
 
-/// Byte offset of block 0's payload in `tokens.v1.zst`, per
-/// `inspect_corruption_teardown_test`.
-/// The token that appears in corpus `key`'s only sentence and in no other
-/// corpus. Uses distinct tokens rather than `A`/`B`: a single ASCII letter occurs
-/// throughout rendered HTML and cannot distinguish response bodies.
 fn marker(key: &str) -> &'static str {
     match key {
         "a" => "甲",
@@ -55,8 +37,6 @@ struct TwoCorpusServer {
     cache_paths: HashMap<&'static str, PathBuf>,
 }
 
-/// A server declaring two corpora with distinguishable content: the default
-/// slot `a` matches `[text=A]` and the declared slot `b` matches `[text=B]`.
 async fn two_corpus_server() -> TwoCorpusServer {
     let context = Arc::new(ServerContext::new("/tmp/dict").unwrap());
     let mut fixtures = Vec::new();
@@ -65,17 +45,11 @@ async fn two_corpus_server() -> TwoCorpusServer {
     let mut declared = Vec::new();
 
     for (key, orth) in [("a", "A"), ("b", "B")] {
-        // `a` occupies the reserved `default` key (it is the `--input` corpus);
-        // `b` is an operator-declared `--corpus b=PATH`.
         let name = if key == "a" {
             CorpusName::default_key()
         } else {
             CorpusName::parse_declared(key).unwrap()
         };
-        // Two tokens: the matched one, plus a marker that appears ONLY in this
-        // corpus. The marker is what a rendered body is asserted on — it makes
-        // "answered from corpus b" observable, where a status code alone would
-        // pass just as well if the wrong corpus happened to return 200.
         let (fixture, ready) = ready_fixture(
             &format!("/private/corpus-{key}.lingcorpus"),
             vec![vec![
@@ -120,8 +94,6 @@ async fn two_corpus_server() -> TwoCorpusServer {
     }
 }
 
-/// Corpus `a` is the `--input` corpus and so carries the reserved `default`
-/// protocol key; every other corpus is keyed by its declared name.
 fn protocol_key(key: &str) -> &str {
     if key == "a" { CorpusName::DEFAULT } else { key }
 }
@@ -138,8 +110,6 @@ impl TwoCorpusServer {
         )
     }
 
-    /// Admit a workbench against corpus `key` and drive one revision of
-    /// `pattern` to a displayed snapshot. Returns the workbench id.
     async fn run_query(&self, key: &str, pattern: &str) -> String {
         let workbench = WorkbenchId::new(format!("wb-{key}"));
         let slot = self
@@ -184,11 +154,6 @@ impl TwoCorpusServer {
             .unwrap()
     }
 
-    /// POST the search form for `workbench`, selecting corpus `key`.
-    ///
-    /// `key` is written straight onto the wire without validation: the hidden
-    /// field is client-supplied, so an undeclared or malformed value is exactly
-    /// what this must be able to send.
     async fn post_search(&self, workbench: &str, key: &str, pattern: &str) -> String {
         let body = serde_urlencoded::to_string([("pattern", pattern), ("corpus", key)]).unwrap();
         let response = lingrep_web::app_router(self.store.clone())
@@ -222,7 +187,6 @@ impl TwoCorpusServer {
         (status, bytes)
     }
 
-    /// The rendered pattern-detail fragment for corpus `key`'s workbench.
     async fn detail_html(&self, key: &str) -> (StatusCode, String) {
         let (status, bytes) = self
             .get_body(&format!("/api/pattern-detail/wb-{key}/1/0"))
@@ -230,7 +194,6 @@ impl TwoCorpusServer {
         (status, String::from_utf8(bytes).unwrap())
     }
 
-    /// The export workbook's About sheet, flattened to its cell strings.
     async fn export_about(&self, key: &str) -> (StatusCode, Vec<String>) {
         let (status, bytes) = self.get_body(&format!("/api/export/wb-{key}/1")).await;
         let mut workbook = Xlsx::new(Cursor::new(bytes)).unwrap();
@@ -243,14 +206,10 @@ impl TwoCorpusServer {
         (status, cells)
     }
 
-    /// Overwrite the first byte of block 0's payload so the next decode of
-    /// sentence 0 in THIS corpus fails validation.
     async fn corrupt_corpus(&self, key: &str) {
         crate::v6_support::corrupt_first_token_block(&self.cache_paths[key]);
     }
 
-    /// Drive a decode of corpus `key` through the pattern-detail handler, which
-    /// is the caller that owns the at-most-once corruption teardown.
     async fn trigger_decode(&self, key: &str) -> StatusCode {
         self.get(&format!("/api/pattern-detail/wb-{key}/1/0"))
             .await
@@ -268,14 +227,6 @@ impl TwoCorpusServer {
     }
 }
 
-/// The regression a process-wide runtime lookup produces: every detail request
-/// for a non-default corpus 409s, because SnapshotInspector::bind compares the
-/// snapshot's identity against the reader it was handed.
-///
-/// A status assertion alone would not be discriminating — it would pass just as
-/// well if the handler resolved the wrong corpus and happened to answer `200`.
-/// So the rendered KWIC is asserted to carry corpus B's marker token and NOT
-/// corpus A's.
 #[tokio::test]
 async fn detail_and_export_resolve_the_workbench_s_own_corpus() {
     let harness = two_corpus_server().await;
@@ -304,22 +255,8 @@ async fn detail_and_export_resolve_the_workbench_s_own_corpus() {
     );
 }
 
-/// The search form's corpus key comes from the client, so it can name a corpus
-/// this server does not declare. `CorpusSet::resolve` is two-valued and returns
-/// `None` for both a malformed and an undeclared key, so the handler must answer
-/// the miss rather than unwrap it.
-///
-/// Both halves matter. The alert alone would pass even if the handler had
-/// admitted against the DEFAULT corpus and then failed for an unrelated reason,
-/// so the workbench is asserted to be absent: admission is where a client's key
-/// becomes durable state, and a silent fallback there would bind the workbench to
-/// the wrong corpus for the rest of its life.
-///
-/// This is the test B4 could not write: `resolve(None)` is total for a validated
-/// configuration, so the `None` branch first became reachable when the search
-/// form started carrying `k`.
 #[tokio::test]
-async fn an_undeclared_corpus_key_is_refused_before_any_workbench_is_admitted() {
+async fn an_undeclared_corpus_key_is_rejected_before_any_workbench_is_admitted() {
     let harness = two_corpus_server().await;
     let workbench = WorkbenchId::new("wb-undeclared");
 
@@ -365,8 +302,6 @@ async fn a_bound_workbench_reports_a_corpus_conflict_rather_than_capacity() {
     );
 }
 
-/// Corruption is per corpus. decode_refs currently invalidates the process
-/// runtime with no identity check, which would flip an unrelated corpus.
 #[tokio::test]
 async fn corrupting_one_corpus_leaves_the_others_ready() {
     let harness = two_corpus_server().await;
@@ -383,10 +318,6 @@ async fn corrupting_one_corpus_leaves_the_others_ready() {
     assert!(harness.is_ready("a").await, "corpus a must be unaffected");
 }
 
-/// The corpus-context poll swaps the WHOLE section, selector included, so the
-/// partial must carry the options too — otherwise the first poll after landing
-/// would swap the selector away, and a page whose corpus is still preparing is
-/// exactly the page a researcher most wants to switch from.
 #[tokio::test]
 async fn the_polled_context_partial_keeps_the_selector_marked_for_the_polled_corpus() {
     let harness = two_corpus_server().await;
@@ -405,10 +336,6 @@ async fn the_polled_context_partial_keeps_the_selector_marked_for_the_polled_cor
         !html.contains("/private/corpus-"),
         "the corpus path must never reach the browser: {html}"
     );
-    // The other half of the swap contract: the switch's live region is NOT in
-    // this payload, so a poll cannot erase a message it just reported. A region
-    // inside here would be wiped every few seconds while a corpus prepares —
-    // exactly when a researcher is most likely to try switching away.
     assert!(
         !html.contains("data-corpus-select-status"),
         "the live region must live outside the swapped section: {html}"

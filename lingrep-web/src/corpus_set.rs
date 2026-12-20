@@ -1,8 +1,7 @@
-//! The declared corpora and their per-corpus state.
+//! Declared corpora and their per-corpus runtime and context-memo state.
 //!
-//! Per-corpus state is kept minimal: a runtime and a context memo. Every
-//! expensive resource lives on `ServerContext`, which is what makes a slot cheap
-//! enough to construct for every declared corpus at startup and build lazily.
+//! Process-wide resources live on `ServerContext`, keeping per-corpus slots
+//! lightweight for lazy builds.
 
 use std::sync::Arc;
 
@@ -12,16 +11,13 @@ use tokio::sync::Mutex;
 use crate::corpus_context::{CorpusContextView, Memo};
 use crate::corpus_runtime::{CorpusIdentity, CorpusRuntime};
 
-/// Longest accepted corpus key.
 const MAX_NAME_LEN: usize = 64;
 
-/// A corpus's protocol key: what `k=` carries and what registry lookups use.
+/// Protocol key for a declared corpus (used in the `k` query parameter and
+/// registry lookups).
 ///
-/// Constrained to `[A-Za-z0-9_-]` so it passes the strict permalink parser
-/// without relaxing it and needs no URL escaping. This is *not* the name shown
-/// to a researcher — see `CorpusSlot::display_name` — because a corpus file may
-/// be called `日本語コーパス.jsonl`, which is a fine filename and an impossible
-/// key.
+/// Restricted to `[A-Za-z0-9_-]{1,64}` so it requires no URL escaping;
+/// researcher-facing labels live in [`CorpusSlot::display_name`].
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct CorpusName(String);
 
@@ -60,11 +56,10 @@ impl CorpusName {
     /// Key of the corpus supplied by `--input`.
     pub const DEFAULT: &'static str = "default";
 
-    /// Validate a key arriving over the wire (the permalink's `k`).
+    /// Validates a corpus key from a URL or permalink.
     ///
-    /// Admits `default`, because a v2 link for the default corpus carries
-    /// `k=default` and must be readable. Reserved-ness is a property of
-    /// *declaration*, not of the name — see [`CorpusName::parse_declared`].
+    /// Accepts `default`; use [`CorpusName::parse_declared`] for operator
+    /// `--corpus` declarations.
     pub fn parse(raw: &str) -> Result<Self, NameError> {
         if raw.is_empty() {
             return Err(NameError::Empty);
@@ -81,10 +76,8 @@ impl CorpusName {
         Ok(Self(raw.to_owned()))
     }
 
-    /// Validate a key an *operator* supplied via `--corpus NAME=PATH`.
-    ///
-    /// Everything [`CorpusName::parse`] enforces, plus rejection of the reserved
-    /// `default` key, which `--input` already occupies.
+    /// Validates a corpus key from `--corpus NAME=PATH`, rejecting the reserved
+    /// `default` key.
     pub fn parse_declared(raw: &str) -> Result<Self, NameError> {
         let parsed = Self::parse(raw)?;
         if parsed.as_str() == Self::DEFAULT {
@@ -93,7 +86,6 @@ impl CorpusName {
         Ok(parsed)
     }
 
-    /// The default key, for the corpus `--input` declares.
     #[must_use]
     pub fn default_key() -> Self {
         Self(Self::DEFAULT.to_owned())
@@ -105,16 +97,13 @@ impl CorpusName {
     }
 }
 
-/// One declared corpus. Everything expensive is on `ServerContext`.
+/// Per-corpus runtime handle, display label, and context memo.
 ///
-/// A slot carries its own `name`, which the set's key also holds. The
-/// duplication is deliberate: it makes a resolved slot a *complete* answer to
-/// "which corpus", so no caller has to pass a key and a slot as two arguments
-/// that could be mismatched.
+/// Carries its own `name` so callers do not pass a key and slot separately.
 pub struct CorpusSlot {
     pub name: CorpusName,
     pub runtime: Arc<CorpusRuntime>,
-    /// Shown to a researcher; any UTF-8, never the path.
+    /// Researcher-facing label; arbitrary UTF-8, never a filesystem path.
     pub display_name: String,
     context: Memo<CorpusIdentity, Arc<CorpusContextView>>,
 }
@@ -130,25 +119,25 @@ impl CorpusSlot {
         }
     }
 
-    /// The per-corpus context memo slot, in the shape `identity_memo` expects.
     #[must_use]
     pub fn context_slot(&self) -> &Memo<CorpusIdentity, Arc<CorpusContextView>> {
         &self.context
     }
 }
 
-/// The declared corpora, in declaration order, with the default first-resolved.
+/// Declared corpora in declaration order, with the first entry as the default.
 pub struct CorpusSet {
     slots: IndexMap<CorpusName, CorpusSlot>,
     default_name: CorpusName,
 }
 
 impl CorpusSet {
-    /// Build from declaration-ordered pairs. The first entry is the default.
+    /// Builds a corpus set from declaration-ordered slots, using the first entry
+    /// as the default.
     ///
     /// # Panics
-    /// If `slots` is empty; a server with no corpus cannot start, which
-    /// `Config::validate` rejects before this is reached.
+    ///
+    /// Panics if `slots` is empty.
     #[must_use]
     pub fn new(slots: IndexMap<CorpusName, CorpusSlot>) -> Self {
         let default_name = slots
@@ -162,23 +151,14 @@ impl CorpusSet {
         }
     }
 
-    /// Resolve a requested key, or the default when none is given.
-    /// `None` means the key was supplied and is not declared.
+    /// Resolves `name`, or the default corpus when `name` is `None`. Returns
+    /// `None` if a supplied key is not declared.
     #[must_use]
     pub fn resolve(&self, name: Option<&str>) -> Option<&CorpusSlot> {
         match name {
             None => self.slots.get(&self.default_name),
-            // The one place `CorpusName`'s validator is bypassed, and soundly:
-            // this constructs a LOOKUP KEY, never a stored name. Every name in
-            // `slots` was validated by `parse`/`parse_declared` at construction,
-            // so an unvalidated key cannot equal one — an invalid key simply
-            // misses the map. That is the behaviour the handlers want: `resolve`
-            // is two-valued, so a malformed key and an undeclared
-            // key are one answer, `None`, and startup owns validation.
-            //
-            // Validating here would buy nothing and cost a scan of client data
-            // on every request. Do not "fix" this into a `parse` call, and do
-            // not copy the pattern anywhere the name is retained.
+            // Lookup only: keys in `slots` are validated at startup, so any
+            // invalid key misses the map without running `parse`.
             Some(key) => self.slots.get(&CorpusName(key.to_owned())),
         }
     }

@@ -1,12 +1,8 @@
-//! Consolidated lingrep-web in-process integration suite.
+//! Consolidated in-process integration test suite for `lingrep-web`.
 //!
-//! One test binary instead of ~44. Tests that observe a process-level
-//! property (RSS, mmap residency, wall-clock timing) or that touch OS
-//! resources shared by every thread in the process (advisory file locks
-//! reaching `fs4`/`flock`, the fd table, fixed ports, env vars, cwd, signal
-//! handlers, PID) keep their own binary; see the plan's isolation rule.
-//! `cli.rs` (trycmd) and `tests/browser/` (thirtyfour, chromedriver) also
-//! stay separate — see their own module docs / `scripts/run_lingrep_web_layout_e2e.sh`.
+//! Tests that observe process-global state or require external tooling (such as
+//! `cli.rs`, `compound_derivation_bounds.rs`, and `tests/browser/`) remain separate
+//! test binaries.
 
 mod cache_reader_test;
 mod capture_handler_test;

@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use serde::de::{Deserializer, MapAccess, Visitor};
 use serde::{Deserialize, Serialize};
 
-/// The locales the page is served in, one per dictionary under `assets/i18n`.
+/// Supported UI locales, matching the dictionaries under `assets/i18n`.
 pub const LOCALES: [&str; 2] = ["en", "ja"];
 
 /// The display names of token-attribute values by label set and attribute,
@@ -460,7 +460,7 @@ mod tests {
     }
 
     #[test]
-    fn unused_names_each_labelled_key_outside_the_given_keys_with_its_file() {
+    fn unused_returns_each_labelled_key_outside_the_given_keys_with_its_file() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("labels.json");
         std::fs::write(

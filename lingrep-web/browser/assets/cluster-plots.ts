@@ -71,7 +71,7 @@ class DensityTree extends HTMLElement {
     const slider = element("input");
     slider.type = "range";
     slider.min = "0";
-    // Firefox can round a floating-point range value below the merge it represents.
+    // Firefox can round a floating-point range value below the merge that it represents.
     const cuts = [...new Set([0, ...fit.links.map((edge) => edge[2])])];
     slider.max = String(cuts.length - 1);
     slider.dir = "rtl";

@@ -88,7 +88,7 @@ pub enum ErrorCategory {
     Compile,
     /// The corpus remains usable with catalogs compatible with its token schema.
     Binding,
-    /// The question names an analysis identity the served corpus does not have.
+    /// The question specifies an analysis identity absent from the served corpus.
     AnalysisChanged,
     VectorsChanged,
     Scope,

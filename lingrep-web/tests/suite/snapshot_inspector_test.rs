@@ -113,7 +113,6 @@ fn fixture_two_refs(
 
 #[test]
 fn two_refs_in_one_sentence_project_from_a_single_decode() {
-    // fixture_two_refs: same two-token sentence, but match_refs = [span 0..1, span 1..2]
     let (_dir, snapshot, reader) = fixture_two_refs("c", "c");
     let inspector = SnapshotInspector::bind(Arc::clone(&snapshot), reader).unwrap();
     let index = snapshot.match_refs[0].sentence_index;
@@ -168,8 +167,7 @@ fn project_reference_uses_borrowed_ref_without_ordinal_lookup() {
     let (_dir, snapshot, reader) = fixture("eating-corpus", "eating-corpus");
     let inspector = SnapshotInspector::bind(Arc::clone(&snapshot), reader).unwrap();
 
-    // Decode the sentence the ordinary way, then project the borrowed ref.
-    let tokens = decode_first_sentence(&snapshot, &inspector); // helper below
+    let tokens = decode_first_sentence(&snapshot, &inspector);
     let reference = &snapshot.match_refs[0];
 
     let view = inspector.project_reference(&tokens, reference, 3).unwrap();
@@ -185,7 +183,6 @@ fn project_reference_uses_borrowed_ref_without_ordinal_lookup() {
     );
 }
 
-// Decode sentence 0 via the pure batch API (no dictionary needed).
 fn decode_first_sentence(
     snapshot: &CompletedSnapshot,
     inspector: &SnapshotInspector,

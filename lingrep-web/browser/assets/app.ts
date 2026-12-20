@@ -1,8 +1,7 @@
 import { initializePanes } from "./editor-sizing.js";
 import { preferences } from "./preferences.js";
-// Site-wide behavior for lingrep-web pages. Loaded as a module from layout.html;
-// keeping it out of the template lets the CSP forbid inline scripts and lets
-// the static-asset handler cache/revalidate it like every other asset.
+// Site-wide behavior for lingrep-web pages, loaded from layout.html as an
+// external module so the CSP can forbid inline scripts.
 
 import { localize, onLocaleChange, t } from "./i18n.js";
 
@@ -32,13 +31,7 @@ export function runOptionsSummary({ retained, deriveCompounds, documentReach, po
     ].filter(Boolean).join(" · ");
 }
 
-/**
- * Whether a queued rerun should fire now.
- *
- * A cold corpus renders without a digest; the polled partial gains one the moment
- * the corpus is Ready, and a Failed corpus never does — so "has a digest" is the
- * readiness signal, and a failed build correctly never fires.
- */
+/** Returns true once the polled corpus partial carries `data-corpus-digest`, which appears only when a cold corpus reaches Ready. */
 export function shouldRunOnReady(form: HTMLFormElement | null, contextEl: Element | null) {
     if (!form || !contextEl) return false;
     if (!form.hasAttribute("data-run-when-ready")) return false;
@@ -46,13 +39,8 @@ export function shouldRunOnReady(form: HTMLFormElement | null, contextEl: Elemen
 }
 
 /**
- * What a corpus switch should do with `api/permalink`'s answer.
- *
- * Reported outcomes carry their i18n key and their English text together, the
- * way `LinkNotice` does server-side, so a locale that has not been fetched yet
- * still shows a sentence rather than a key. Anything that is not a minted
- * same-origin landing path reports: navigating to `undefined` is the one
- * outcome this exists to prevent.
+ * Resolves an `api/permalink` response into a query-only navigation target or a
+ * reported notice carrying both an i18n key and English fallback text.
  */
 export function corpusSwitchOutcome(status: number, payload: unknown): SwitchOutcome {
     if (status === 404) {
@@ -70,22 +58,12 @@ export function corpusSwitchOutcome(status: number, payload: unknown): SwitchOut
         };
     }
     if (status !== 200) return switchFailure;
-    // The same shape the permalink copier accepts: a query-only target and
-    // nothing else, so a surprising body cannot redirect the browser somewhere
-    // unrelated or out of the current mount.
     const path = permalinkPath(payload);
     if (!path) return switchFailure;
     return { action: "navigate", path };
 }
 
-/**
- * The `api/permalink` request body.
- *
- * `corpus` is omitted when the page names none, which is what a single-corpus
- * server and every pre-existing caller send; the server then resolves its
- * default. Sending it is what keeps a copied link — and a corpus switch —
- * pointed at the corpus the page is actually on.
- */
+/** Encodes an `api/permalink` request body; omitting `corpus` leaves the server to resolve its default corpus. */
 export function permalinkRequestBody(pattern: string, corpus?: string, retained?: string, searchScope?: string, runOptions?: RunOptions) {
     const params = new URLSearchParams({ pattern });
     if (corpus) params.set("corpus", corpus);
@@ -138,14 +116,8 @@ export function corpusSwitchRequestBody(form: HTMLFormElement | null, corpus: st
 }
 
 /**
- * The permalink request a corpus-search form should send — or the refusal to
- * send one at all.
- *
- * The form's hidden field names the corpus the page is pointed at, and this is
- * the only place that reads it, so a link cannot quietly lose its target. An
- * empty field means no slot resolved (an unknown-corpus landing): minting there
- * would hand back a link to the server's DEFAULT corpus, which is not the corpus
- * the user's own link named, so it is refused instead.
+ * Builds an `api/permalink` request from `form`, or returns a report notice when
+ * the form has no resolved corpus so links do not fall back to the server's default corpus.
  */
 export function permalinkRequestForForm(form: HTMLFormElement | null): LinkRequest {
     const pattern = form?.querySelector<HTMLTextAreaElement>("#corpus-pattern")?.value ?? "";
@@ -166,13 +138,8 @@ export function permalinkRequestForForm(form: HTMLFormElement | null): LinkReque
 export const BAND_PINNED_QUERY = "(min-width: 64rem)";
 
 /**
- * The band's contribution to every other sticky offset on the page.
- *
- * Zero unless the band is actually pinned: below the breakpoint it is an
- * ordinary block that scrolls away, and the pattern rail and inspector dock
- * must keep the offsets they had before it existed. Rounded, because a
- * fractional offset leaves a hairline of the scrolled content showing above a
- * sticky header.
+ * Returns the rounded pixel offset for sticky regions below the query band, or
+ * `0` when the band is not pinned; rounding avoids a fractional gap above sticky headers.
  */
 export function stickyOffset(bandHeight: number, pinned: boolean) {
     if (!pinned || !Number.isFinite(bandHeight) || bandHeight <= 0) return 0;
@@ -198,13 +165,9 @@ export function shouldAutoRunInlineSample(drawerHidden: boolean, sampleText?: st
     return typeof sampleText === "string" && sampleText.trim().length > 0;
 }
 
-// Everything below wires the live document. The guard is what lets a unit test
-// import the pure helper above without a DOM — importing a module runs its top
-// level — and mirrors the same guard in results-explorer.js.
+// Guard DOM wiring so Node unit tests can import the exported helpers above.
 if (typeof document !== "undefined") {
-    // The corpus switch's live region. It lives OUTSIDE the corpus-context
-    // section (see index.html), because that section is swapped wholesale by the
-    // poll and would erase whatever was just reported into it.
+    // Target the live region outside `.corpus-context` (index.html) so polling swaps do not erase status messages.
     const announceCorpusStatus = ({ key }: LinkNotice) => {
         const status = document.querySelector("[data-corpus-select-status]");
         if (!status) return;
@@ -212,7 +175,6 @@ if (typeof document !== "undefined") {
         status.textContent = t(key);
     };
 
-    // Copy-to-clipboard for inspection panels (capture lanes, token views).
     document.addEventListener("click", async (event) => {
         const button = (event.target as Element).closest<HTMLButtonElement>("[data-copy-text], [data-copy-near]");
         if (!button) return;
@@ -271,8 +233,7 @@ if (typeof document !== "undefined") {
         }
     });
 
-    // Shareable corpus-search links are encoded by the server so encoding and
-    // decoding always use the same raw-DEFLATE implementation.
+    // Shareable links are encoded server-side so encoding and decoding share one raw-DEFLATE implementation.
     document.addEventListener("click", async (event) => {
         const button = (event.target as Element).closest<HTMLButtonElement>("[data-copy-permalink]");
         if (!button) return;
@@ -290,9 +251,7 @@ if (typeof document !== "undefined") {
         if (fallback) fallback.hidden = true;
         const request = permalinkRequestForForm(form);
         if (request.action === "report") {
-            // The remedy is at the selector, so the message goes to the
-            // selector's region; clearing this button's own status keeps the two
-            // live regions from disagreeing about what just happened.
+            // Clear the button status before updating the corpus selector's live region so only one status message appears.
             report("");
             announceCorpusStatus(request);
             return;
@@ -332,20 +291,13 @@ if (typeof document !== "undefined") {
         button?.closest(".permalink-banner")?.remove();
     });
 
-    // Switching corpora NAVIGATES rather than re-pointing this page: a workbench
-    // is bound to one corpus when it is admitted and cannot be rebound, so a
-    // different corpus needs a new workbench — which a fresh landing gives for
-    // free. The server mints that landing from the current editor contents and
-    // the newly selected key, emitting `k` alone for a corpus that has never
-    // been built, so a cold switch lands in `preparing` rather than in a
-    // spurious identity-mismatch banner.
+    // A workbench is bound to one corpus at admission, so switching corpora
+    // navigates to a server-minted landing URL instead of rebinding the current page.
     document.addEventListener("change", async (event) => {
         const select = (event.target as Element).closest?.<HTMLSelectElement>("[data-corpus-select]");
         if (!select) return;
 
         const report = (outcome: LinkNotice) => {
-            // The served option carries `selected`, so restoring it leaves the
-            // control naming the corpus the page is actually still pointed at.
             const served = select.querySelector<HTMLOptionElement>("option[selected]");
             if (served) select.value = served.value;
             announceCorpusStatus(outcome);
@@ -375,9 +327,6 @@ if (typeof document !== "undefined") {
             ?.requestSubmit();
     });
 
-    // Fire the queued rerun after each corpus-context poll swaps in a new partial.
-    // The attribute is removed before submitting, so this is one-shot even though
-    // the poll keeps running.
     document.body.addEventListener("htmx:afterSwap", (event) => {
         if (!(event.target as Element).matches?.(".corpus-context")) return;
         const form = document.querySelector<HTMLFormElement>("[data-corpus-search]");
@@ -386,12 +335,7 @@ if (typeof document !== "undefined") {
         form.requestSubmit();
     });
 
-    // A landing notice explains why the seeded pattern did NOT run. Once
-    // something runs it is describing a page that no longer exists, and
-    // `notice.corpus_loading` in particular sat there after the corpus had
-    // finished loading and the queued query had already produced results.
-    // Removed on the request, not on its response: the notice is stale from
-    // the moment a run is under way.
+    // Clear landing notices when a search starts so pre-run notices do not remain visible during or after the run.
     document.addEventListener("htmx:beforeRequest", (event) => {
         if (!event.detail.elt.closest?.<HTMLFormElement>("form[data-corpus-search]")) return;
         for (const notice of document.querySelectorAll(".permalink-notice")) {
@@ -399,10 +343,6 @@ if (typeof document !== "undefined") {
         }
     });
 
-    // Publish the pinned band's height so every other sticky region on the
-    // page clears it instead of sliding underneath. The band's height is not a
-    // constant: the editor resizes, the syntax help and the query library open
-    // inside it, and the run status grows a progress line.
     (function pinQueryBand() {
         const band = document.querySelector("[data-query-band]");
         if (!band) return;
@@ -442,12 +382,6 @@ if (typeof document !== "undefined") {
         dialog.showModal();
     });
 
-    // Syntax help opens over the page rather than inside the band. As an
-    // inline `details` it was a flex item in the controls row, so opening it
-    // rendered its paragraph in a narrow detached column and grew the band by
-    // 64px — reference text displacing the editor it describes. `dialog`
-    // supplies Escape, the backdrop and focus containment; there is nothing to
-    // implement here but open and close.
     (function mountEditorHelp() {
         const dialog = () => document.querySelector<HTMLDialogElement>("[data-editor-help]");
         document.addEventListener("click", (event) => {
@@ -670,11 +604,6 @@ if (typeof document !== "undefined") {
         const form = () => workspace()?.querySelector<HTMLFormElement>("form[data-corpus-search]");
         const pattern = () => document.querySelector<HTMLTextAreaElement>("#corpus-pattern");
 
-        // Preview the folded editor by intent, not by first line: the first
-        // non-comment line of a catalog is typically a grammar-level statement
-        // (`defaults`, `set X := {…}`, `fragment Y := …`) and means nothing to a
-        // researcher. `patternDefinitions` is the editor's own definition index, so
-        // preview semantics cannot drift ahead of navigation semantics.
         let patternEditorModule: Promise<typeof import("./editor/pattern-editor.js") | null> | null = null;
         const loadPatternEditor = () =>
             (patternEditorModule ??= import("./editor/pattern-editor.js").catch(
@@ -843,7 +772,6 @@ if (typeof document !== "undefined") {
             });
         }
 
-        // Loading a query from the library must reveal it.
         document.addEventListener("lingrep-web:query-restored", () => setCollapsed(false));
 
         document.addEventListener(
@@ -925,11 +853,8 @@ if (typeof document !== "undefined") {
         render();
     })();
 
-    // Streamed corpus searches: tell the user when the connection dies and offer
-    // a one-click retry. EventSource auto-retries transient errors, so the notice
-    // is debounced and withdrawn if the stream recovers; a stream that already
-    // delivered its terminal #results swap never gets the notice. The notice
-    // lives inside #search-status, so starting a new search replaces it.
+    // EventSource auto-retries transient connection errors (WHATWG HTML Standard),
+    // so delay the disconnect notice until SHOW_DELAY_MS elapses without recovery.
     (function watchSearchStream() {
         const SHOW_DELAY_MS = 1500;
 
@@ -1001,7 +926,6 @@ if (typeof document !== "undefined") {
             clearNotice(stream);
         });
 
-        // Reconnects fire htmx:sseOpen; any recovery withdraws the pending notice.
         document.body.addEventListener("htmx:sseOpen", (event) => {
             clearNotice(streamElement(event.target));
         });

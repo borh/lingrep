@@ -35,9 +35,6 @@ impl ChannelSource {
                 Ok(None)
             }
             Some(Message::Failed(cause)) => Err(SpanStreamError::Corpus(cause)),
-            // Closed without `End`: a truncated stream or a producer panic.
-            // Never treated as a clean end, which is what stops a truncated
-            // stream from becoming a plausible undercount.
             None => Err(SpanStreamError::Truncated),
         }
     }
@@ -65,9 +62,8 @@ pub fn spawn_span_producer(
                     break;
                 }
             };
-            // A label outside the vocabulary contributes nothing. Dropping it
-            // here keeps the delivered sequence a subsequence of the stored
-            // one, so the ordering contract still holds downstream.
+            // Skip labels outside the vocabulary; the remaining events preserve
+            // `span_id` order.
             let Some(slot) = slots.get(&row.label).copied() else {
                 continue;
             };
@@ -76,8 +72,6 @@ pub fn spawn_span_producer(
                 first: row.first_sentence,
                 end: row.end_sentence,
             };
-            // A send error means the receiver was dropped: the scan was
-            // cancelled or failed. Exit rather than park.
             if sender.send(Message::Event(event)).await.is_err() {
                 return;
             }
@@ -109,8 +103,7 @@ mod tests {
         }]
     }
 
-    /// A producer over a literal event list, exercising the real channel and
-    /// its `End` sentinel rather than the in-memory `from_events` source.
+    /// Builds a channel-backed producer over literal events, terminating with `End`.
     fn producer_from(events: Vec<SpanEvent>) -> (tokio::task::JoinHandle<()>, SpanEvents) {
         let (sender, receiver) = mpsc::channel(CHANNEL_CAPACITY);
         let handle = tokio::spawn(async move {
@@ -130,11 +123,8 @@ mod tests {
         )
     }
 
-    /// Spec obligation 11, case two: more trailing events than the channel
-    /// holds. Without `finish()` the producer parks and the join deadlocks.
-    // Every test here consumes the stream synchronously via `blocking_recv`,
-    // so it must not run on a current-thread runtime: the producer cannot make
-    // progress while the only worker thread is blocked in `next`.
+    // Multi-thread runtime required: `blocking_recv` blocks a worker thread
+    // while the producer task sends.
     #[tokio::test(flavor = "multi_thread")]
     async fn more_trailing_events_than_capacity_still_terminate() {
         let events = (0..(CHANNEL_CAPACITY * 3) as u64)
@@ -160,8 +150,6 @@ mod tests {
             .unwrap();
     }
 
-    /// Spec obligation 11, case three: cancellation with a full channel.
-    /// Dropping the receiver must make the producer's next send fail.
     #[tokio::test(flavor = "multi_thread")]
     async fn dropping_the_receiver_unblocks_a_parked_producer() {
         let events = (0..(CHANNEL_CAPACITY * 3) as u64)
@@ -179,9 +167,6 @@ mod tests {
             .unwrap();
     }
 
-    /// A stream that closes without `End` — a producer panic, or a truncated
-    /// read — must never be mistaken for a clean end, because that is exactly
-    /// how a truncation becomes a plausible undercount.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_sender_dropped_without_end_is_a_truncation() {
         let (sender, receiver) = mpsc::channel(CHANNEL_CAPACITY);
@@ -208,12 +193,8 @@ mod tests {
         assert!(matches!(verdict, Err(SpanStreamError::Truncated)));
     }
 
-    /// Spec obligation 15, at the stream boundary: `ORDER BY span_id` is a
-    /// writer invariant, so a table that violates it must be detected rather
-    /// than miscounted. The database-level fixture lives in
-    /// `lingrep-web/tests/suite/section_span_stream_test.rs`.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_stream_whose_starts_decrease_is_refused() {
+    async fn a_stream_whose_starts_decrease_is_rejected() {
         let (handle, mut stream) = producer_from(vec![
             SpanEvent {
                 slot: 0,

@@ -64,9 +64,8 @@ pub struct SectionTally {
     counts: Box<[u64]>,
     /// Per slot: sentences observed in it, whether or not anything matched.
     universe: Box<[u64]>,
-    /// The same counts split by matched surface, so a selected variation can
-    /// narrow the panel. Separately bounded and separately refusable; see
-    /// [`surface`](crate::section_tally::surface).
+    /// Per-surface breakdown of section counts; separately bounded and withheld
+    /// when over budget (see [`surface`](crate::section_tally::surface)).
     surfaces: SurfaceTally,
 }
 
@@ -163,8 +162,7 @@ where
     }
 }
 
-/// [`admit`] over an already-built stream, discarding the rejection. For callers
-/// that have no producer to protect — tests, and the sample-equivalent tally.
+/// Calls [`admit`] over an already-built stream, returning `None` on rejection.
 #[must_use]
 pub fn build(
     vocabulary: &[SectionCoverage],
@@ -190,10 +188,8 @@ impl SectionTallyBuilder {
             .is_some_and(|bytes| bytes <= RETAINED_CEILING_BYTES)
     }
 
-    /// Private: `patterns * slots` is unchecked here, and [`admit`] is the one
-    /// path that reaches it, having already run [`Self::fits`]. A `pub`
-    /// constructor whose safety rests on a doc comment is a footgun on a
-    /// `pub mod`.
+    /// Assumes [`Self::fits`] already succeeded for `(vocabulary, patterns)`;
+    /// reachable only through [`admit`].
     fn new(vocabulary: &[SectionCoverage], patterns: usize, events: SpanEvents) -> Self {
         let slots = vocabulary.len() + 1;
         let mut slot_list = vocabulary
@@ -279,14 +275,9 @@ impl SectionTallyBuilder {
         self.universe.get(slot).copied().unwrap_or_default()
     }
 
-    /// One published sentence, the patterns that matched in it, and the
-    /// distinct `(pattern, surface)` pairs those matches carried. Ordinals
-    /// must not decrease; a repeated key counts once.
-    ///
-    /// The two lists are the same fact at two grains, so they are taken
-    /// together: a caller that could supply one without the other could leave
-    /// the panel and the surface-filtered panel disagreeing about one
-    /// sentence.
+    /// Records one published sentence with its matched `PatternKey`s and
+    /// distinct `(pattern, surface)` pairs; `ordinal` must not decrease, and
+    /// duplicate keys in `matched` count once.
     ///
     /// # Errors
     ///
@@ -316,9 +307,6 @@ impl SectionTallyBuilder {
             }
             Ok::<_, SpanStreamError>(event)
         })?;
-        // Once per sentence, before the per-slot pass below: a sentence inside
-        // two sections is recorded in two slots and is still one sentence, so
-        // the whole-corpus figure per surface has to be counted here.
         for (pattern, surface) in surfaces {
             self.surfaces.record_sentence(*pattern, surface);
         }
@@ -335,14 +323,12 @@ impl SectionTallyBuilder {
     }
 
     /// Drains the remainder of the event stream through `End` and returns the
-    /// lean retained value.
+    /// retained [`SectionTally`].
     ///
-    /// Draining is required for liveness: trailing events left unread park the
-    /// producer on a full channel while the coordinator waits to join it.
-    /// The retained snapshot excludes the channel and sweep state.
-    /// It validates ordering and termination only — an event after the
-    /// observed universe never becomes active, so it can affect neither a
-    /// count nor the open-span bound.
+    /// Draining is required for liveness so trailing events do not park the
+    /// producer on a full channel while the coordinator joins it. Trailing
+    /// events validate ordering and termination only; they never become active
+    /// or alter counts.
     ///
     /// # Errors
     ///
@@ -384,8 +370,6 @@ impl SectionTallyBuilder {
             self.surfaces.record(*pattern, surface, slot);
         }
         for (position, pattern) in matched.iter().enumerate() {
-            // A repeated key counts once. The sink supplies distinct keys;
-            // this makes the guarantee local rather than an assumption.
             if matched[..position].contains(pattern) {
                 continue;
             }
@@ -424,10 +408,6 @@ mod tests {
         PatternKey::new(index).unwrap()
     }
 
-    /// The whole-corpus figure per surface is not the row sum. A sentence held
-    /// by two sections is recorded in two slots and is still one sentence, so
-    /// summing the slots would report it twice — which is what the variation
-    /// list would then rank on.
     #[test]
     fn a_sentence_in_two_sections_counts_once_in_the_surface_total() {
         let mut builder = tally(
@@ -459,7 +439,6 @@ mod tests {
         );
     }
 
-    /// The complement: two sentences under one section do accumulate.
     #[test]
     fn the_surface_total_accumulates_across_sentences() {
         let mut builder = tally(
@@ -483,7 +462,6 @@ mod tests {
 
     #[test]
     fn a_sentence_counts_under_every_active_label() {
-        // methods covers 0..4; quote covers 2..3. Sentence 2 is in both.
         let mut t = tally(
             &["methods", "quote"],
             1,
@@ -531,8 +509,6 @@ mod tests {
 
     #[test]
     fn an_adjacent_reopening_stays_active_across_the_boundary() {
-        // Same label closes at 3 and reopens at 3: retire-then-admit must leave
-        // it active at sentence 3. No reference counting is involved.
         let mut t = tally(
             &["methods"],
             1,
@@ -556,7 +532,7 @@ mod tests {
     }
 
     #[test]
-    fn an_overlapping_same_label_span_is_refused() {
+    fn an_overlapping_same_label_span_is_rejected() {
         let mut t = tally(
             &["methods"],
             1,
@@ -584,7 +560,7 @@ mod tests {
     }
 
     #[test]
-    fn a_decreasing_sentence_ordinal_is_refused() {
+    fn a_decreasing_sentence_ordinal_is_rejected() {
         let mut t = tally(
             &["methods"],
             1,
@@ -615,7 +591,6 @@ mod tests {
                 end: 9,
             }],
         );
-        // The caller supplies distinct keys; passing a repeat must still count once.
         t.observe(0, &[key(0), key(0), key(1)], &[]).unwrap();
         assert_eq!(t.count(key(0), 0), 1);
         assert_eq!(t.count(key(1), 0), 1);
@@ -652,7 +627,7 @@ mod tests {
     }
 
     #[test]
-    fn a_vocabulary_past_the_ceiling_is_refused_on_label_count() {
+    fn a_vocabulary_past_the_ceiling_is_rejected_on_label_count() {
         let labels = (0..400)
             .map(|index| format!("s{index:03}"))
             .collect::<Vec<_>>();
@@ -661,7 +636,7 @@ mod tests {
     }
 
     #[test]
-    fn a_vocabulary_past_the_ceiling_is_refused_on_label_bytes_alone() {
+    fn a_vocabulary_past_the_ceiling_is_rejected_on_label_bytes_alone() {
         let long = "x".repeat(RETAINED_CEILING_BYTES + 1);
         assert!(
             SectionTallyBuilder::fits(&coverage(&["short", "methods"]), 1),
@@ -674,16 +649,16 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_vocabulary_never_starts_the_stream() {
+    fn a_rejected_vocabulary_never_starts_the_stream() {
         let started = std::cell::Cell::new(false);
         let long = "x".repeat(RETAINED_CEILING_BYTES + 1);
-        let refusal = admit(&coverage(&[&long]), 1, || {
+        let rejection = admit(&coverage(&[&long]), 1, || {
             started.set(true);
             SpanEvents::from_events(vec![])
         })
         .expect_err("label bytes exceed the retained ceiling");
         assert_eq!(
-            refusal,
+            rejection,
             SectionRefusal {
                 labels: 1,
                 patterns: 1
@@ -691,7 +666,7 @@ mod tests {
         );
         assert!(
             !started.get(),
-            "no stream may be opened when the projection is refused"
+            "no stream may be opened when the projection is rejected"
         );
     }
 
@@ -703,11 +678,15 @@ mod tests {
             SpanEvents::from_events(vec![])
         })
         .expect("one short label fits");
-        assert_eq!(started.get(), 1, "the control for the refusal above");
+        assert_eq!(
+            started.get(),
+            1,
+            "admitted vocabulary starts the stream once"
+        );
     }
 
     #[test]
-    fn chain_table_refusal_preserves_the_exact_section_tally() {
+    fn chain_table_rejection_preserves_exact_section_counts() {
         let patterns = CHAIN_CEILING_BYTES / (size_of::<u64>() * 2) + 1;
         let mut builder = tally(
             &["methods"],
@@ -802,7 +781,7 @@ mod tests {
     }
 
     #[test]
-    fn dynamically_discovered_pattern_rows_refuse_before_exceeding_the_budget() {
+    fn dynamically_discovered_pattern_rows_reject_before_exceeding_the_budget() {
         let coverage = coverage(&["methods"]);
         let mut builder = build(&coverage, 1, SpanEvents::from_events(vec![])).unwrap();
         assert_eq!(

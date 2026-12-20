@@ -2,8 +2,6 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { patternPreview } from "../assets/editor/pattern-editor.js";
 
-// The folded editor bar previews intent, never grammar boilerplate: catalogs
-// conventionally start with `defaults` / `set` / `fragment` lines.
 test("preview names the first pattern-kind definition", () => {
   assert.equal(
     patternPreview("defaults\nset VERBAL := {VERB}.\nfragment 動詞終止形 := [pos=VERB].\n動詞終止形 := [orth=る]."),

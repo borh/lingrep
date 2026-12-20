@@ -174,17 +174,7 @@ pub fn project_pattern_catalog(patterns: &[PatternDescriptor]) -> PatternCatalog
     };
     let mut grouping_fields = fields
         .into_iter()
-        // A compiler-owned key is publication mechanics, and the heuristic
-        // below cannot tell that from research metadata: it only asks whether a
-        // key partitions the catalog usefully, and `priority_order` answers yes
-        // for the wrong reason — it partitions `sf-experimental.lx` exactly as
-        // `layer` does, because a `resolve` statement needed a total order over
-        // the same layers. Offering both puts two spellings of one question in
-        // the browser, of which the numeric one is the less legible.
-        //
-        // Withheld by ownership rather than by name, so a policy key added
-        // later is withheld the day it lands rather than the day someone
-        // notices it in the selector.
+        // Exclude compiler-owned policy keys (such as priority_order) by ownership so they are not offered as grouping fields.
         .filter(|(key, _)| !lingrep_core::fsm::policy::compiler_owned_key(key))
         .filter(|(_, (populated, distinct))| *populated >= 2 && distinct.len() * 2 <= *populated)
         .map(|(key, (populated, _))| GroupingField {
@@ -340,20 +330,6 @@ mod tests {
         assert!(projection.patterns[0].auto_load);
     }
 
-    /// A compiler-owned policy key is never a grouping candidate.
-    ///
-    /// The heuristic asks "does this key partition the catalog usefully", and a
-    /// policy key answers yes for the wrong reason: `priority_order` partitions
-    /// `sf-experimental.lx` four ways because a `resolve` statement needed a
-    /// total order over its layers, not because a researcher has a question
-    /// shaped like it. Offering it alongside `layer` — the same 77 patterns,
-    /// the same four-way split, renumbered — puts two spellings of one question
-    /// in the browser and makes the numeric one look like the authoritative
-    /// answer.
-    ///
-    /// The fixture carries both keys to prove that suppressing
-    /// `priority_order` preserves the researcher's key. A filter over the
-    /// wrong predicate would drop both.
     #[test]
     fn a_policy_key_is_not_offered_as_a_grouping() {
         let with_both = |index: usize, layer: &str, rank: u8| PatternDescriptor {
@@ -367,8 +343,6 @@ mod tests {
                     "priority_order".into(),
                     PatternMetadataValue::Number(rank.to_string()),
                 ),
-                // Not a policy key, and a list, so it fails the heuristic on
-                // its own terms rather than by this rule.
                 (
                     "examples".into(),
                     PatternMetadataValue::String(format!("e{index}")),
@@ -396,9 +370,6 @@ mod tests {
         );
         assert_eq!(projection.default_grouping_field.as_deref(), Some("layer"));
 
-        // And a suppressed key is absent from the per-pattern groups too, not
-        // merely from the selector. A pattern still carrying a `priority_order`
-        // group would let the UI render a grouping it never offered.
         assert!(
             projection.patterns.iter().all(|pattern| {
                 pattern

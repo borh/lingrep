@@ -10,7 +10,6 @@ use lingrep_web::corpus_set::CorpusName;
 use lingrep_web::state::{Config, DetailLimits, RequestStore};
 use tempfile::tempdir;
 
-/// The display name `declared_corpora` would compute: the path's file stem.
 fn display_name_of(path: &std::path::Path) -> String {
     path.file_stem()
         .map(|stem| stem.to_string_lossy().into_owned())
@@ -18,22 +17,10 @@ fn display_name_of(path: &std::path::Path) -> String {
         .unwrap_or_else(|| "corpus".to_string())
 }
 
-/// The main happy path: a ready corpus with shared artifact provenance resolves to
-/// state 1 through `corpus_context_view` — corpus name (stem only), sentence and
-/// document counts, at least one section row, and the identity digest, with
-/// `note == None` and `polling == false`. Only the not-ready "preparing" state
-/// is exercised elsewhere; this closes the state-1 end-to-end gap.
-///
-/// The morphology is incidental here; the owned miniature dictionary keeps the
-/// artifact build real while avoiding a production-UniDic dependency.
 #[tokio::test]
 async fn corpus_context_view_maps_ready_corpus_to_state_one() {
     let dictionary = MiniDictionary::new();
     let directory = tempdir().unwrap();
-    // A Markdown-directory corpus so the build emits a real section region: the
-    // `.methods` div is a non-excluded label, so its sentence is admitted and
-    // recorded as rich provenance that the web display projection counts (see
-    // corpus_query_e2e_test.rs::kwic_views_surface_section_and_document_provenance).
     let corpus = directory.path().join("markdown-corpus");
     fs::create_dir(&corpus).unwrap();
     fs::write(
@@ -73,14 +60,12 @@ async fn corpus_context_view_maps_ready_corpus_to_state_one() {
 
     let view = corpus_context_view(&store, None).await;
 
-    // Name is the corpus path's file stem — never the path itself (trust boundary).
     assert_eq!(view.name, "markdown-corpus");
     assert!(
         !view.name.contains('/'),
         "the displayed name must not carry the corpus path"
     );
 
-    // Identity digest: present, 12 lowercase-hex chars.
     let digest = view
         .identity_digest()
         .expect("state 1 exposes the identity digest");
@@ -95,7 +80,6 @@ async fn corpus_context_view_maps_ready_corpus_to_state_one() {
     assert_eq!(view.sentence_count_label(), Some("3"));
     assert_eq!(view.document_count_label(), Some("1"));
 
-    // State 1 (not a degraded state): no note, not polling.
     assert!(view.note().is_none(), "state 1 carries no note");
     assert!(!view.is_polling(), "a ready corpus does not poll");
 

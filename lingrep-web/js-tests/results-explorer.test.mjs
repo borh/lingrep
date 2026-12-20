@@ -145,16 +145,14 @@ test("variation filtering uses structural identity", () => {
   assert.equal(visibleForVariation("7", "all"), true);
 });
 
-test("an emptied surface filter states why instead of reading as broken", () => {
+test("an emptied surface filter reveals the empty-filter note", () => {
   const note = { hidden: true };
   const detail = {
     querySelector: (selector) =>
       selector === "[data-kwic-filter-empty]" ? note : null,
   };
-  // A surface with a positive corpus count and no retained row: the note shows.
   applyFilterEmptyNote(detail, 0, "7", "all");
   assert.equal(note.hidden, false);
-  // No selection, a section-only selection, or a surviving row: it does not.
   applyFilterEmptyNote(detail, 0, "all", "all");
   assert.equal(note.hidden, true);
   applyFilterEmptyNote(detail, 0, "all", "2");
@@ -165,7 +163,6 @@ test("an emptied surface filter states why instead of reading as broken", () => 
   assert.equal(note.hidden, true);
   applyFilterEmptyNote(detail, 0, "7", "all", "重要");
   assert.equal(note.hidden, true);
-  // A pane without the note is a no-op, not a crash.
   assert.equal(
     applyFilterEmptyNote({ querySelector: () => null }, 0, "7", "all"),
     undefined,
@@ -179,11 +176,10 @@ test("occurrence filtering reads the row's chain flag", () => {
   assert.equal(visibleForOccurrence("false", "chained"), false);
   assert.equal(visibleForOccurrence("false", "standalone"), true);
   assert.equal(visibleForOccurrence("true", "standalone"), false);
-  // A row without the attribute is not a chain component.
   assert.equal(visibleForOccurrence(undefined, "standalone"), true);
 });
 
-test("an emptied occurrence selection states why", () => {
+test("an emptied occurrence selection reveals the empty-occurrence note", () => {
   const note = { hidden: true };
   const detail = {
     querySelector: (selector) =>
@@ -237,8 +233,6 @@ test("named chart maximum excludes the aggregate tail", () => {
 });
 
 test("ranked tail is a textual aggregate", () => {
-  // Surfaces only. The section list is never truncated, so it has no tail to
-  // summarize.
   assert.equal(
     rankedTailSummary(981, 656, 1000),
     "Other: 656 matches across 981 variations (65.6% of these matches)",
@@ -277,26 +271,20 @@ test("catalog comparator supports frequency and surface ordering", () => {
 });
 
 test("the section comparator ranks on the rate and breaks ties by label", () => {
-  // More hits, lower rate: the count order and the rate order disagree, which
-  // is the whole reason the section panel ranks on the rate.
   const busy = { form: "results", count: 80, rate: 200 };
   const dense = { form: "methods", count: 20, rate: 2000 };
   assert.ok(compareCatalogRows(dense, busy, "rate", "desc") < 0);
   assert.ok(compareCatalogRows(dense, busy, "count", "desc") > 0);
-  // Equal rates fall to the label, so a re-render under a surface filter
-  // cannot shuffle rows that tie.
   const first = { form: "a", count: 1, rate: 500 };
   const second = { form: "b", count: 9, rate: 500 };
   assert.ok(compareCatalogRows(first, second, "rate", "desc") < 0);
 });
 
 test("the client's rate matches the server's, rounding included", () => {
-  // `pattern_detail.rs`'s `rate_tenths`: tenths of a ppm, rounded half up.
   assert.equal(rateTenths(1, 1_000_000), 10);
   assert.equal(rateTenths(4, 4), 10_000_000);
   assert.equal(rateTenths(0, 40), 0);
   assert.equal(rateTenths(3, 0), 0, "an empty section has no rate, not NaN");
-  // 1/3 of a million is 333333.33 ppm, so 3333333 tenths.
   assert.equal(rateTenths(1, 3), 3_333_333);
   assert.equal(rateLabel(3_333_333), "333333.3");
   assert.equal(rateLabel(10), "1.0");
@@ -322,7 +310,7 @@ test("selecting never changes sentence expansion", () => {
   });
 });
 
-test("re-selecting a previously inspected row while another is pending re-requests it", () => {
+test("re-selecting an already-inspected row while another is pending re-requests it", () => {
   const current = {
     selectedOrdinal: "7",
     expandedOrdinal: null,
@@ -403,8 +391,6 @@ test("overflow measurement tolerates one css pixel of rounding", () => {
 });
 
 test("a tab with no panel is not a view the selection may fall on", () => {
-  // A run may produce no dendrogram, no sections at all, or a pattern whose
-  // definition the catalog no longer holds.
   assert.deepEqual(
     availableDetailViews(["definition", "concordance"]),
     ["concordance", "definition"],
@@ -414,16 +400,11 @@ test("a tab with no panel is not a view the selection may fall on", () => {
   assert.deepEqual(availableDetailViews(DETAIL_VIEWS), DETAIL_VIEWS);
 });
 
-test("a selection whose panel went away falls back, and no choice prefers the default", () => {
+test("an unavailable selected panel falls back, and an unset choice selects the default", () => {
   assert.equal(resolveDetailView("sections", ["concordance", "sections"]), "sections");
-  // Switching to a pattern with no section counts must not leave the panel
-  // showing nothing at all.
   assert.equal(resolveDetailView("sections", ["concordance"]), "concordance");
   assert.equal(resolveDetailView("concordance", []), null);
 
-  // Before the first detail arrives the only panels on the page are the
-  // catalog-level ones, so the concordance is briefly unavailable. Having no
-  // choice must not be recorded as choosing what was there at that moment.
   assert.equal(resolveDetailView(null, ["sections"]), "sections");
   assert.equal(resolveDetailView(null, ["sections", "concordance"]), "concordance");
   assert.equal(resolveDetailView(null, []), null);

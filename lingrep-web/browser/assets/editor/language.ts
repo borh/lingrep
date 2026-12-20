@@ -106,7 +106,7 @@ const SCHEMA_ATTRIBUTES: Record<string, string> = {
   "conllu.feats": "CoNLL-U FEATS column as written",
   "conllu.misc": "CoNLL-U MISC column as written",
 };
-/** The attributes to complete, as `[name, description]`: the bound corpus's `tokenKeys` when the page names them, known ones first, else every attribute the list above describes. */
+/** Returns completion `[name, description]` pairs from `tokenKeys` (known attributes first), or all entries in `PATTERN_ATTRIBUTES` when `tokenKeys` is empty or absent. */
 export function patternAttributes(tokenKeys: string[] | null | undefined) {
   if (!tokenKeys?.length) return PATTERN_ATTRIBUTES;
   const known = PATTERN_ATTRIBUTES.filter(([name]) => tokenKeys.includes(name));
@@ -287,13 +287,13 @@ const HELP_JA: Record<string, string> = {
 export const help = (text: string, locale: string) => (locale === "ja" ? HELP_JA[text] ?? text.replace(/^UD feature (.+)$/, "UD の素性 $1") : text);
 
 let valueNames: LabelNames | null = null;
-/** Sets the value names completions and hovers read: the `sets` object of label-names.json. */
+/** Sets the label-name tables (the `sets` object of `label-names.json`) used by completions and hovers. */
 export function setValueNames(sets: LabelNames) {
   valueNames = sets;
 }
 const VALUE_SETS: Record<string, string[]> = { upos: ["ud-v2", "spacy"], "dep.rel": ["ud-v2", "clearnlp"] };
 const capitalized = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
-/** The values of `attribute` the label sets name, as `[value, description]`: the name in `locale` (English where a value has no Japanese name), with the UniDic categories a upos tag covers, and the label set for a value only ClearNLP has. */
+/** Returns `[value, description]` pairs for `attribute` from the loaded label sets in `locale` (falling back to English), including UniDic categories for `upos` tags and a ClearNLP label where only ClearNLP defines the value. */
 export function attributeValueNames(attribute: string, locale = "en") {
   const sets = VALUE_SETS[attribute] ?? (attribute.startsWith("unidic.") ? ["unidic"] : []);
   const seen = new Map<string, string>();
@@ -316,14 +316,7 @@ export const PATTERN_KEY_COMPONENTS = [
   ["span", "Concatenate the attribute across the complete capture span"],
 ];
 
-// Descriptive keys a catalog declares, and the compiler-owned keys that are
-// admitted without declaration. Counts are occurrences across the tracked
-// catalogs, which is why `role` and `source` lead: the list was previously
-// missing the four most-used keys entirely.
-//
-// A `schema` block CLOSES a catalog's descriptive key set, so this list is a
-// starting point rather than a guarantee — an undeclared key is refused, and
-// a compiler-owned key is an error to declare.
+// Suggested descriptive metadata keys; a `schema` block closes a catalog's key set so undeclared keys are rejected.
 const DESCRIPTIVE_METADATA_KEYS = [
   ["role", "Declared role (e.g. helper, research)"],
   ["category", "Research category for the declaration"],
@@ -375,7 +368,6 @@ export const PATTERN_TOP_LEVEL = [
   { label: "dependency (incoming)", detail: "[] <-[obj]- []", template: "[upos=${NOUN}] <-[${obj}]- [upos=${VERB}]", type: "function", info: "Find a dependent with a matching head" },
 ];
 
-// Documentation shown on hover. Keyword entries double as operator docs.
 const NEXT_WORD_HELP = "The second word must immediately follow the first. Punctuation and skipped words count.";
 const PATH_HELP = "Follow steps in order. Use ^ to go to a head and [test] to check the current node.";
 
@@ -443,8 +435,6 @@ export const PATTERN_BY_VALUE_DOCS: Record<string, string> = {
   "unidic.pron": "Compare UniDic pronunciations.",
 };
 
-// Signature help for calls that take arguments. `params` render in order with
-// the active one emphasized; `doc` explains the call itself.
 export const PATTERN_SIGNATURES: Record<string, Signature> = {
   next_word: {
     name: "next_word",
@@ -500,9 +490,7 @@ function definitionInHeaders(headers: Iterable<Header>, offset: number) {
 }
 
 export function patternPreview(source: string, label = "Pattern") {
-  // Raw occurrences feed the pick: a name defined both as a fragment and as a
-  // pattern picks its pattern site even though the navigation index dedupes
-  // it away. The (+N more) count stays the distinct definition count.
+  // Include duplicate names when selecting the previewed definition so a pattern shadows a same-named fragment, while counting distinct definitions for `(+N more)`.
   const occurrences = patternDefinitions(source, { includeDuplicates: true });
   if (occurrences.length === 0) return label;
   const picked =

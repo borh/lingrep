@@ -39,11 +39,10 @@ struct DiagramRequest {
 #[derive(Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 enum DiagramResponse {
-    /// The `DiagramCatalog` rendering `ling check --diagram` produces.
+    /// The `DiagramCatalog` rendering that `ling check --diagram` produces.
     Rendered {
         svg: String,
     },
-    /// The source does not compile.
     Invalid,
     /// The source has no pattern or fragment of that name, or its diagram
     /// exceeds a rendering limit.
@@ -110,9 +109,8 @@ struct EditorRequest {
     #[serde(default)]
     lint: bool,
     source: String,
-    /// The key of a served corpus. When it names a ready corpus, `check` also
-    /// binds the source to that corpus's token schema and reports what the
-    /// binding finds, as a run would.
+    /// Served corpus key; when it names a ready corpus, `check` also binds the
+    /// source to that corpus's token schema.
     #[serde(default)]
     corpus: Option<String>,
 }
@@ -146,10 +144,8 @@ struct EditorDiagnostic {
     replacement: Option<char>,
 }
 
-/// The compile facts the editor shows. A deliberate subset of `CompilerStats`:
-/// these are the numbers a catalog author acts on. The budget counters
-/// (`generated_owned_bytes`, `expansion_work`) describe compiler internals and
-/// would read as noise above a query box.
+/// Subset of `CompilerStats` fields exposed to the editor, omitting internal
+/// budget counters.
 #[derive(Serialize)]
 struct EditorStats {
     definitions: usize,
@@ -238,11 +234,11 @@ async fn check(
                 token_keys = Some(keys);
                 match binding_diagnostics(&request.source, &output, &schema, &schema_name) {
                     Ok(found) => diagnostics.extend(found),
-                    Err(refusal) => {
+                    Err(rejection) => {
                         return (
                             StatusCode::UNPROCESSABLE_ENTITY,
                             Json(CheckResponse::Invalid {
-                                diagnostics: vec![*refusal],
+                                diagnostics: vec![*rejection],
                             }),
                         )
                             .into_response();
@@ -271,9 +267,8 @@ async fn check(
     }
 }
 
-/// The token schema of the served corpus `key` and its name as run notices
-/// give it (`family profile`); `None` when no key is given, the key names no
-/// served corpus, or the corpus is not ready.
+/// Returns the token schema, `family profile` label, and completion keys for
+/// `key`, or `None` when absent, unknown, or not ready.
 pub(super) async fn corpus_schema(
     store: &RequestStore,
     key: Option<&str>,
@@ -290,10 +285,9 @@ pub(super) async fn corpus_schema(
     ))
 }
 
-/// What binding `output` to `schema` finds, as a run reports it: a warning per
-/// definition that references an attribute the schema does not carry, or the
-/// refusal a run fails with (a dependency `where` without its edge keys, or a
-/// value-kind conflict).
+/// Binds `output` to `schema`, returning unavailable-attribute warnings or a
+/// fatal schema-binding error (such as a dependency `where` without edge keys
+/// or a value-kind conflict).
 fn binding_diagnostics(
     source: &str,
     output: &CompileOutput,
@@ -619,8 +613,8 @@ fn editor_diagnostics(source: &str, diagnostics: &[Diagnostic]) -> Vec<EditorDia
         .collect()
 }
 
-/// The full-width character a syntax diagnostic's note points at, and the
-/// note's location.
+/// Returns the first full-width character referenced by a syntax diagnostic's
+/// related location.
 fn full_width_note<'a>(
     source: &str,
     diagnostic: &'a Diagnostic,
@@ -693,9 +687,6 @@ fn diagnostic_message(code: DiagnosticCode) -> (&'static str, &'static str, &'st
              separate operands.",
             "editor.diag_pipe",
         ),
-        // Same reason as the arm above: the generic syntax text would name no
-        // recovery, and the unquoted spelling is the whole content of this
-        // one.
         DiagnosticCode::QuotedAttributeValue => (
             "syntax",
             "A token-test value is wrapped in quotes, which are part of the \
@@ -887,7 +878,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_text_literal_or_regex_the_key_fold_changes_is_a_lint() {
+    async fn a_text_literal_or_regex_changed_by_key_fold_is_a_lint() {
         for (source, code, message_key, end) in [
             (
                 "g := [text=ＮＨＫ].",
@@ -950,8 +941,6 @@ mod tests {
         );
     }
 
-    /// It keeps its own message after the promotion: the generic syntax text
-    /// names no recovery, and naming both is why this code exists at all.
     #[test]
     fn an_unspaced_pipe_is_a_syntax_error_that_keeps_its_own_message() {
         let (category, message, _) = diagnostic_message(DiagnosticCode::PipeInBareValue);
@@ -959,7 +948,6 @@ mod tests {
         assert_ne!(message, diagnostic_message(DiagnosticCode::Syntax).1);
     }
 
-    /// For the same reason: the recovery is the message.
     #[test]
     fn a_quoted_value_is_a_syntax_error_that_keeps_its_own_message() {
         let (category, message, _) = diagnostic_message(DiagnosticCode::QuotedAttributeValue);

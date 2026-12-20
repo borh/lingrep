@@ -58,9 +58,8 @@ impl SnapshotInspector {
         self.reader.clone()
     }
 
-    /// Project an already-decoded sentence for a borrowed match reference.
-    /// Synchronous and I/O-free: the caller decodes the sentence (via
-    /// `BoundCorpusReader::decode_sentences`) first. Removes the ordinal re-scan.
+    /// Projects an already-decoded `tokens` sentence for `reference` without I/O;
+    /// callers decode `tokens` first via `BoundCorpusReader::decode_sentences`.
     pub fn project_reference(
         &self,
         tokens: &TokenInfoSentence,

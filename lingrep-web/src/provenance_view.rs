@@ -33,7 +33,7 @@ pub struct ProvenanceDivision {
     pub fields: Box<[ProvenanceField]>,
 }
 
-/// Everything the hit-detail panel shows for one hit's sentence.
+/// Sentence provenance fields rendered in the hit-detail panel.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HitProvenance {
     pub source: String,
@@ -140,8 +140,8 @@ fn metadata_display_value(value: serde_json::Value) -> String {
     }
 }
 
-/// Pure per-key document metadata accumulator shared between frequency
-/// dimension derivation and the question metadata summary endpoint.
+/// Per-key accumulator for document metadata, shared between frequency
+/// dimensions and question metadata summaries.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct MetadataFieldSummary {
     pub(crate) present: u64,

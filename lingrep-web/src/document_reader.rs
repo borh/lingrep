@@ -1,5 +1,5 @@
-//! Documents of a prepared Markdown corpus shown as `ling corpus render`
-//! rendered them, from the reading sidecars bound at startup.
+//! Serves rendered Markdown documents for prepared corpora from startup-bound
+//! reading sidecars.
 
 use std::ops::Range;
 use std::path::PathBuf;
@@ -14,12 +14,12 @@ use lingrep_corpus::{
 
 use crate::corpus_set::CorpusName;
 
-/// Most HTML bytes of rendered blocks one page holds, unless its first block
-/// alone is larger.
+/// Maximum HTML bytes of rendered blocks per page, unless the first block alone
+/// exceeds it.
 pub(crate) const PAGE_BYTES: usize = 64 * 1024;
 
-/// The sidecars `--reading-sidecar` names, each bound to the declared
-/// prepared corpora whose key it records.
+/// Startup-bound reading sidecars from `--reading-sidecar`, matched to declared
+/// prepared corpora.
 #[derive(Default)]
 pub struct ReadingSidecars {
     bound: Vec<Arc<ReadingSidecar>>,
@@ -109,13 +109,13 @@ fn unmatched(key: &ReadingSidecarKey, corpora: &[(&CorpusName, ReadingSidecarKey
     };
     format!(
         "matches no served corpus: it renders analysis identity {}, and {served}. \
-         A corpus prepared again with another analysis needs `ling corpus render` again",
+         A corpus rebuilt with another analysis requires running `ling corpus render` again",
         key.analysis_identity
     )
 }
 
-/// The characters of `analysis.text` that the words `words` of its sentence
-/// cover, or `None` when some of those words have no source text.
+/// Returns the character range in `analysis.text` covered by `words`, or `None`
+/// if any word has no source text.
 pub(crate) fn char_range(
     analysis: &StoredSentenceAnalysis,
     words: Range<usize>,
@@ -137,13 +137,12 @@ pub(crate) enum Anchoring {
     OverLimit,
 }
 
-/// Consecutive rendered blocks, with the sentences the search scope excludes
-/// and the controls that load the blocks before and after them.
+/// Consecutive rendered blocks with scope-excluded sentence ranges and paging
+/// controls.
 #[derive(Template)]
 #[template(path = "fragments/document_pages.html")]
 pub(crate) struct DocumentPages {
-    /// The reader's document address, which takes `blocks_before` or
-    /// `blocks_from`.
+    /// Document endpoint URL accepting `blocks_before` or `blocks_from`.
     pub root_url: String,
     pub earlier: Option<u32>,
     pub later: Option<u32>,
@@ -153,8 +152,8 @@ pub(crate) struct DocumentPages {
 }
 
 impl DocumentPages {
-    /// `page`, with the sentences not `admitted` marked, and the controls
-    /// for the blocks `earlier` and `later` than it when it has them.
+    /// Builds a block page from `page`, marking sentences where `admitted` is
+    /// false and enabling adjacent-block controls when available.
     pub fn of(
         root_url: String,
         page: ReadingPage,
@@ -212,9 +211,8 @@ pub(crate) fn sentences(page: &ReadingPage) -> Vec<SentenceId> {
     page.anchors.iter().map(|anchor| anchor.sentence).collect()
 }
 
-/// The page of `sentence`'s document around it, the highlight ranges of the
-/// characters `chars` of its stored text on that page, and how much of them
-/// the page shows.
+/// Opens the rendered page around `sentence` and computes highlight ranges and
+/// anchoring status for `chars`.
 pub(crate) fn open(
     sidecar: &ReadingSidecar,
     sentence: u64,

@@ -6,13 +6,6 @@ use sha2::{Digest, Sha256};
 use std::process::Command;
 use tower::ServiceExt;
 
-/// The `tree-sitter-lingrep` revision `Cargo.lock` pins.
-///
-/// Read rather than hardcoded: the vendored WASM defines what a lingrep patterns
-/// definition and reference *are* for the editor's navigation, so a manifest
-/// that drifts from the compiler's own grammar is a correctness problem, not a
-/// bookkeeping one. Asserting the manifest against a literal copy of itself —
-/// which this test did — cannot detect that.
 fn pinned_grammar_revision() -> String {
     let lock_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../Cargo.lock");
     let lock = std::fs::read_to_string(&lock_path).expect("workspace Cargo.lock must be readable");

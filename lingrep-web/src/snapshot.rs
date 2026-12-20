@@ -47,7 +47,7 @@ impl Compounds {
     }
 }
 
-/// The options a workbench run applies on top of its catalog.
+/// Options applied to a workbench run on top of its catalog.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RunOptions {
     pub policy_drops: bool,
@@ -79,7 +79,7 @@ pub fn overlaps_of_form(value: Option<&str>) -> Overlaps {
 /// ordered component keys; its `複合項目〔A ＋ B〕` name is a label.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum PatternOrigin {
-    /// A definition the run's catalog declares.
+    /// A definition declared by the run's catalog.
     Authored {
         /// Occurrences that are a component of at least one chain. Zero
         /// unless the run derived compounds.
@@ -197,7 +197,7 @@ pub struct CompletedSnapshot {
     pub named_groups: std::collections::BTreeMap<String, Vec<PatternKey>>,
     pub search_scope: crate::search_scope::SearchScope,
     pub excluded_sentences: u64,
-    /// The sentences `search_scope` admitted in this run's artifact.
+    /// Sentences admitted by `search_scope` in this run's artifact.
     pub admission: lingrep_core::execution::SentenceAdmission,
     /// CLI arguments for the catalog, scope and overlaps; excludes the compound
     /// rows of the Analysis tools page.
@@ -210,23 +210,21 @@ pub struct CompletedSnapshot {
     pub match_refs: Box<[MatchRef]>,
     pub result_index: Option<std::sync::Arc<crate::result_index::ResultIndex>>,
     pub capture_catalog: Box<[CaptureDescriptor]>,
-    /// Exact per-`(pattern, section)` sentence counts, or the reason there are
-    /// none. Run-result data rather than catalog description, which is why it
-    /// hangs here and not off `PatternDescriptor`.
+    /// Exact per-`(pattern, section)` sentence counts, or the reason section
+    /// counts are unavailable.
     pub sections: crate::section_tally::SectionAvailability,
-    /// Sentences the sink observed. Checked against `ExecutionProgress::sentences_admitted` before
-    /// publication; see `resolve_scan`.
+    /// Sentences observed by the sink. Checked against
+    /// `ExecutionProgress::sentences_admitted` before publication; see
+    /// `resolve_scan`.
     pub observed_sentences: u64,
     /// Observed sentences with at least one published match, counted once per
     /// sentence.
     pub matched_sentences: u64,
     pub documents: Option<DocumentSummary>,
     /// Sentences omitted as oversized (`TokenizedAdmission::Omit`), when any.
-    /// A completed run carrying this is degraded-but-published; see the scan's
-    /// banner and the 2026-08-11 robustness plan for the divergence
-    /// argument.
+    /// A completed run carrying omissions is published with a warning banner.
     pub oversized_omissions: Option<lingrep_core::execution::OversizedSentenceOmissions>,
-    /// Attributes the catalog references that the corpus's token schema does
+    /// Attributes referenced by the catalog that the corpus's token schema does
     /// not carry, when any. Positive tests over them matched nothing.
     pub unavailable_attributes: Option<UnavailableAttributes>,
     /// The vector table used to resolve the catalog's `near` tests.

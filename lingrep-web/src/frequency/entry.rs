@@ -294,7 +294,7 @@ fn json_group(value: &serde_json::Value) -> Option<Group<'_>> {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Line {
     pub document: u64,
-    /// The document's source name, which names it on the page when its metadata has no title.
+    /// The document's source name, displayed when its metadata has no title.
     pub source_name: String,
     pub sentence: u64,
     pub start: usize,
@@ -347,8 +347,8 @@ impl LineContext {
     ) -> Self {
         use lingrep_core::token_match::{display_space_before, display_surface};
         let tokens = sentence.len();
-        // The text of `span`, each token's scalar range in it, and its length
-        // in scalars. `leading` admits the space before the span's first token.
+        // Returns the text of `span`, each token's scalar range, and total
+        // scalar length; `leading` includes the space before `span.start`.
         let joined = |span: std::ops::Range<usize>, leading: bool| {
             let mut text = String::new();
             let mut chars = 0;
@@ -560,7 +560,6 @@ impl FrequencyPair {
             .map(|[_, corpus, catalog]| (corpus.as_str(), catalog.as_str()))
     }
 
-    /// The group of `entry`, within the per-group name and value limit.
     fn entry_group(&self, entry: u32) -> Result<Group<'_>, QueryError> {
         Ok(self.table.bounded_group(entry, MAX_QUERY_ITEMS)?)
     }
@@ -631,8 +630,6 @@ impl FrequencyPair {
         Ok(None)
     }
 
-    /// The values of `key` in `slots`, each slot numbering the key's values
-    /// in ascending order, within the projection limits.
     fn values_of(&self, key: &str, slots: &[usize]) -> Result<Vec<String>, QueryError> {
         let index = self.key_index(key)?;
         let mut budget = ProjectionBudget::default();
@@ -646,7 +643,6 @@ impl FrequencyPair {
             .collect()
     }
 
-    /// Each value of `key` read as a finite number, else NaN, by slot.
     fn numbers_of(&self, key: &str) -> Result<Vec<f64>, QueryError> {
         Ok(self.table_documents.numbers(self.key_index(key)?)?)
     }
@@ -831,8 +827,8 @@ impl FrequencyPair {
     }
 
     /// The entry's occurrences under `conditions` from `offset`, in corpus
-    /// order, matched from the sentences the table records for the entry in
-    /// the admitted documents.
+    /// order, matched from the sentences that the table records for the entry
+    /// in the admitted documents.
     ///
     /// # Errors
     ///
@@ -1213,8 +1209,6 @@ mod tests {
 
     use hegel::generators;
 
-    /// Every finite value falls in exactly one column, in value order, and
-    /// a column's `lo` and `hi` are its least and greatest values.
     #[hegel::test(test_cases = 300, derandomize = true)]
     fn range_columns_partition_the_values_in_order(tc: hegel::TestCase) {
         let integers = tc.draw(generators::booleans());

@@ -42,7 +42,6 @@ fn matched_carries_sentence_local_spans_and_capture_values() {
         vec![tok("猫", "名詞"), tok("が", "助詞")],
         vec![tok("は", "助詞"), tok("走る", "動詞")],
     ];
-    // Named capture so we can assert complete capture values, not just the span.
     let result = analyze_tokens("pattern v := (?<verb> [upos=動詞]).", &lines);
     let SampleAnalysis::Matched { sentences } = result else {
         panic!("expected Matched");
@@ -69,11 +68,7 @@ fn matched_carries_sentence_local_spans_and_capture_values() {
 
 #[test]
 fn multiple_patterns_and_empty_lines_are_handled() {
-    let lines = vec![
-        vec![tok("猫", "名詞")],
-        vec![], // empty line contributes no tokens and no offset drift
-        vec![tok("走る", "動詞")],
-    ];
+    let lines = vec![vec![tok("猫", "名詞")], vec![], vec![tok("走る", "動詞")]];
     let result = analyze_tokens(
         "pattern n := [upos=名詞]. pattern v := [upos=動詞].",
         &lines,
@@ -159,10 +154,6 @@ fn compile_error_is_failed() {
     ));
 }
 
-// ---------------------------------------------------------------------------
-// Published composition reaches the sample view model.
-// ---------------------------------------------------------------------------
-
 fn composition_shape(constellation: &lingrep_web::sample::SampleSentence) -> Vec<String> {
     constellation
         .composition
@@ -176,9 +167,6 @@ fn composition_shape(constellation: &lingrep_web::sample::SampleSentence) -> Vec
         .collect()
 }
 
-/// Total by construction so the helper itself never panics; a non-`Matched`
-/// analysis surfaces as the caller's `expect`, inside the test where the
-/// workspace panic floor permits it.
 fn matched_constellations(
     source: &str,
     lines: &[Vec<TokenInfo>],
@@ -250,8 +238,6 @@ fn overlapping_publications_reach_the_view_as_one_region() {
 
 #[test]
 fn no_gap_is_invented_across_a_line_boundary() {
-    // Line 1 ends with a published match; line 2 begins with one. Composition
-    // is per line, so nothing bridges the boundary.
     let lines = vec![
         vec![tok("が", "助詞"), tok("猫", "名詞")],
         vec![tok("走る", "動詞"), tok("を", "助詞")],
@@ -271,7 +257,6 @@ fn no_gap_is_invented_across_a_line_boundary() {
     }
 }
 
-/// One token per character, tagged 名詞.
 fn characters(text: &str) -> Vec<TokenInfo> {
     text.chars().map(|c| tok(&c.to_string(), "名詞")).collect()
 }
@@ -300,8 +285,6 @@ fn run_within(
 fn claims_beyond_the_request_budget_are_counted_and_not_checked() {
     use lingrep_web::sample::{ClaimBudget, ClaimFailureKind, SampleClaims};
     assert_eq!(ClaimBudget::REQUEST.claims, 256);
-    // The first counterexample fails and the last one would: the last is past
-    // the budget, so only the first is reported.
     let filler = "\"丁\", ".repeat(ClaimBudget::REQUEST.claims - 2);
     let source = format!(
         "examples: [\"甲\"] counterexamples: [\"甲\", {filler}\"丙\", \"丁\", \"甲\"] \
@@ -617,8 +600,6 @@ fn a_match_token_carries_the_source_ranges_of_the_element_and_reference_that_con
 #[test]
 fn a_counterexample_that_no_single_relaxation_matches_is_listed_as_vacuous() {
     use lingrep_web::sample::{SampleClaims, VacuousClaim};
-    // `甲丁` is one token test from `甲 乙`; `丁丁丁` is not within one
-    // relaxation of it.
     let run = run_of("counterexamples: [\"甲丁\", \"丁丁丁\"] pattern a := 甲 乙.");
     let SampleClaims::Checked(report) = run.claims else {
         panic!("the claims are checked");

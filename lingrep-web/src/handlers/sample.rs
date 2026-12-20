@@ -1,19 +1,9 @@
-//! The standalone Sample debugger and the sample form shared with the Analysis
-//! tools page.
+//! Standalone Sample debugger (`/sample`) and the shared `/api/sample` handler.
 //!
-//! The page holds no workbench and does not re-post the corpus search's live
-//! pattern. A hit's debug link names a workbench revision, which the page
-//! reads once to seed the pattern. A sentence reference opens its stored tokens.
-//! For edited or pasted text, Automatic selects the live analyzer by its
-//! recorded semantic identity when the request names a corpus.
-//!
-//! Admission runs in strict order so the cheapest checks reject first: size
-//! caps (413) need no dictionary or worker slot; the semaphore (429) needs no
-//! dictionary. The blocking task retains the worker slot until analysis ends,
-//! including after request cancellation. `store.context.plan()` is resolved
-//! *inside* the blocking closure because its first-call dictionary load is
-//! synchronous I/O that must not run on the async executor; a load failure
-//! surfaces as 503.
+//! Requests check size caps (413) before acquiring a worker slot from
+//! `SAMPLE_SLOTS` (429), retain the slot until blocking work completes, and
+//! resolve `store.context.plan()` inside `spawn_blocking` because first-call
+//! dictionary loading performs synchronous I/O.
 
 use std::sync::Arc;
 use std::sync::LazyLock;
@@ -36,8 +26,7 @@ use crate::sample::analyze_sample_for;
 use crate::state::{RequestStore, TokenizerUnavailable};
 use crate::templates::{SampleResults, render_error};
 
-// Matches `handlers::search::MAX_PATTERN_BYTES` and the compiler's 1 MiB
-// source-byte ceiling, so a real grammar file can also be tested on sample text.
+// Matches `handlers::search::MAX_PATTERN_BYTES` and the compiler's 1 MiB source-byte ceiling.
 const MAX_PATTERN_BYTES: usize = 1 << 20;
 const MAX_SAMPLE_BYTES: usize = 64 * 1024;
 const MAX_SAMPLE_LINES: usize = 2000;
@@ -165,17 +154,15 @@ pub fn page_routes() -> Router<RequestStore> {
 struct SampleQuery {
     corpus: Option<String>,
     sentence: Option<u64>,
-    /// With `revision`, the Analysis tools run whose pattern seeds the page.
+    /// With `revision`, identifies the Analysis tools run whose pattern seeds the page.
     workbench: Option<String>,
     revision: Option<u64>,
 }
 
-/// The corpus sentence the page opens with.
 struct OpenedSentence {
     corpus: String,
     ordinal: u64,
     text: String,
-    /// The language tag of the corpus the sentence is from.
     lang: String,
 }
 
@@ -194,18 +181,11 @@ struct SamplePage {
     vibrato_available: bool,
 }
 
-/// What the page opens with when nothing else seeds it: one definition with
-/// one capture that matches two of the three default sample sentences, so the
-/// first view shows a match, a capture and an unmatched sentence.
 const STARTER_PATTERN: &str = "\
 # A verb of thinking followed by a passive auxiliary: 考えられる, 思われる.
 pattern thought := verb:[lemma in {考える, 思う}] [lemma in {られる, れる}].
 ";
 
-/// Seeded from the pattern of the Analysis tools run that a match's debug link
-/// names while that run is displayed, otherwise from the `--patterns` file when the
-/// operator named one, and otherwise from [`STARTER_PATTERN`]. Each page's
-/// pattern box then persists its own draft under its own id.
 async fn sample_page(
     State(store): State<RequestStore>,
     axum::extract::Query(query): axum::extract::Query<SampleQuery>,
@@ -274,9 +254,8 @@ async fn sample_page(
 }
 
 fn fragment(status: StatusCode, key: &str, message: &str) -> Response {
-    // Shared `ErrorFragment` markup with Askama escaping; the plain-text
-    // fallback is unreachable for this static template but keeps the handler
-    // panic-free. Messages are fixed literals — never interpolate user input.
+    // `message` must be a fixed literal because the `unwrap_or_else` fallback
+    // returns it unescaped.
     let html = render_error(key, message).unwrap_or_else(|_| message.to_owned());
     (status, Html(html)).into_response()
 }
@@ -491,10 +470,6 @@ pub async fn run_sample(
             "This corpus is unavailable.",
         );
     }
-    // The tokenizer's first-call dictionary load is synchronous I/O; resolve it
-    // inside the blocking pool so the async executor never blocks. A load
-    // failure returns `Err(TokenizerUnavailable)` (503); a genuine join failure
-    // is the outer `Err` (500).
     let selected = definition.clone();
     let outcome = tokio::task::spawn_blocking(move || {
         let _permit = permit;

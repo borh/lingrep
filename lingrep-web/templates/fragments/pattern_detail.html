@@ -27,8 +27,6 @@
           <h3 id="definition-expanded-heading"><span data-i18n="detail.definition_expanded">Fully expanded</span></h3>
           <button type="button" class="btn btn-compact btn-secondary definition-copy" data-copy-definition="expanded"><span data-i18n="detail.copy_definition">Copy</span></button>
         </div>
-        {# Valid lingrep patterns, not a rendering of it: this compiles on its own and can
-           be pasted straight back into the pattern editor. #}
         <pre class="definition-source"><code data-definition-expanded>{{ expanded }}</code></pre>
         <p class="definition-references" data-i18n="detail.definition_references" data-i18n-args='{"n": {{ definition.references.len() }}}'>Resolved {{ definition.references.len() }} reference(s):</p>
         <ul class="definition-reference-list">{% for reference in definition.references %}<li><button type="button" class="definition-reference-chip" data-jump-definition="{{ reference }}"><code>@{{ reference }}</code></button></li>{% endfor %}</ul>
@@ -91,23 +89,12 @@
         <button type="button" class="btn btn-compact btn-secondary" data-view-filtered-concordance="section" hidden></button>
       </div>
       <p class="section-rate-note" data-i18n="detail.section_rate">Each matching sentence counts once per section. Rates are per million sentences in that section.</p>
-      {# Both notes are hidden until a surface filter is pressed, and exactly
-         one of them is shown then: the counts either narrowed to the selection
-         or they did not, and a reader cannot tell which from the numbers. #}
       {% match projection.surface_sections %}{% when Some with (matrix) %}
       <p class="section-scope-note" data-section-scope-note hidden role="status" data-i18n="detail.section_scope_surface">These counts and rates are for the selected surface.</p>
-      {# Corpus-exact sentence counts per surface, positionally aligned with
-         the rows above and the unlabelled row last. Emitted as JSON rather
-         than per-row attributes: a pattern may carry more surfaces than rows,
-         so the transpose is the smaller document. #}
       <script type="application/json" data-surface-sections>{{ matrix.to_json()|safe }}</script>
       {% when None %}
       <p class="section-scope-note" data-section-scope-note hidden role="status" data-i18n="detail.section_scope_all">These counts cover the whole pattern. The surface filter does not narrow them.</p>
       {% endmatch %}
-      {# The list is never truncated: a section distribution is bounded by the
-         corpus's label inventory, so hiding its tail made a reader click to see
-         a chart that already fitted. The tools remain for a corpus with enough
-         labels to be worth searching. #}
       <div class="ranked-filter" data-ranked-list="section" data-ranked-limit="{{ projection.sections.len() }}" data-ranked-expanded="true">
         {% if projection.section_tools() %}<div class="ranked-tools"><label class="ranked-search-label"><span data-i18n="detail.search_sections">Search sections</span> <input type="search" data-ranked-search="section"></label><label class="ranked-order-label"><span data-i18n="detail.order">Order</span> <select data-ranked-order><option value="rate-desc" data-i18n="detail.order_rate">Rate ↓</option><option value="count-desc" data-i18n="detail.order_freq">Frequency ↓</option><option value="name-asc" data-i18n="detail.order_name">Name ↑</option></select></label></div>{% endif %}
         <ol class="section-overview">
@@ -119,9 +106,6 @@
       </div>
     </section>
     {% else %}
-    {# Empty for two unrelated reasons, and a reader cannot act on either
-       without being told which. Silence here is what made the panel read as
-       broken. #}
     <section class="detail-view section-distribution section-empty" data-detail-view="sections" data-section-empty aria-labelledby="section-heading">
       <h3 id="section-heading"><span data-i18n="detail.section_heading">Section distribution — scope</span></h3>
       {% if projection.corpus_section_labels == 0 %}
@@ -210,11 +194,6 @@
       </div>
     </section>
     {% when None %}{% endmatch %}
-  {# The controls stick over the table they operate and no further: their
-     containing block is this region, so the distribution charts above it pass
-     under nothing on their way up. The pattern name rides along in the strip
-     because two hundred rows into a concordance it is the one thing every
-     other figure in the strip is about. #}
   {% if let Some(patterns) = overlap_patterns %}{% if !patterns.is_empty() %}
   <section class="detail-view chain-panel" data-detail-view="published-overlaps" aria-labelledby="published-overlaps-heading">
     <h3 id="published-overlaps-heading" data-i18n="detail.published_overlaps">Published overlaps</h3>

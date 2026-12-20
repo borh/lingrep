@@ -95,7 +95,7 @@ test('token details list the dependency right after the portable keys and leave 
   assert.equal(basicAttributeKeys(Object.fromEntries(Array.from({length:30},(_,i)=>[`k${i}`,'v']))).length,18);
 });
 
-test('search, saved files, CLI replay and Analysis tools agree on the query across scopes', async () => {
+test('search, saved files, CLI replay and Analysis tools produce the same query across scopes', async () => {
   const {savedQuestion, questionFile} = await import('./location.js');
   const source = 'noun := [upos=NOUN].', dataset = '本', analysis = 'a'.repeat(64);
   const vectors_blake3 = 'b'.repeat(64);

@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 # Requires network access for the clone below and for `tree-sitter build --wasm`,
-# which downloads wasi-sdk into `~/.cache/tree-sitter` on first use. Emscripten
-# is not used.
+# which downloads wasi-sdk into `~/.cache/tree-sitter` on first use.
 for tool in tree-sitter git jq sha256sum; do command -v "$tool" >/dev/null || { echo "missing required tool: $tool" >&2; exit 1; }; done
 asset_root=$(cd "$(dirname "$0")" && pwd -P)
 repo_root=$(git -C "$asset_root" rev-parse --show-toplevel)

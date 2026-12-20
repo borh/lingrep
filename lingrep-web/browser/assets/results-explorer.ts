@@ -46,7 +46,7 @@ export function parseSourceRanges(value?: string | null) {
   });
 }
 
-/** Whether the element a token's ranges begin with, or a reference that reached it, covers `offset`. */
+/** Returns true when `offset` falls within any inclusive `[from, to]` pair in `ranges`. */
 export function sourceRangesCover(ranges: [number, number][], offset: number) {
   return ranges.some(([from, to]) => from <= offset && offset <= to);
 }
@@ -234,8 +234,7 @@ export function namedMaximum(entries: {count: number}[]) {
   return Math.max(1, ...entries.map((entry) => Number(entry.count)));
 }
 
-/** The surface list's tail note. The section list has none: it is never
- *  truncated, being bounded by the corpus's own label inventory. */
+/** Formats the surface list's tail note; section lists are never truncated because they are bounded by the corpus label inventory. */
 export function rankedTailSummary(entryCount: number, hitCount: number, retainedCount: number) {
   const percentage = retainedCount === 0
     ? "0.0"
@@ -278,21 +277,13 @@ export function compareCatalogRows(left: CatalogRow, right: CatalogRow, key: str
   if (key === "count") order = left.count - right.count;
   else if (key === "rate") order = left.rate - right.rate;
   else order = left.form.localeCompare(right.form, "ja");
-  // Ties fall to the label, so a rate order is total and a re-sort under a
-  // surface filter cannot shuffle equal rows about.
   if (order === 0 && key !== "form") {
     return left.form.localeCompare(right.form, "ja");
   }
   return order * sign;
 }
 
-/**
- * Tenths of one occurrence per million sentences.
- *
- * The same arithmetic as `pattern_detail.rs`'s `rate_tenths`, including its
- * half-up rounding, so a value recomputed here after a surface filter matches
- * the one the server rendered before it.
- */
+/** Tenths of one occurrence per million sentences, matching `rate_tenths` in `pattern_detail.rs` (half-up rounding). */
 export function rateTenths(count: number, universe: number) {
   if (!universe) return 0;
   return Math.floor((count * 10000000 + Math.floor(universe / 2)) / universe);
@@ -418,7 +409,6 @@ export function beginCorpusRequest() {
 }
 export function finishCorpusRequest(target: HTMLElement) {
   target.setAttribute("aria-busy", "false");
-  // A new revision invalidates every captured per-pattern place.
   patternUiState.clear();
 }
 export function failCorpusRequest() {
@@ -460,8 +450,6 @@ function finishSampleRequest(target: HTMLElement) {
   markSampleStale(false);
   const status = target.closest<HTMLElement>("[data-sample-workspace]")
     ?.querySelector<HTMLElement>("[data-sample-status]");
-  // The status line is the page's one live region for a run: it announces the
-  // counts, not the whole result.
   if (status) {
     status.classList.add("visually-hidden");
     // Swapped-in markup is localized after this runs, so the counts are
@@ -474,7 +462,6 @@ function finishSampleRequest(target: HTMLElement) {
   restoreSampleSelection(target);
 }
 
-/** The detail rail that shows selections made in `node`'s sample results. */
 function sampleDetailFor(node: HTMLElement | null) {
   return node?.closest<HTMLElement>("[data-sample-workspace], [data-inline-sample-drawer]")
     ?.querySelector<HTMLElement>("[data-sample-detail]") ?? null;
@@ -501,12 +488,10 @@ function fillSamplePanel(detail: HTMLElement, name: string, template: HTMLTempla
   return body;
 }
 
-/** Scrolls the selected sentence clear of a detail panel docked over the sentences. */
 function keepSelectionVisible(selected: HTMLElement | null) {
   selected?.closest<HTMLElement>("[data-sample-sentence]")?.scrollIntoView({ block: "nearest" });
 }
 
-/** Selects the bar `id` (`match` or `match-capture`) in `results`, or none for `null`. */
 function selectSampleBar(results: HTMLElement, id: string | null, { reveal = true } = {}) {
   results.querySelectorAll<HTMLElement>("[data-sample-bar]").forEach((cell) => {
     const selected = cell.dataset.sampleBar === id;
@@ -530,7 +515,6 @@ function selectSampleBar(results: HTMLElement, id: string | null, { reveal = tru
   showSampleSource(detail, "explain", definition ? { definition } : { ranges: [] });
 }
 
-/** Selects the token `index` in `results`, or none for `null`. */
 function selectSampleToken(results: HTMLElement, index: string | null, { reveal = true } = {}) {
   let ranges: [number, number][] = [];
   results.querySelectorAll<HTMLElement>("[data-sample-token]").forEach((button) => {
@@ -559,7 +543,6 @@ function showSampleSource(detail: HTMLElement, tab: string, source: HTMLElementE
   }
 }
 
-/** Reapplies the rail's selection to results that replaced the ones it was made in. */
 function restoreSampleSelection(target: HTMLElement) {
   const detail = sampleDetailFor(target);
   const results = target.querySelector<HTMLElement>("[data-sample-results]");
@@ -576,7 +559,6 @@ function restoreSampleSelection(target: HTMLElement) {
   }
 }
 
-/** Marks the sample page's results as belonging to an earlier pattern, or not. */
 function markSampleStale(stale: boolean, from: number | null = null) {
   const results = document.getElementById("sample-results");
   const note = document.querySelector<HTMLElement>("[data-sample-stale]");
@@ -588,7 +570,6 @@ function markSampleStale(stale: boolean, from: number | null = null) {
 }
 
 let referenceKeys: string[] | null = null;
-/** Lists the attributes the sample tokenizer supplies in the Reference tab. */
 async function renderSampleReference(tokenKeys?: string[] | null) {
   const body = document.querySelector<HTMLElement>("[data-sample-reference-attributes] tbody");
   if (!body) return;
@@ -753,9 +734,6 @@ const rowInteractiveSelector = [
   "[data-copy-text]",
 ].join(",");
 
-// The inspector is a persistent dock owned by the results explorer, not a
-// table row: opening a hit never moves the KWIC list. The dock shell lives
-// in results_explorer.html; rows target #inspector-body via htmx.
 export function inspectorDock(root: Element | null) {
   const explorer = root?.closest<HTMLElement>(".results-explorer") ?? null;
   if (!explorer) return null;
@@ -776,12 +754,7 @@ export function inspectorTitle(ordinal: string) {
 
 const WIDE_QUERY = "(min-width: 64rem)";
 
-// Terminal SSE event names after which the stream is finished: the
-// app.js "connection lost" notice is a transport-level aid and must not
-// stack under (or behind) a terminal server message. Keyed on the event
-// *name* (htmx:sseMessage's detail is the raw MessageEvent) rather than on
-// markup, so every emitter of a terminal frame is covered — the revision-
-// status error frame and the "Request not found" frame alike.
+// Terminal SSE event names from stream.rs; keyed on event name so app.js suppresses the disconnect notice after any terminal frame.
 const FINISHED_SSE_EVENTS = new Set(["result", "error", "cancelled"]);
 
 export function isFinishedSseEvent(eventName: string) {
@@ -1267,8 +1240,7 @@ function controllerFor(grid: HTMLTableElement) {
   return controller;
 }
 
-// Filter the pattern catalog rows by name; when a query is active the group
-// headers go away so their (global) counts aren't mistaken for filtered ones.
+// Hide group headers while filtering because their counts are unfiltered totals.
 function applyRailFilter(input: HTMLInputElement) {
   const rows = input.closest<HTMLElement>(".pattern-rail")
     ?.querySelectorAll<HTMLElement>("#pattern-rows > tr[data-authored-index]");
@@ -1285,15 +1257,6 @@ function applyRailFilter(input: HTMLInputElement) {
   }
 }
 
-/**
- * Publishes the sticky control strip's height, so the concordance's own column
- * headers pin directly under it instead of behind it.
- *
- * Two sticky elements in one region do not stack by themselves: each is offset
- * from the scrollport, not from the other. The strip wraps at narrow widths and
- * its filter status is rewritten as filters change, so the height is observed
- * rather than assumed.
- */
 const kwicHeaderSize =
   typeof ResizeObserver === "undefined"
     ? null
@@ -1320,12 +1283,7 @@ function trackKwicHeader(root: ParentNode = document) {
   kwicHeaderSize.observe(header);
 }
 
-/**
- * The views one run offers, in tab order. Concordance is first because it is
- * what the edit→run loop is about: the charts answer questions asked once per
- * run, and stacking them above the table put ~600px of them between the editor
- * and the first hit.
- */
+/** Detail view names in tab order; the first entry is the default view. */
 export const DETAIL_VIEWS = ["concordance", "sections", "clusters", "stylometry", "definition", "chains", "published-overlaps"];
 
 export function compareChainRows(left: DOMStringMap, right: DOMStringMap, sort: string) {
@@ -1337,37 +1295,15 @@ export function compareChainRows(left: DOMStringMap, right: DOMStringMap, sort: 
     || Number(left.chainCompound) - Number(right.chainCompound);
 }
 
-/** What the reader chose, or `null` while they have chosen nothing.
- *
- *  The distinction is load-bearing. The catalog-level panels are on the page
- *  before `#detail-body` has been filled, so at first paint the only available
- *  view is `sections`; a plain "current selection" would be captured by that
- *  and the concordance would never become the default it is meant to be.
- *  A choice survives a pattern swap deliberately — switching pattern while
- *  reading the section chart should not throw the reader back to the table —
- *  and is not persisted across runs. */
+// Explicit tab selection (null until chosen), preserved across pattern swaps within a run so catalog-level panels rendered before `#detail-body` do not override the default view.
 let chosenDetailView: string | null = null;
 
-/**
- * Which views the selection may fall on, given what is on the page.
- *
- * Panels live in two places — the catalog-level charts beside `#detail-body`,
- * the per-pattern ones inside it — and a run may produce neither dendrogram,
- * no sections at all, or a pattern whose definition the catalog no longer
- * holds. A tab with no panel is hidden rather than selectable-and-empty.
- */
+/** Filters `DETAIL_VIEWS` to the views present on the page, preserving tab order. */
 export function availableDetailViews(present: string[]) {
   return DETAIL_VIEWS.filter((name) => present.includes(name));
 }
 
-/**
- * The view to show, given what the reader chose and what is available.
- *
- * `chosen` is `null` until the reader picks one, and the default is preferred
- * over whatever happens to be present — otherwise a transiently unavailable
- * concordance, which is the state of every page before its first detail
- * arrives, would permanently demote it.
- */
+/** Returns `chosen` if available, else the default view (`DETAIL_VIEWS[0]`) if available, else the first available view or null. */
 export function resolveDetailView(chosen: string | null, available: string[]) {
   for (const candidate of [chosen, DETAIL_VIEWS[0]]) {
     if (candidate !== null && available.includes(candidate)) return candidate;
@@ -1388,7 +1324,6 @@ function applyDetailView() {
     DETAIL_VIEWS.filter((name) => panels.get(name)!.length > 0),
   );
   const shown = resolveDetailView(chosenDetailView, available);
-  // A strip offering one view is chrome, not navigation.
   tabs.hidden = available.length < 2;
   for (const tab of tabs.querySelectorAll<HTMLElement>("[data-detail-tab]")) {
     const name = tab.dataset.detailTab!;
@@ -1414,7 +1349,6 @@ function selectDetailView(name: string, { focus = false } = {}) {
     ?.focus();
 }
 
-/** Only the expand button of the row that holds focus is a tab stop. */
 function syncExpandTabStops(grid: HTMLTableElement, current: Element | null) {
   for (const button of grid.querySelectorAll<HTMLElement>("[data-expand-sentence]")) {
     button.tabIndex = button.closest<HTMLElement>(".kwic-row") === current ? 0 : -1;
@@ -1586,8 +1520,6 @@ async function applyRowFilters(detail: HTMLElement | null, after?: (rows: HTMLEl
       ? t("detail.clear_query")
       : t("detail.clear_query_value", { query: textQuery });
   }
-  // The scope note says which population the panel is describing, and the
-  // panel narrows to the selection wherever the run counted it.
   const scopeNote = detail.querySelector<HTMLElement>("[data-section-scope-note]");
   if (scopeNote) scopeNote.hidden = surfaceSelected === "all";
   narrowSectionsToSurface(detail, surfaceSelected);
@@ -1603,17 +1535,8 @@ async function applyRowFilters(detail: HTMLElement | null, after?: (rows: HTMLEl
   after?.(page.rows);
 }
 
-/**
- * Narrows the section panel to the selected surface.
- *
- * The counts are corpus-exact per (pattern, surface, section) and ship with
- * the fragment, positionally aligned with the rendered rows and the
- * unlabelled row last. The rates are recomputed here rather than shipped: a
- * section's universe is what it always was, so only the numerator moved.
- *
- * A pattern the run refused to cross-tabulate carries no blob, and the panel
- * then keeps the whole pattern's counts and says so.
- */
+// `[data-surface-sections]` maps each surface key to corpus-exact per-section counts indexed by `data-matrix-index` (unlabelled row last).
+// When the server omits the blob for a pattern, the panel retains whole-pattern counts.
 function narrowSectionsToSurface(detail: HTMLElement, surfaceSelected: string) {
   const list = detail.querySelector<HTMLElement>('[data-ranked-list="section"]');
   const blob = detail.querySelector<HTMLElement>("[data-surface-sections]");
@@ -1626,13 +1549,8 @@ function narrowSectionsToSurface(detail: HTMLElement, surfaceSelected: string) {
   }
   const counts = surfaceSelected === "all" ? null : matrix[surfaceSelected];
   for (const row of rankedRows(list)) {
-    // `data-matrix-index`, not the row's position: a previous filter may have
-    // re-ranked the list, and reading the matrix positionally then attaches
-    // one section's counts to another's row and denominator.
+    // Index the matrix by `data-matrix-index` rather than DOM order because prior sorts reorder rows.
     const position = Number(row.dataset.matrixIndex);
-    // `data-full-count` is the invariant the server rendered; `data-count` is
-    // what the panel is currently showing, which every other reader of this
-    // list already treats as the live value.
     const count = counts
       ? (counts[position] ?? 0)
       : Number(row.dataset.fullCount);
@@ -1645,9 +1563,6 @@ function narrowSectionsToSurface(detail: HTMLElement, surfaceSelected: string) {
     const rateSlot = row.querySelector<HTMLElement>("[data-rate-label]");
     if (rateSlot) rateSlot.textContent = `${rateLabel(tenths)} ppm`;
   }
-  // Re-ranked, because a distribution that is not in order is not one. The
-  // list keeps whatever order the reader chose; a list with no control keeps
-  // the order it was rendered in.
   reorderRankedList(list, rankedOrder(list));
 }
 
@@ -1712,8 +1627,7 @@ function updateRankedTail(list: HTMLElement) {
   const entries = [...list.querySelectorAll<HTMLElement>("[data-ranked-entry]")];
   const limit = Number(list.dataset.rankedLimit);
   const tail = list.querySelector<HTMLElement>("[data-ranked-tail]");
-  // Bars first, and unconditionally: a list short enough to have no tail still
-  // has bars, and they still move when a surface filter narrows the counts.
+  // Update bar widths before the tail early-return so short lists without a tail still rescale.
   renderRankedBars(list);
   if (!tail) return;
   const hidden = rankedTail(
@@ -1727,15 +1641,6 @@ function updateRankedTail(list: HTMLElement) {
   );
 }
 
-/**
- * Scales every bar in one ranked list against the largest value of whatever
- * that list is ranked on.
- *
- * The section panel is a distribution over sections, so its bar is the rate
- * and not the count: a section holding ten times the sentences collects ten
- * times the hits from a pattern with no preference at all, and a count bar
- * reports that rather than anything about the pattern.
- */
 function renderRankedBars(list: HTMLElement) {
   const rows = rankedRows(list);
   const maximum = namedMaximum(rows.map((row) => ({ count: rankedMetric(list, row) })));
@@ -1746,7 +1651,6 @@ function renderRankedBars(list: HTMLElement) {
   }
 }
 
-/** Every drawn row, the unlabelled section included. */
 function rankedRows(list: HTMLElement) {
   return [
     ...list.querySelectorAll<HTMLElement>("[data-ranked-entry]"),
@@ -1760,7 +1664,6 @@ function rankedMetric(list: HTMLElement, row: HTMLElement) {
     : Number(row.dataset.count);
 }
 
-/** The order a list is in, whether or not it offers a control to change it. */
 function rankedOrder(list: HTMLElement) {
   const select = list.querySelector<HTMLSelectElement>("[data-ranked-order]");
   if (select) return select.value;
@@ -1781,10 +1684,7 @@ function reorderRankedList(list: HTMLElement, value: string) {
   const field = key === "name" ? "form" : key === "rate" ? "rate" : "count";
   entries.sort((left, right) =>
     compareCatalogRows(row(left), row(right), field, direction));
-  // Before the tail summary, or before the unlabelled row when a list is short
-  // enough to have no tail. `insertBefore(entry, null)` appends, which on a
-  // short section list would move every ranked row past `(no section)` and
-  // leave the unlabelled bucket at the top.
+  // Insert before the tail summary or `.section-none` so short section lists keep the unlabelled bucket last.
   const anchor = body.querySelector<HTMLElement>("[data-ranked-tail]")
     ?? body.querySelector<HTMLElement>(".section-none");
   for (const entry of entries) body.insertBefore(entry, anchor);
@@ -1936,7 +1836,7 @@ if (typeof document !== "undefined") {
     const address = readerAddress(location.hash);
     if (scope && address) history.replaceState(history.state, "", readerUrl(address.read, scope));
   });
-  // `close` does not bubble, so this listens in the capture phase.
+  // HTMLDialogElement `close` events do not bubble (HTML Standard), so listen in the capture phase.
   document.addEventListener("close", (event) => {
     const origin = event.target;
     if (!(origin instanceof HTMLDialogElement)) return;
@@ -1961,8 +1861,6 @@ if (typeof document !== "undefined") {
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", opening);
   else opening();
 
-  // Locale flip: re-render the strings this module owns (pager, filter
-  // status, clear-filter chips, controller-driven inspector titles).
   onLocaleChange(() => {
     const results = document.getElementById("sample-results");
     const status = document.querySelector<HTMLElement>("[data-sample-status]");
@@ -2046,12 +1944,6 @@ if (typeof document !== "undefined") {
     initializeHitGrids(event.detail.target);
   });
 
-  // The terminal "result" SSE event swaps #results OUT OF BAND (stream.rs), and
-  // htmx fires only htmx:oobAfterSwap for that — never htmx:afterSwap with
-  // #results as the target. So the handler above never saw the one swap that
-  // ends a corpus search, and the busy state `beginCorpusRequest` set was never
-  // cleared. That was invisible while nothing was drawn for `aria-busy`; it is
-  // a bar that never stops once something is.
   document.addEventListener("focusin", (event) => {
     const origin = event.target;
     if (!(origin instanceof Element)) return;
@@ -2059,6 +1951,7 @@ if (typeof document !== "undefined") {
     if (row) syncExpandTabStops(row.closest<HTMLTableElement>("[data-hit-grid]")!, row);
   });
 
+  // The terminal "result" SSE event swaps #results out of band (stream.rs), which fires htmx:oobAfterSwap rather than htmx:afterSwap.
   document.addEventListener("htmx:oobAfterSwap", (event) => {
     if (event.detail?.target?.id === "results") finishCorpusRequest(event.detail.target);
   });
@@ -2131,7 +2024,6 @@ if (typeof document !== "undefined") {
     sampleSources.set(origin, event.detail?.pattern);
     restoreSampleSelection(origin);
   });
-  // An edited corpus sentence is no longer the sentence the corpus stores.
   document.addEventListener("change", (event) => {
     const origin = event.target;
     if (!(origin instanceof Element)) return;
@@ -2332,7 +2224,6 @@ if (typeof document !== "undefined") {
     const sampleTab = origin.closest<HTMLElement>("[data-sample-tab]");
     if (sampleTab) {
       const detail = sampleTab.closest<HTMLElement>("[data-sample-detail]")!;
-      // Selecting the open tab again closes the dock.
       if (sampleTab.getAttribute("aria-selected") === "true" && !detail.hasAttribute("data-collapsed")) {
         detail.setAttribute("data-collapsed", "");
       } else {
@@ -2368,7 +2259,6 @@ if (typeof document !== "undefined") {
         '.kwic-row[aria-selected="true"]',
       );
       clearHitSelection(explorer);
-      // Return focus to the row that was inspected, if still present.
       selected?.focus?.();
       return;
     }
@@ -2715,9 +2605,6 @@ if (typeof document !== "undefined") {
       return;
     }
 
-    // Page-level keys: "/" focuses the pattern filter, "["/"]" cycle
-    // through visible patterns, Escape closes the inspector dock when the
-    // focus is anywhere else (rows handle their own Escape above).
     if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
     if (document.querySelector<HTMLElement>("dialog:modal")) return;
     const editable = origin.closest?.(

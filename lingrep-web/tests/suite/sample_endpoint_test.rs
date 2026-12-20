@@ -10,9 +10,6 @@ use lingrep_web::corpus_set::CorpusName;
 use lingrep_web::state::{Config, DetailLimits, RequestStore};
 use tower::ServiceExt;
 
-/// Percent-encode `pattern`/`sample` as an `application/x-www-form-urlencoded`
-/// body (via the already-present `serde_urlencoded` dev-dep, so Japanese text
-/// round-trips correctly without hand-rolled percent-encoding).
 fn encode_form(pattern: &str, sample: &str) -> String {
     #[derive(serde::Serialize)]
     struct Form<'a> {
@@ -22,9 +19,6 @@ fn encode_form(pattern: &str, sample: &str) -> String {
     serde_urlencoded::to_string(Form { pattern, sample }).unwrap()
 }
 
-// `sample::routes()` registers the bare `/sample` path; the `/api` prefix is
-// added only by the `.nest("/api", ...)` in `main.rs` (same convention as
-// `kwic`/`search`/`surface`, whose own handler tests post to the bare path).
 async fn post(app: &Router, form: String) -> Response {
     app.clone()
         .oneshot(
@@ -37,9 +31,6 @@ async fn post(app: &Router, form: String) -> Response {
         .unwrap()
 }
 
-// 413 on oversize sample. The line count exceeds MAX_SAMPLE_LINES (2000), so
-// the size cap rejects this before the (empty, unusable) tokenizer is ever
-// consulted — this test needs no dictionary.
 #[tokio::test]
 async fn oversize_sample_is_rejected_with_413() {
     let app = lingrep_web::handlers::sample::routes().with_state(RequestStore::default());
@@ -49,8 +40,6 @@ async fn oversize_sample_is_rejected_with_413() {
     assert_eq!(res.status(), StatusCode::PAYLOAD_TOO_LARGE);
 }
 
-// 503 when the dictionary can't load (empty-dict default store) but the
-// input is well within the size caps.
 #[tokio::test]
 async fn missing_dictionary_yields_503_not_panic() {
     let app = lingrep_web::handlers::sample::routes().with_state(RequestStore::default());

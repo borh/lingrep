@@ -98,10 +98,6 @@ async fn projector_rejects_stale_identity_and_oversized_page_before_decode() {
 
 #[tokio::test]
 async fn projector_returns_corruption_as_a_pure_value_and_does_not_flip_readiness() {
-    // project() is pure: it detects corruption and returns it as a value. It
-    // has no caller-owned invalidation site today, so it must not touch
-    // global readiness itself — an eventual owner (if one is added) is
-    // responsible for driving CacheReadiness::Failed.
     let (directory, runtime, ready) = page_fixture().await;
     let cache_path = directory.path().join("fixture.lingcorpus/tokens.v1.zst");
     crate::v6_support::corrupt_first_token_block(&cache_path);

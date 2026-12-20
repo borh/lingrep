@@ -10,12 +10,9 @@ use serde::Deserialize;
 use crate::state::RequestStore;
 use crate::templates::{CorpusContextPartial, CorpusOption};
 
-/// What the polled partial asks about.
 #[derive(Deserialize)]
 struct SelectedCorpus {
-    /// The selected corpus key, echoed back by the partial that emitted it.
-    /// Absent means the default, so a request predating the parameter — a
-    /// cached page from an earlier build — still resolves.
+    /// Selected corpus key; defaults to the server's default corpus when absent.
     #[serde(default)]
     k: Option<String>,
 }
@@ -56,9 +53,8 @@ async fn corpus_context_partial(
 ) -> Response {
     let corpus_context =
         crate::corpus_context::corpus_context_view(&store, selected.k.as_deref()).await;
-    // The poll replaces the whole section, so it re-renders the selector too;
-    // marking it against the view's own key keeps a poll from disagreeing with
-    // the panel it swaps in.
+    // Mark the re-rendered selector against `corpus_context.corpus_key` so the
+    // selector matches the swapped panel.
     let corpora = CorpusOption::list(&store.corpora, &corpus_context.corpus_key);
     let body = super::render_or_500(CorpusContextPartial {
         corpus_context,

@@ -224,7 +224,6 @@ async fn search_scope_reruns_matching_and_keeps_comparison_selection_local() -> 
             .convert::<String>()?,
         before_help
     );
-    // The accepted search folded the editor, and the scope control with it.
     driver
         .execute(
             "const bar = document.querySelector('[data-editor-collapsed-bar]'); if (!bar.hidden) bar.click();",
@@ -1213,7 +1212,6 @@ async fn hit_context_opens_pages_and_closes_a_responsive_reading_dialog() -> Web
     )
     .await?;
 
-    // The browser's Back closes the reader.
     driver
         .find(By::Css("[data-reading-open][hx-get$='/document']"))
         .await?
@@ -1228,8 +1226,6 @@ async fn hit_context_opens_pages_and_closes_a_responsive_reading_dialog() -> Web
     )
     .await?;
 
-    // A reader reopened before its close event, or before the Back that the
-    // close starts, stays open and in the address, and Back closes it.
     for opening in [
         "dialog.close(); open();",
         "dialog.addEventListener('close', open, {once: true}); dialog.close();",
@@ -1249,7 +1245,7 @@ async fn hit_context_opens_pages_and_closes_a_responsive_reading_dialog() -> Web
                 vec![],
             )
             .await?;
-        // Long enough for a pending Back to be traversed.
+        // Allow time for any pending history.back() navigation to settle.
         tokio::time::sleep(Duration::from_millis(300)).await;
         let reopened: String = driver
             .execute(
@@ -1271,7 +1267,6 @@ async fn hit_context_opens_pages_and_closes_a_responsive_reading_dialog() -> Web
         .await?;
     }
 
-    // An address that names a hit opens its reader on load and on reload.
     driver
         .goto(format!(
             "{}/reader-fixture#read=0.0.1&scope=document",
@@ -1562,8 +1557,6 @@ fn fixture_html() -> String {
 }
 
 fn filter_fixture_html() -> String {
-    // methods has 2 members (r0,r1) → index 0; results has 2 (r1,r3) → index 1
-    // (tie broken by label, "methods" < "results"). r2 is in no section.
     let rows = concat!(
         r#"<tr class="kwic-row" aria-selected="false" data-hit-ordinal="0" data-variation="0" data-section-ids="0 "><td>1</td><td class="kwic-sentence-cell"><span class="kwic-sentence" lang="ja">a0</span></td></tr>"#,
         r#"<tr class="kwic-row" aria-selected="false" data-hit-ordinal="1" data-variation="1" data-section-ids="0 1 "><td>2</td><td class="kwic-sentence-cell"><span class="kwic-sentence" lang="ja">a1</span></td></tr>"#,
@@ -1589,9 +1582,6 @@ fn filter_fixture_html() -> String {
     )
 }
 
-/// The query band over a tall page. Only the band and the stylesheet: what is
-/// under test is that the band is a sticky element the results scroll beneath,
-/// which is a property of the CSS and of every ancestor's overflow.
 fn band_fixture_html() -> &'static str {
     r#"<!doctype html><html lang="en"><head><meta charset="utf-8">
 <link rel="stylesheet" href="/assets/app.css"></head><body><main>
@@ -1617,9 +1607,6 @@ fn band_fixture_html() -> &'static str {
 </main></body></html>"#
 }
 
-/// Mirrors the production explorer's shape for the tab set: one tab strip,
-/// catalog-level panels beside `#detail-body`, and per-pattern panels inside it.
-/// The dendrogram tab has no panel here, which the controller hides.
 fn tabs_fixture_html() -> &'static str {
     r#"<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/assets/app.css"></head><body><main>
 <section class="results-explorer" aria-label="Corpus search results">
@@ -1676,9 +1663,6 @@ fn tabs_fixture_html() -> &'static str {
 }
 
 fn explorer_fixture_html() -> String {
-    // Mirrors production markup: rail wrapper + desktop heading + <details open>
-    // + mobile summary + detail pane with a tall filler so the page scrolls.
-    // Loads the real results-explorer.js so label-sync is exercised.
     r#"<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/assets/app.css"></head><body><main>
 <section class="results-explorer" aria-label="Corpus search results">
   <div class="pattern-rail">
@@ -1699,20 +1683,9 @@ fn explorer_fixture_html() -> String {
 </main><script type="module" src="/assets/results-explorer.js"></script></body></html>"#.to_string()
 }
 
-/// The document the editor fixture loads.
-///
-/// It must stay **valid** lingrep patterns, which `the_editor_fixture_document_is_valid_pattern`
-/// enforces. The editor's lint source returns local tree-sitter diagnostics and
-/// stops before the server round trip whenever the document does not parse, so
-/// an invalid fixture silently disables every server-derived behaviour a test
-/// might assert on — which is exactly what it did here until a test finally
-/// looked.
-///
-/// Two cursor positions are load bearing for
-/// `editor_chrome_follows_light_and_dark_palette`, both counted back from the
-/// end: `End-9` lands inside the `same_as(…)` argument list (signature help),
-/// and `End-5` lands after `by=o` (value completion). Keep the trailing
-/// `, by=text).` intact when editing this.
+/// Must remain a valid lingrep pattern with a trailing `, by=text).` because
+/// `editor_chrome_follows_light_and_dark_palette` positions the cursor from the
+/// end of the line.
 const EDITOR_FIXTURE_SOURCE: &str = "fixture := (?<x> [upos=VERB]) same_as($x, by=text).";
 
 fn editor_fixture_html() -> String {
@@ -1724,7 +1697,6 @@ fn editor_fixture_html() -> String {
     )
 }
 
-/// Needs no browser: the fixture's document is checked by the real compiler.
 #[test]
 fn the_editor_fixture_document_is_valid_pattern() {
     if let Err(error) = lingrep_web::patterns::compile_web_pattern(EDITOR_FIXTURE_SOURCE) {
@@ -1735,30 +1707,16 @@ fn the_editor_fixture_document_is_valid_pattern() {
     }
 }
 
-/// A fixture with a fragment and two references to it, for navigation.
-///
-/// `F` is declared at offset 9; the two `@F` references sit at 31/32 and
-/// 34/35. The document is valid lingrep patterns so no local syntax diagnostic fires.
 fn navigation_fixture_html() -> &'static str {
     r#"<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="/assets/app.css"><link rel="stylesheet" href="/assets/editor/pattern-editor.css"></head><body><label for="nav-fixture">Pattern</label><textarea id="nav-fixture" data-pattern-editor>fragment F := [upos=NOUN].
 p := @F @F.</textarea><script type="module" src="/assets/editor/pattern-editor.js"></script></body></html>"#
 }
 
-/// How the fixture's `/api/pattern/format` route answers.
-///
-/// Defaults to [`FormatMode::Echo`] because a reply that *changes* the document
-/// rewrites whichever fixture is under test — `formatCurrent` dispatches a
-/// full-document replacement whenever the returned source differs — and the
-/// editor fixtures pin cursor offsets against their exact source text.
-/// Reformatting them shifts those offsets and breaks navigation and panel
-/// placement. Only a test that is itself about formatting wants [`Real`].
-///
-/// [`Real`]: FormatMode::Real
+/// Controls `/api/pattern/format` in the test fixture; defaults to `Echo` so
+/// reformatting does not shift cursor offsets in non-formatting editor tests.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FormatMode {
-    /// Echo the submitted source unchanged.
     Echo,
-    /// Run the production formatter.
     Real,
 }
 
@@ -1948,8 +1906,6 @@ async fn fixture_server_with(format_mode: FormatMode) -> FixtureServer {
         .route(
             "/api/pattern/format",
             post(move |body: String| async move {
-                // Answers per `FormatMode`; see its docs for why echoing is
-                // the default and why only a formatting test opts into `Real`.
                 let source = serde_json::from_str::<serde_json::Value>(&body)
                     .ok()
                     .and_then(|value| value["source"].as_str().map(str::to_owned))
@@ -2063,10 +2019,6 @@ pub(super) async fn emulate_color_scheme(tools: &Cdp, scheme: &str) -> WebDriver
     Ok(())
 }
 
-/// The panel narrows to the selected surface and says which population it is
-/// describing while a surface filter is active. `hidden` is a property here,
-/// not an attribute: `applyRowFilters` assigns it, which removes the attribute
-/// when false.
 async fn scope_note_hidden(driver: &WebDriver) -> WebDriverResult<bool> {
     driver
         .execute(
@@ -2279,8 +2231,7 @@ async fn compact_workspace_never_scrolls_horizontally_and_discloses_in_place() -
         off_page_state_is_independent,
         "page navigation braided inspection and sentence expansion"
     );
-    // JS click: the sticky pane header can cover WebDriver's chosen click
-    // point for controls in the distribution band.
+    // Use a DOM click because the sticky pane header can overlap WebDriver's click point.
     driver
         .execute(
             "document.querySelector(\".surface-filter[data-variation='1']\").click()",
@@ -2394,8 +2345,6 @@ async fn compact_workspace_never_scrolls_horizontally_and_discloses_in_place() -
             "overflow measurement became eager"
         );
 
-        // Sections are held inside a compact popover disclosure rather than a
-        // wide horizontally scrolling row in the top band.
         let sections_scope: (bool, usize) = driver
             .execute(
                 "const det=document.querySelector('.corpus-analysis-scope');const chips=det.querySelectorAll('.corpus-section');return [!det.open,chips.length];",
@@ -2420,12 +2369,6 @@ async fn compact_workspace_never_scrolls_horizontally_and_discloses_in_place() -
         );
     }
 
-    // The pane header pins to the viewport top while the long KWIC table
-    // scrolls beneath it, so filters and paging stay within reach.
-    //
-    // Scrolled by the region rather than by a fixed offset: the strip's
-    // containing block is `.kwic-region`, so it cannot pin before the region
-    // reaches the top, and at 800px the region has not.
     let pane_header_pin: (String, f64) = driver
         .execute(
             "window.scrollTo(0, window.scrollY + document.querySelector('.kwic-region').getBoundingClientRect().top + 800);const h=document.querySelector('.kwic-pane-header');return [getComputedStyle(h).position,h.getBoundingClientRect().top];",
@@ -2500,9 +2443,6 @@ return {
     );
     assert!(density.token_overflow <= 1.0);
     assert_eq!(density.sections_display, "flex");
-    // Devices.js line-height inference on flex rows measures the labelled
-    // chip row at ~1.77×; the contract is "one scrollable chip row", not a
-    // single typographic line.
     assert!(
         density.section_lines <= 2.0,
         "Sections row must stay a single scrollable row: {}",
@@ -2634,8 +2574,6 @@ return {
         .convert()?;
     assert_eq!(untouched_count, 0, "inspector controls selected a row");
 
-    // Width 768 (narrow): the hit detail mounts inline, directly below the
-    // tapped row; the dock shell stays hidden and the table gains one row.
     first.click().await?;
     let inline_inspector: bool = driver
         .execute(
@@ -2648,10 +2586,6 @@ return {
         inline_inspector,
         "narrow inspector must sit immediately below the tapped KWIC row"
     );
-    // Wide viewports: the same inspector re-homes into the sticky dock
-    // column, and rail/dock/pane-header all track while the table scrolls.
-    // The inspector moves on the width query's change event, which Chrome
-    // dispatches at the next rendering update.
     driver.set_window_rect(0, 0, 1_440, 900).await?;
     crate::frequency_e2e_test::two_frames(&driver).await?;
     let dock_wide: (String, bool, bool) = driver
@@ -2710,7 +2644,6 @@ return {
     driver.execute("window.scrollTo(0,0)", vec![]).await?;
     driver.set_window_rect(0, 0, 768, 900).await?;
     crate::frequency_e2e_test::two_frames(&driver).await?;
-    // The remaining steps exercise sentence expansion; close the inspector.
     driver
         .find(By::Css("[data-inspector-close]"))
         .await?
@@ -3114,9 +3047,6 @@ return {
             colors.contrast
         );
 
-        // Search panel (Ctrl+F): the search input must take the scheme-flipping
-        // palette — CM's baseTheme hardcodes *light* internals otherwise
-        // (white bg under light-gray mirror text; the user's bug).
         assert_eq!(
             colors.search_input_background, colors.tooltip_background_token,
             "{scheme} search input background escaped the lingrep patterns palette"
@@ -3148,9 +3078,7 @@ return {
             .send_keys(Key::Escape)
             .perform()
             .await?;
-        // `send_keys` focuses the contenteditable directly. A pointer click at
-        // the element's center is flaky here because the intentionally open
-        // signature tooltip may cover that coordinate.
+        // Focus via send_keys because the open signature tooltip can cover the element's center.
         content.send_keys(Key::End).await?;
         for _ in 0..5 {
             content.send_keys(Key::Left).await?;
@@ -3332,7 +3260,6 @@ async fn section_and_surface_filters_compose_and_persist() -> WebDriverResult<()
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 
-    // 1. Select surface v1 → rows r1, r3 remain (variation 1); r0, r2 hidden.
     driver
         .find(By::Css(".surface-filter[data-variation='1']"))
         .await?
@@ -3344,11 +3271,9 @@ async fn section_and_surface_filters_compose_and_persist() -> WebDriverResult<()
     assert!(!row_hidden(&driver, 3).await?);
     assert!(
         !scope_note_hidden(&driver).await?,
-        "a surface filter narrows the section counts too, and the panel must \
-         say which population it is describing"
+        "surface filter must show the section scope note"
     );
 
-    // 2. Also select section methods (index 0) → only r1 (v1 ∩ methods) remains.
     driver
         .find(By::Css(".section-filter[data-section='0']"))
         .await?
@@ -3367,7 +3292,6 @@ async fn section_and_surface_filters_compose_and_persist() -> WebDriverResult<()
         row_hidden(&driver, 3).await?,
         "v1 but not methods is hidden"
     );
-    // both group selections are pressed simultaneously
     assert_eq!(
         dom_attribute(
             &driver,
@@ -3384,7 +3308,6 @@ async fn section_and_surface_filters_compose_and_persist() -> WebDriverResult<()
             .as_deref(),
         Some("true")
     );
-    // status names both scopes
     let status: String = driver
         .execute(
             "return document.querySelector('.kwic-filter-status').textContent",
@@ -3394,14 +3317,13 @@ async fn section_and_surface_filters_compose_and_persist() -> WebDriverResult<()
         .convert()?;
     assert!(
         status.contains("Surface “v1”"),
-        "status names the surface: {status}"
+        "status includes the surface: {status}"
     );
     assert!(
         status.contains("Section “methods”"),
-        "status names the section: {status}"
+        "status includes the section: {status}"
     );
 
-    // 3. Reset the surface to All → section methods PERSISTS → r0, r1 remain.
     driver
         .find(By::Css(".surface-filter[data-variation='1']"))
         .await?
@@ -3443,15 +3365,13 @@ async fn section_and_surface_filters_compose_and_persist() -> WebDriverResult<()
         .await?
         .as_deref(),
         Some("false"),
-        "the previously selected v1 surface is released"
+        "the v1 surface filter is deselected"
     );
     assert!(
         scope_note_hidden(&driver).await?,
-        "with no surface filter the counts describe exactly what the heading \
-         says, so the qualification must go away"
+        "without a surface filter, the section scope note must be hidden"
     );
 
-    // 4. Select "(no section)" → only r2 (empty membership) remains.
     driver
         .find(By::Css(".section-filter[data-section='none']"))
         .await?
@@ -3506,14 +3426,13 @@ async fn section_and_surface_filters_compose_and_persist() -> WebDriverResult<()
 
 #[tokio::test]
 #[ignore = "requires a browser and WebDriver"]
-async fn results_explorer_is_master_detail_and_discloses_honestly() -> WebDriverResult<()> {
+async fn results_explorer_is_master_detail_and_toggles_disclosure() -> WebDriverResult<()> {
     let driver_url = crate::chromedriver_url().await;
     let fixture = fixture_server().await;
     let driver =
         crate::headless(&driver_url, &["--disable-dev-shm-usage", "--disable-gpu"]).await?;
     driver.goto(format!("{}/explorer", fixture.address)).await?;
 
-    // --- Desktop (>= 64rem): two-column, sticky rail, heading shown, toggle hidden ---
     driver.set_window_rect(0, 0, 1_440, 900).await?;
     tokio::time::sleep(Duration::from_millis(50)).await;
     let desktop: ExplorerDesktop = driver
@@ -3539,12 +3458,11 @@ async fn results_explorer_is_master_detail_and_discloses_honestly() -> WebDriver
     assert!(desktop.details_open, "catalog stays open on desktop");
     assert!(
         desktop.list_visible,
-        "pattern list visible — open agrees with visibility"
+        "pattern list visible when details is open"
     );
     assert!(desktop.side_by_side, "rail sits left of the detail pane");
     assert!(desktop.overflow <= 1.0, "no horizontal overflow at 1440px");
 
-    // Label sync: selecting a pattern updates BOTH labels (heading + summary).
     let labels: Vec<String> = driver
         .execute(
             r#"document.querySelectorAll('.pattern-selector')[1].click();return [...document.querySelectorAll('[data-selected-pattern]')].map(n=>n.textContent.trim());"#,
@@ -3558,7 +3476,6 @@ async fn results_explorer_is_master_detail_and_discloses_honestly() -> WebDriver
         "both labels sync on pattern selection"
     );
 
-    // The rail filter narrows the catalog by pattern name; clearing restores.
     let filtered: (bool, bool) = driver
         .execute(
             r#"const input=document.getElementById('pattern-rail-filter');input.value='させる';input.dispatchEvent(new Event('input',{bubbles:true}));const rows=[...document.querySelectorAll('#pattern-table tr[data-authored-index]')];return [rows[0].style.display!=='none',rows[1].style.display==='none'];"#,
@@ -3594,7 +3511,6 @@ async fn results_explorer_is_master_detail_and_discloses_honestly() -> WebDriver
         .convert()?;
     assert!(restored, "clearing the filter restores every pattern row");
 
-    // --- Mobile (< 64rem): stacked, heading hidden, native operable disclosure ---
     crate::resize(&driver, 320, 780).await?;
     tokio::time::sleep(Duration::from_millis(50)).await;
     let (mobile_display, mobile_summary, mobile_heading): (String, String, String) = driver
@@ -3608,10 +3524,7 @@ async fn results_explorer_is_master_detail_and_discloses_honestly() -> WebDriver
     assert_ne!(mobile_summary, "none", "mobile shows the disclosure toggle");
     assert_eq!(mobile_heading, "none", "mobile hides the desktop heading");
 
-    // Honesty invariant both directions: `open` agrees with whether the list is
-    // actually rendered. Use checkVisibility() (not getBoundingClientRect) because
-    // a closed <details> hides content via content-visibility, which still reports
-    // a layout box. A short settle lets content-visibility apply after the toggle.
+    // Use checkVisibility() because closed <details> hides content via content-visibility while retaining a layout box.
     let read = r#"const c=document.querySelector('.pattern-catalog');return [c.open, document.querySelector('#pattern-table').checkVisibility()];"#;
     let click = r#"document.querySelector('.pattern-catalog > summary').click();"#;
     let (o0, v0): (bool, bool) = driver.execute(read, vec![]).await?.convert()?;
@@ -3637,12 +3550,6 @@ async fn results_explorer_is_master_detail_and_discloses_honestly() -> WebDriver
     driver.quit().await
 }
 
-/// A warning must reach CodeMirror's lint layer, not merely the status line.
-///
-/// This is the assertion that fails if the valid path starts discarding
-/// diagnostics again — the bug this feature exists to fix. The unit tests
-/// cover the mapping; only a real editor proves the mapped diagnostics are
-/// actually handed to the linter.
 #[tokio::test]
 #[ignore = "requires a browser and WebDriver"]
 async fn a_warning_on_a_valid_pattern_reaches_the_lint_gutter() -> WebDriverResult<()> {
@@ -3655,12 +3562,9 @@ async fn a_warning_on_a_valid_pattern_reaches_the_lint_gutter() -> WebDriverResu
     driver.goto(format!("{}/editor", fixture.address)).await?;
     wait_for_enhanced_editor(&driver).await?;
 
-    // The check runs on blur; the fixture has a button outside the editor.
     driver.find(By::Css(".cm-content")).await?.click().await?;
     driver.find(By::Css("#blur-target")).await?.click().await?;
 
-    // CodeMirror 6 marks the gutter with `cm-lint-marker-warning` and the
-    // inline range with `cm-lintRange-warning`; accept either.
     wait_for_selector(&driver, ".cm-lint-marker-warning, .cm-lintRange-warning").await?;
 
     let status_text = driver
@@ -3687,11 +3591,6 @@ async fn a_warning_on_a_valid_pattern_reaches_the_lint_gutter() -> WebDriverResu
     driver.quit().await
 }
 
-/// Navigation must work in a real editor, not just in the resolver.
-///
-/// `loadGrammar` building the navigation query, the state field carrying it,
-/// and the keymap registration are all invisible to the unit tests — a
-/// mistyped key name passes every one of them.
 #[tokio::test]
 #[ignore = "requires a browser and WebDriver"]
 async fn editor_navigates_from_a_reference_to_its_definition_and_between_references()
@@ -3707,14 +3606,10 @@ async fn editor_navigates_from_a_reference_to_its_definition_and_between_referen
         .await?;
     wait_for_enhanced_editor(&driver).await?;
 
-    // The check writes the same status line the navigation messages use; let
-    // it land before asserting on anything navigation put there.
     wait_for_settled_check(&driver).await?;
 
     let content = driver.find(By::Css(".cm-content")).await?;
     content.click().await?;
-    // Put the caret inside the first `@F` (document offset 32). Home then six
-    // Rights on line 2 is stable in a way a click coordinate is not.
     content.send_keys(crate::MOD + Key::End).await?;
     content.send_keys(Key::Home).await?;
     for _ in 0..6 {
@@ -3747,7 +3642,6 @@ async fn editor_navigates_from_a_reference_to_its_definition_and_between_referen
         "status line after a second F4: {after_second}"
     );
 
-    // Wrapping is the resolver's job, but prove the wiring round-trips it.
     content.send_keys(Key::F4).await?;
     let wrapped = status_line(&driver).await?;
     assert!(
@@ -3766,14 +3660,8 @@ async fn status_line(driver: &WebDriver) -> WebDriverResult<String> {
         .await
 }
 
-/// Block until the initial compile check has written the status line.
-///
-/// The status line is one shared slot: navigation messages and check results
-/// both land there, last writer wins. The check is asynchronous, so a
-/// navigation message written before it completes gets overwritten. Cursor
-/// movement does not change the document and therefore triggers no further
-/// check, so waiting for the first one to settle makes the rest of a
-/// navigation scenario deterministic.
+/// Waits for the asynchronous initial compile check to finish so it cannot
+/// overwrite later navigation status messages.
 async fn wait_for_settled_check(driver: &WebDriver) -> WebDriverResult<()> {
     for _ in 0..200 {
         if status_line(driver).await?.contains("Pattern is valid") {
@@ -3786,23 +3674,11 @@ async fn wait_for_settled_check(driver: &WebDriver) -> WebDriverResult<()> {
     ))
 }
 
-/// Format-on-blur and the plain-mode fallback.
-///
-/// Neither behavior is covered anywhere else: `pattern-editor-plain` appears in no
-/// other test in this workspace, and the formatter's blur trigger is invisible
-/// to the unit tests, which call it directly. The large-source path matters
-/// because it *downgrades* the editor — the enhancement is dropped, and the
-/// only thing keeping the pattern readable is that CodeMirror stays visible
-/// while the source textarea stays hidden. Get that backwards and a long
-/// pattern becomes an unstyled textarea.
 #[tokio::test]
 #[ignore = "requires a browser and WebDriver"]
 async fn editor_formats_on_blur_and_keeps_large_sources_readable() -> WebDriverResult<()> {
     let driver_url = crate::chromedriver_url().await;
 
-    // The one caller that wants the production formatter: everything else
-    // echoes, so that reformatting cannot shift the cursor offsets the other
-    // editor fixtures pin.
     let fixture = fixture_server_with(FormatMode::Real).await;
     let driver =
         crate::headless(&driver_url, &["--disable-dev-shm-usage", "--disable-gpu"]).await?;
@@ -3811,8 +3687,6 @@ async fn editor_formats_on_blur_and_keeps_large_sources_readable() -> WebDriverR
     wait_for_enhanced_editor(&driver).await?;
     wait_for_settled_check(&driver).await?;
 
-    // Replace the fixture's source with an unformatted pattern, then blur.
-    // The fixture's button exists precisely so the blur has somewhere to go.
     let content = driver.find(By::Css(".cm-content")).await?;
     content.click().await?;
     content.send_keys(crate::MOD + "a").await?;
@@ -3835,8 +3709,6 @@ async fn editor_formats_on_blur_and_keeps_large_sources_readable() -> WebDriverR
         "blur must write the formatted source back to the textarea: {status}"
     );
 
-    // Past the enhancement ceiling the editor degrades to plain mode. The
-    // source textarea must STAY hidden: CodeMirror is the visible surface.
     driver
         .execute(
             "const e=document.getElementById('editor-fixture'); \
@@ -3862,14 +3734,6 @@ async fn editor_formats_on_blur_and_keeps_large_sources_readable() -> WebDriverR
     driver.quit().await
 }
 
-/// The band is pinned and the results scroll under it, rather than the editor
-/// pushing the results down. Measured before this landed: at 1440x900 the first
-/// result sat at 503px folded and 1010px with the editor open, so editing put
-/// every result off-screen.
-///
-/// The specific hazard this guards is in the stylesheet's own header comment:
-/// an `overflow` other than `visible` or `clip` on any ancestor silently turns
-/// every `position: sticky` on the page into ordinary flow.
 #[tokio::test]
 #[ignore = "requires a browser and WebDriver"]
 async fn the_query_band_stays_in_view_while_the_results_scroll() -> WebDriverResult<()> {
@@ -3954,8 +3818,6 @@ async fn the_query_band_stays_in_view_while_the_results_scroll() -> WebDriverRes
         "the band is pinned to the top of the viewport while the page scrolls under it"
     );
 
-    // Below the breakpoint it is an ordinary block again: a band pinned to a
-    // phone viewport costs more of it than it saves.
     driver.set_window_rect(0, 0, 800, 900).await?;
     driver.execute("window.scrollTo(0, 900)", vec![]).await?;
     let narrow: String = driver
@@ -3972,12 +3834,6 @@ async fn the_query_band_stays_in_view_while_the_results_scroll() -> WebDriverRes
     driver.quit().await
 }
 
-/// The concordance's controls stick to the concordance and to nothing above
-/// it: as a child of the whole panel they would pin across the definition and
-/// distribution bands too.
-///
-/// The pattern's name and counts are its identity rather than a control, so
-/// they stay at the top of the panel and scroll away.
 #[tokio::test]
 #[ignore = "requires a browser and WebDriver"]
 async fn the_concordance_controls_stick_to_the_concordance_and_nothing_above_it()
@@ -4014,8 +3870,6 @@ async fn the_concordance_controls_stick_to_the_concordance_and_nothing_above_it(
         strip_top >= region_top - 1.0,
         "the strip escaped the region it operates: strip {strip_top}px, region {region_top}px"
     );
-    // Contiguous, not merely both sticky: a fractional gap between the two is a
-    // scrolling row visible through the header.
     assert!(
         (head_top - strip_bottom).abs() <= 1.0,
         "the column headers do not sit against the strip: strip ends {strip_bottom}px, headers start {head_top}px"
@@ -4027,7 +3881,6 @@ async fn the_concordance_controls_stick_to_the_concordance_and_nothing_above_it(
     driver.quit().await
 }
 
-/// The `data-detail-view` names currently displayed, sorted and comma-joined.
 async fn displayed_views(driver: &WebDriver) -> WebDriverResult<String> {
     driver
         .execute(
@@ -4040,14 +3893,6 @@ async fn displayed_views(driver: &WebDriver) -> WebDriverResult<String> {
         .convert()
 }
 
-/// One tab set over every view of a run, with searchable surface variations in
-/// the Definition tab and filters still applied to the concordance.
-///
-/// Three contracts at once, because they are one design: the views are
-/// mutually exclusive so the concordance sits directly under the query band; a
-/// tab with no panel is hidden rather than offered and empty; and surface
-/// variations are searchable beside the pattern definition instead of beneath
-/// the catalog list.
 #[tokio::test]
 #[ignore = "requires a browser and WebDriver"]
 async fn detail_views_are_exclusive_and_surface_search_lives_with_the_definition()
@@ -4070,11 +3915,8 @@ async fn detail_views_are_exclusive_and_surface_search_lives_with_the_definition
         .convert()?;
     assert_eq!(placement, (2, 0), "variations belong to the Definition tab");
 
-    // Exactly one view is displayed, and it is the concordance.
     assert_eq!(displayed_views(&driver).await?, "concordance");
 
-    // The clusters tab has no panel in this run, so it is hidden rather than
-    // selectable and empty.
     let hidden_tabs: String = driver
         .execute(
             "return [...document.querySelectorAll('[data-detail-tab]')]\
@@ -4085,8 +3927,6 @@ async fn detail_views_are_exclusive_and_surface_search_lives_with_the_definition
         .convert()?;
     assert_eq!(hidden_tabs, "clusters");
 
-    // Sections is two panels — the pattern's own chart and the all-patterns
-    // table — and selecting it shows both and nothing else.
     driver
         .find(By::Css("[data-detail-tab=\"sections\"]"))
         .await?
@@ -4100,10 +3940,6 @@ async fn detail_views_are_exclusive_and_surface_search_lives_with_the_definition
         .click()
         .await?;
 
-    // The section list's controls and its plot area are one figure and share
-    // one width. The list carried a `max-width` the tools did not, so Search
-    // and Order stretched across the whole panel while the bars stopped well
-    // short of them. The list is also never truncated, so there is no toggle.
     driver
         .find(By::Css("[data-detail-tab=\"sections\"]"))
         .await?
@@ -4199,8 +4035,6 @@ async fn detail_views_are_exclusive_and_surface_search_lives_with_the_definition
     );
     assert!(filtered.2, "the clear chip must appear");
 
-    // Clearing it from the concordance's strip releases the Definition tab's
-    // pressed state.
     driver
         .find(By::Css("[data-clear-surface-filter]"))
         .await?
@@ -4216,8 +4050,6 @@ async fn detail_views_are_exclusive_and_surface_search_lives_with_the_definition
         .convert()?;
     assert_eq!(cleared, (3, 0));
 
-    // Quick-filter drawer in the Concordance header lets a researcher filter by
-    // surface directly inside Concordance without switching to Definition.
     driver
         .find(By::Css("[data-quick-filter-toggle=\"surface\"]"))
         .await?
@@ -4324,9 +4156,6 @@ async fn detail_views_are_exclusive_and_surface_search_lives_with_the_definition
     driver.quit().await
 }
 
-/// Bars are comparable only against a shared baseline and a shared scale, and
-/// the track is the scale. Every row is its own grid, so a content-sized column
-/// gave each row its own track and the right-hand edge came out jagged.
 #[tokio::test]
 #[ignore = "requires a browser and WebDriver"]
 async fn every_bar_in_a_ranked_list_shares_one_track() -> WebDriverResult<()> {
@@ -4338,8 +4167,6 @@ async fn every_bar_in_a_ranked_list_shares_one_track() -> WebDriverResult<()> {
     driver.goto(format!("{}/filter", fixture.address)).await?;
     wait_for_selector(&driver, ".section-overview .surface-bar").await?;
 
-    // The three rows differ in label length, rate width and count width — the
-    // three things that could move the track.
     let tracks: String = driver
         .execute(
             r#"return [...document.querySelectorAll('.section-overview .surface-bar')]
@@ -4362,13 +4189,6 @@ async fn every_bar_in_a_ranked_list_shares_one_track() -> WebDriverResult<()> {
     driver.quit().await
 }
 
-/// Selecting a surface narrows the section distribution to that surface's own
-/// corpus-exact counts, and the panel re-ranks on the rate.
-///
-/// The second selection is the load-bearing half. The first re-ranks the list,
-/// so a client reading the shipped matrix by DOM position would then attach
-/// one section's counts to another's row and denominator — which is how this
-/// was first written, and what `data-matrix-index` exists to prevent.
 #[tokio::test]
 #[ignore = "requires a browser and WebDriver"]
 async fn a_selected_surface_narrows_the_section_distribution() -> WebDriverResult<()> {
@@ -4390,8 +4210,6 @@ async fn a_selected_surface_narrows_the_section_distribution() -> WebDriverResul
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 
-    // `label:count:rate` in drawn order, so one assertion covers the counts,
-    // the recomputed rates and the ranking at once.
     let panel = |driver: WebDriver| async move {
         let rows: String = driver
             .execute(
@@ -4414,9 +4232,6 @@ async fn a_selected_surface_narrows_the_section_distribution() -> WebDriverResul
         "the unfiltered panel ranks on the rate, not the count"
     );
 
-    // Surface 0: 5 of 100 in methods, 250 of 1000 in results, 9 of 100
-    // unlabelled — so `results` leads on rate despite `methods` having been
-    // first, and the list re-ranks.
     driver
         .execute(
             "document.querySelector(\".surface-filter[data-variation='0']\").click()",
@@ -4430,7 +4245,6 @@ async fn a_selected_surface_narrows_the_section_distribution() -> WebDriverResul
         "the panel did not narrow to the selected surface"
     );
 
-    // Surface 1, from the re-ranked list.
     driver
         .execute(
             "document.querySelector(\".surface-filter[data-variation='1']\").click()",
@@ -4445,7 +4259,6 @@ async fn a_selected_surface_narrows_the_section_distribution() -> WebDriverResul
          `data-matrix-index`, so the counts landed on the wrong rows"
     );
 
-    // Releasing the filter restores exactly what the server rendered.
     driver
         .execute(
             "document.querySelector(\".surface-filter[data-variation='1']\").click()",

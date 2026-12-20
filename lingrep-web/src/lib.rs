@@ -63,16 +63,12 @@ use axum::{
 };
 use tower_http::compression::CompressionLayer;
 
-// Transport ceiling for /api request bodies. Sized above the 1 MiB pattern cap
-// plus URL-encoding overhead (up to ~3x for multibyte lingrep patterns) so a pattern the
-// compiler would accept is never rejected at the transport layer first. lingrep-web
-// defaults to a loopback bind (see `lingrep-web --host`); a non-loopback bind is
-// opt-in and assumes a reverse proxy terminates TLS and enforces access
-// control upstream, so the transport ceiling is not the only line of defense.
+// Transport ceiling for /api request bodies: sized above the 1 MiB pattern cap
+// plus ~3x multibyte URL-encoding overhead so valid patterns are not rejected
+// at the transport layer.
 const MAX_API_BODY_BYTES: usize = 4 * 1024 * 1024;
 
-/// Builds the production HTTP surface. Keeping the complete layer composition
-/// here lets integration tests exercise security boundaries exactly as served.
+/// Builds the production HTTP router, including security headers.
 pub fn app_router(store: RequestStore) -> Router {
     routes(store).layer(middleware::from_fn(security_headers::security_headers))
 }

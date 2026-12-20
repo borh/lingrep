@@ -10,10 +10,7 @@ pub(crate) fn security_payload(prefix: &str, delimiter: char, suffix: &str) -> S
     format!("lingrep-security-{prefix}-{delimiter}-{suffix}-end")
 }
 
-/// The HTML text-context rule used as the security oracle in render tests.
-///
-/// Implemented independently of Askama and production rendering: the
-/// substitutions below derive directly from HTML delimiter rules.
+/// HTML text-context escaping oracle independent of Askama.
 pub(crate) fn expected_html_text(raw: &str) -> String {
     let mut escaped = String::with_capacity(raw.len());
     for character in raw.chars() {

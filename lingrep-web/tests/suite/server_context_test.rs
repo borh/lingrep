@@ -2,8 +2,6 @@ use std::sync::Arc;
 
 use lingrep_web::server_context::ServerContext;
 
-/// The permit bounds builds only. A cache-open must never queue behind a build,
-/// which is why the permit wraps `build_artifact` and not `prepare_artifact`.
 #[tokio::test]
 async fn the_build_permit_admits_exactly_one_builder() {
     let context = Arc::new(ServerContext::new("/tmp/dict").unwrap());
@@ -16,7 +14,6 @@ async fn the_build_permit_admits_exactly_one_builder() {
         let permit = permit.clone();
         async move { permit.acquire_owned().await.map(|_| ()) }
     });
-    // The second builder is queued, not admitted.
     tokio::task::yield_now().await;
     assert!(!second.is_finished());
 

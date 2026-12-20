@@ -103,13 +103,6 @@ async fn fixture(counter: Arc<AtomicUsize>) -> String {
     address
 }
 
-// Mirrors PAGE but adds the third "Catalogs" tab and its list container, per
-// the DOM contract `handlers::index::index_page` renders in production
-// (`data-query-tab="catalogs"` / `#query-tab-catalogs` / `data-catalog-list` /
-// `data-catalog-key`). Kept as a second minimal fixture rather than switching
-// to the real templated index page, matching this file's existing convention
-// of a hand-trimmed page that carries only the elements `query-library.js`
-// touches.
 const CATALOG_PAGE_TEMPLATE: &str = r##"<!doctype html>
 <html lang="en">
 <head>
@@ -182,8 +175,6 @@ fn render_catalog_page(index: &lingrep_web::catalog_index::CatalogIndex) -> Stri
     CATALOG_PAGE_TEMPLATE.replace("{{CATALOG_BUTTONS}}", &buttons)
 }
 
-/// Same shape as [`fixture`], but serves the real catalog routes backed by a
-/// [`lingrep_web::catalog_index::CatalogIndex`] discovered from `root`.
 async fn fixture_with_catalogs(root: &std::path::Path) -> String {
     let index = Arc::new(lingrep_web::catalog_index::CatalogIndex::discover(root));
     let page = render_catalog_page(&index);
@@ -218,7 +209,6 @@ async fn fixture_with_catalogs(root: &std::path::Path) -> String {
     address
 }
 
-/// Read the first row's name without holding an element handle.
 async fn row_name(driver: &WebDriver) -> WebDriverResult<String> {
     driver
         .execute(
@@ -230,24 +220,12 @@ async fn row_name(driver: &WebDriver) -> WebDriverResult<String> {
         .convert()
 }
 
-/// Click a selector at the element, after asserting it is what a user would hit.
-///
-/// Chromedriver's click is a coordinate click: it measures the element's box and
-/// dispatches at that point. This page reflows after a click — restoring a query
-/// loads the library and re-renders its rows — so the box can move between the
-/// measurement and the dispatch, and the click then lands on the row instead of
-/// the button. One visible status line, 19 px, is enough, and a loaded machine
-/// starves the browser enough that the shift reliably arrives first — which is
-/// how `query_library_uses_real_indexeddb_and_enhanced_editor` failed CI.
-/// Dispatching in the same page turn as the hit test keeps
-/// what this suite exists to catch — a control covered by an overlay, which fails
-/// the hit test and is reported by name — without the coordinate race.
+/// Hit-tests and dispatches click events in one page turn to avoid WebDriver
+/// coordinate races during library re-renders.
 async fn click_selector(driver: &WebDriver, selector: &str) -> WebDriverResult<()> {
     let script = format!(
         r#"const target=document.querySelector({selector});
            if(!target) return "missing";
-           // Queries is a dialog over the page: a reader opens it to use a
-           // control inside it and closes it to use one behind it.
            const library=document.querySelector("details.query-library");
            if(library&&target.tagName!=="SUMMARY") library.open=library.contains(target);
            target.scrollIntoView({{block:"nearest",inline:"nearest"}});
@@ -370,10 +348,7 @@ async fn query_library_uses_real_indexeddb_and_enhanced_editor() -> WebDriverRes
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    // Read names in one page turn. Element handles do not survive the library's
-    // re-render, and under load the re-render lands between `find_all` and the
-    // per-element `text()` calls, which is a `stale element reference` rather
-    // than the assertion this test is about.
+    // Read names in one page turn so a library re-render cannot invalidate element handles.
     let names: Vec<String> = driver
         .execute(
             r#"return [...document.querySelectorAll(".query-row-name")].map((row) => row.textContent.trim());"#,
@@ -887,10 +862,6 @@ async fn undo_that_collides_with_a_resubmitted_query_reports_failure_and_stays_a
     result
 }
 
-/// Thin synchronous wrapper around a running fixture server and a real
-/// `WebDriver` session, used by the catalog-switcher tests below. Each method
-/// blocks on `runtime` and panics on a WebDriver failure — acceptable here
-/// under this file's test panic-deny exemption.
 struct Harness {
     driver: WebDriver,
     runtime: tokio::runtime::Runtime,
@@ -924,10 +895,6 @@ impl Harness {
         })
     }
 
-    /// `initCatalogTab`'s click handler is async (it awaits a `fetch`), so
-    /// reading `editor_text` immediately after `click` races it. Poll until
-    /// the editor holds `expected` (or time out and return whatever the last
-    /// read was, so a genuine mismatch still fails with a useful diff).
     fn wait_for_editor_text(&self, expected: &str) -> String {
         let mut last = self.editor_text();
         for _ in 0..100 {
@@ -967,9 +934,6 @@ impl Harness {
         })
     }
 
-    /// Catalog loading uses the same input-event path as a manual edit and has
-    /// no confirmation modal. The edited marker must therefore remain visible
-    /// after a load over unsaved changes.
     fn saw_unsaved_edit_prompt(&self) -> bool {
         self.is_visible("[data-query-edited]")
     }
@@ -995,10 +959,7 @@ fn start_harness_with_catalogs() -> Harness {
     caps.add_arg("--no-sandbox").unwrap();
     let driver = runtime.block_on(crate::session(&driver_url, caps)).unwrap();
     runtime.block_on(driver.goto(&address)).unwrap();
-    // `initCatalogTab` and the tab click listeners are only attached once
-    // `initializeQueryLibrary`'s `await openQueryDatabase()` (and its first
-    // `render()`) resolve, so wait for `render()`'s empty-state paragraph
-    // rather than any element present in the static markup from page load.
+    // Wait for `initializeQueryLibrary`'s initial render so catalog tab listeners are attached.
     runtime
         .block_on(wait_for_count(&driver, "[data-query-list] p", 1))
         .unwrap();
@@ -1022,13 +983,6 @@ fn selecting_a_catalog_loads_it_into_the_editor() {
     assert_eq!(text, "alpha := [].\n");
 }
 
-/// The unsaved-edit guard is the existing one: catalog loading runs through
-/// `restoreSource`'s bubbling `input` event exactly like a manual edit does,
-/// and never rewrites `anchorSource` itself. There is no confirmation dialog
-/// in this implementation, so the observable proof that the load went through
-/// the guard is that `[data-query-edited]`
-/// stays visible across the load (the switch is never allowed to look like a
-/// save), while the editor content still changes to the catalog's source.
 #[test]
 #[ignore = "requires a browser and WebDriver"]
 fn loading_a_catalog_over_unsaved_edits_keeps_the_edited_marker_visible() {

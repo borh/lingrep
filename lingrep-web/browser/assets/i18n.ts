@@ -1,11 +1,6 @@
 import { preferences } from "./preferences.js";
-// Client-side locale machinery for lingrep-web.
-//
-// Language model: the DOM as served is the English canonical. `localize`
-// applies the active locale's dictionary over it and remembers the English
-// text so toggling back to English is a restore, not a re-render. A missing
-// or empty dictionary entry changes nothing — partial coverage degrades
-// silently instead of damaging known-good server text.
+// Client-side localization for lingrep-web over server-rendered English markup.
+// `localize` stores the original English text in `data-i18n-src` attributes before translating so switching back to English restores it, and leaves elements unchanged when a key is missing or empty.
 
 import enDictionary from "./i18n/en.json" with { type: "json" };
 
@@ -16,18 +11,13 @@ export type Locale = "en" | "ja";
 type Dictionary = Readonly<Record<string, string>>;
 type Params = Record<string, unknown> | null;
 let current: Locale = "en";
-// English strings ship statically: they are the default locale and the
-// fallback for JS-created strings, so they cannot depend on a fetch, and
-// under Node (js tests) there is no fetch to rely on.
+// English strings are imported statically so JS-created text and Node unit tests do not depend on `fetch`.
 const dictionaries: Partial<Record<Locale, Dictionary>> = { en: enDictionary };
 const listeners: ((locale: Locale) => void)[] = [];
 
 const supported = (locale: unknown): locale is Locale => locale === "ja" || locale === "en";
 
-/**
- * The saved page language, shared with the question page: this key, else the
- * question page's former `ling-questions-locale` key, else the browser language.
- */
+/** Resolves the page locale from `STORE_KEY`, then `ling-questions-locale`, then `language`. */
 export function storedLocale(storage: Pick<Storage,"getItem"> | null | undefined, language?: string): Locale {
   for (const key of [STORE_KEY, "ling-questions-locale"]) {
     try {
@@ -61,7 +51,7 @@ export function lookup(locale: Locale, key: string, params: Params = null, dict?
   );
 }
 
-/** JS-side string lookup helper for the active locale. */
+/** Looks up `key` in the active locale, falling back to English and then `key`. */
 export function t(key: string, params: Params = null) {
   return lookup(current, key, params) ?? lookup("en", key, params) ?? key;
 }
@@ -70,13 +60,12 @@ export function currentLocale() {
   return current;
 }
 
-/** Subscribe to locale switches; subscribers re-localize their own strings. */
+/** Subscribes to locale switches and returns an unsubscribe callback. */
 export function onLocaleChange(fn: (locale: Locale) => void) {
   listeners.push(fn);
   return () => listeners.splice(listeners.indexOf(fn), 1);
 }
 
-/** Interpolation arguments ride as JSON in `data-i18n-args`. */
 function readArgs(element: HTMLElement): Params {
   const json = element.dataset.i18nArgs;
   if (!json) return null;
@@ -122,7 +111,6 @@ export function localize(root: Document | HTMLElement = document, dict?: Diction
       element.textContent = element.dataset.i18nSrc;
     }
     for (const attr of SLOT_ATTRIBUTES) {
-      // data-i18n-title/-placeholder/-aria-label → camelCase slot name
       const slot = attr.replace(/^(.)|-(\w)/g, (_, first, dash) =>
         (first ?? dash).toUpperCase(),
       );
@@ -159,11 +147,7 @@ async function apply(locale: Locale, { persist = true } = {}) {
   updateToggle();
 }
 
-/**
- * Sets the locale `t` reads and notifies `onLocaleChange` subscribers, without
- * localizing the document: for a page with its own translations that loads a
- * module using `t` (the question page loading the pattern editor).
- */
+/** Sets the active locale read by `t` and notifies `onLocaleChange` subscribers without modifying DOM nodes. */
 export async function useLocale(locale: Locale) {
   if (!supported(locale) || locale === current) return;
   if (locale !== "en") await dictionary(locale);

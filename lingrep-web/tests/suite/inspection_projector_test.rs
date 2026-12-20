@@ -217,12 +217,6 @@ fn lane_assignment_is_input_order_independent_and_non_overlapping(tc: hegel::Tes
     }
 }
 
-// ---------------------------------------------------------------------------
-// Published composition: regions, gaps, and the coordinate rule.
-// ---------------------------------------------------------------------------
-
-/// Renders a composition sequence as compact shape strings so a test asserts
-/// the whole alternation at once instead of indexing into it.
 fn shape(items: &[CompositionItem]) -> Vec<String> {
     items
         .iter()
@@ -287,7 +281,6 @@ fn a_gap_wider_than_the_initial_budget_stays_whole() {
     let CompositionItem::Gap(gap) = &analysis.composition[1] else {
         panic!("the middle entry is the gap")
     };
-    // Diagnostic, never elided: every intervening token survives.
     assert_eq!(
         gap.tokens
             .iter()
@@ -357,7 +350,6 @@ fn every_published_alternative_is_counted_into_exactly_one_region() {
 fn base_index_is_applied_exactly_once() {
     let analysis = compose(SPLIT, &["甲", "間", "丙"], 10);
 
-    // Same three-token slice; only the reported coordinates move.
     assert_eq!(
         shape(&analysis.composition),
         ["R10..11", "G11..12", "R12..13"]
@@ -382,15 +374,11 @@ fn class_summary_is_deduplicated_in_first_occurrence_order() {
     let CompositionItem::Region(region) = &analysis.composition[0] else {
         panic!("the only entry is a region")
     };
-    // S3C stays visible on its own terms; nothing invents an S2->S3 sequence.
     assert_eq!(region.class_summary.as_ref(), ["S2E", "S3C"]);
 }
 
 #[test]
 fn a_detached_tail_cannot_erase_itself_from_a_gap() {
-    // Hand-built because no ordinary source syntax expresses a raw/published
-    // span pair this compactly: the first candidate recognized 0..3 but
-    // published only 0..2.
     let matcher = compiled(SPLIT);
     let tokens = sentence_of(&["甲", "乙", "丙"]);
     let explanation = lingrep_core::fsm::SentenceExplanation {
@@ -444,7 +432,6 @@ fn a_detached_tail_cannot_erase_itself_from_a_gap() {
 
     let analysis = project_sentence_patterns(&matcher, &explanation, &tokens, 0);
 
-    // The published span wins; the raw 0..3 does not swallow the second region.
     assert_eq!(shape(&analysis.composition), ["R0..2", "G2..2", "R2..3"]);
     assert_eq!(
         analysis.constellation.groups[0].span,

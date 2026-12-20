@@ -42,7 +42,7 @@ pub(crate) fn max_derived_patterns() -> usize {
 pub(crate) struct CompoundLimitExceeded;
 
 fn chain_bytes(components: usize) -> usize {
-    // Keep the original two-copy charge per attempted path, including duplicates.
+    // Charge two copies per attempted path, including duplicates.
     2 * (size_of::<DerivedMatch>() + components * size_of::<PatternKey>())
 }
 

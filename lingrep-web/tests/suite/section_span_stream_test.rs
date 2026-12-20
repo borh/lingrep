@@ -1,12 +1,5 @@
-//! The span stream's contract against a valid, and an invalid,
-//! provenance sidecar.
-//!
-//! `ORDER BY span_id` is `first_sentence` order only because the *writer* opens
-//! spans as the sentence cursor advances. That is an invariant, not a schema
-//! constraint, so a database that violates it cannot be authored through the
-//! writer — it has to be forged. Spec obligation 15: the reader must detect it
-//! rather than miscount, because a silently reordered stream is an undercount
-//! wearing an exact contract.
+//! Tests that the section span stream emits spans in `first_sentence` order
+//! and rejects out-of-order sidecars.
 #![allow(clippy::unwrap_used)]
 
 use std::fs;
@@ -20,9 +13,8 @@ use lingrep_web::section_tally::{SpanStreamError, spawn_span_producer};
 use sqlx::{Connection, SqliteConnection};
 use tempfile::{TempDir, tempdir};
 
-/// A prepared artifact over `markdown`, plus the temporary root it lives in.
-/// The dictionary is returned because dropping it removes the files the
-/// artifact was built against.
+/// Caller must keep the returned `TempDir` and `MiniDictionary` alive while the
+/// runtime reads the artifact.
 async fn prepared(markdown: &str) -> (TempDir, MiniDictionary, Arc<CorpusRuntime>) {
     let directory = tempdir().unwrap();
     let corpus = directory.path().join("markdown-corpus");
@@ -44,9 +36,6 @@ async fn prepared(markdown: &str) -> (TempDir, MiniDictionary, Arc<CorpusRuntime
     (directory, dictionary, runtime)
 }
 
-/// The published artifact directory: a sibling of the corpus root, named for
-/// the analysis identity. Located rather than computed, so this test does not
-/// restate `corpus_runtime`'s naming scheme.
 fn artifact_root(directory: &Path) -> PathBuf {
     fs::read_dir(directory)
         .unwrap()
@@ -59,9 +48,7 @@ fn artifact_root(directory: &Path) -> PathBuf {
         .expect("a prepared corpus publishes exactly one artifact")
 }
 
-/// Reads every event the producer yields, on a blocking thread: the stream's
-/// source drains its channel with `blocking_recv` and must never be polled from
-/// a runtime worker.
+/// Drains the producer on a blocking thread because the stream uses `blocking_recv`.
 async fn drain(
     provenance: Arc<lingrep_corpus::ProvenanceView>,
     labels: &[&str],
@@ -118,10 +105,9 @@ async fn a_label_outside_the_vocabulary_contributes_no_event() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_span_table_whose_id_order_disagrees_with_start_order_is_refused() {
+async fn a_span_table_with_decreasing_start_sentence_is_rejected() {
     let (directory, _dictionary, runtime) = prepared("::: {.methods}\n一。\n:::\n").await;
     let root = artifact_root(directory.path());
-    // Release every read-only handle on the sidecar before rewriting it.
     drop(runtime);
     let sidecar = root.join("provenance.sqlite");
 
@@ -132,8 +118,6 @@ async fn a_span_table_whose_id_order_disagrees_with_start_order_is_refused() {
         .execute(&mut connection)
         .await
         .unwrap();
-    // span_id 1 starts at 100; span_id 2 starts at 10. No writer can produce
-    // this, because a span's id is assigned when it opens.
     for (span_id, first, end) in [(1i64, 100i64, 110i64), (2, 10, 20)] {
         sqlx::query(
             "INSERT INTO region_spans(span_id, label, first_sentence, end_sentence)
@@ -158,6 +142,6 @@ async fn a_span_table_whose_id_order_disagrees_with_start_order_is_refused() {
                 found: 10
             })
         ),
-        "the reader refuses the contract violation rather than miscounting"
+        "the reader rejects the out-of-order span stream rather than miscounting"
     );
 }

@@ -105,7 +105,7 @@ struct Submission {
     /// Publishes only this pattern of `source`.
     #[serde(default)]
     pattern: Option<String>,
-    /// Admits only this corpus document; refused beside a `where` condition.
+    /// Admits only this corpus document; rejected when combined with a `where` condition.
     #[serde(default)]
     document: Option<u64>,
 }
@@ -732,10 +732,9 @@ struct OccurrenceQuery {
     fingerprint: String,
 }
 
-/// Finds the occurrence a frequency line names: the completed run's match of
-/// `pattern` in corpus sentence `sentence` with exactly `roles`. The run must
-/// read the same corpus analysis and compile the same catalog as the table
-/// the line came from.
+/// Finds the completed run's occurrence matching `pattern`, corpus sentence
+/// `sentence`, and `roles` from a frequency line, verifying that the run uses
+/// the same corpus analysis and catalog fingerprint.
 async fn occurrence(
     State(store): State<RequestStore>,
     Path(id): Path<String>,
@@ -947,11 +946,11 @@ async fn document_inventory_filtered(
     let mut prior = None;
 
     // Bounded page buffers (at most 200 items retained across the single pass):
-    // - When `offset` is `Some(desired)`: retain `window` (`desired..desired+100`)
-    //   and `last_page` (the final aligned 100-item page if `desired` clamps).
-    // - When `offset` is `None`: retain `first_page` (`0..100`) for the fallback
-    //   when `selected` is absent, and `current_page`/`selected_page` for the
-    //   aligned 100-item page containing `selected`.
+    // - When `offset` is `Some(desired)`: `primary_page` holds `desired..desired+100`
+    //   and `secondary_page` holds the final aligned 100-item page if `desired` clamps.
+    // - When `offset` is `None`: `primary_page` holds `0..100` for fallback when
+    //   `selected` is absent, and `secondary_page` holds the aligned 100-item page
+    //   containing `selected`.
     let mut primary_page = Vec::with_capacity(100);
     let mut secondary_page = Vec::with_capacity(100);
     let mut selected_page_locked = false;
@@ -1981,7 +1980,6 @@ mod tests {
         .await
         .unwrap();
 
-        // 1. Batched project_occurrences matches single-row projection identically (including duplicate sentence ordinals).
         let patterns = vec!["p0".to_owned()];
         let batch_input = vec![
             occurrences[0].clone(),
@@ -2064,7 +2062,6 @@ mod tests {
             assert_eq!(decoder.decoded_blocks(), blocks);
         }
 
-        // 2. Unfiltered and filtered document_inventory cover auto-page jump, clamped offset, unaligned offset, and absent selection.
         for q in ["", "著者_1", "作品_é", "該当なし"] {
             let matching: Vec<u64> = (0..docs as u64)
                 .filter(|d| match q {

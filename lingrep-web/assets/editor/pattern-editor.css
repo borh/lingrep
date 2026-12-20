@@ -25,8 +25,6 @@
   width: 100%;
 }
 
-/* The source textarea stays in the form so htmx submits it, but CodeMirror is
-   the editing surface; the textarea is only kept in sync programmatically. */
 .pattern-editor-source {
   position: absolute;
   width: 1px;
@@ -57,9 +55,6 @@
   .corpus-pattern-editor { --corpus-editor-height: 20rem; }
 }
 
-/* The status line carries a stats tail on success ("… 97 definitions, 84
-   references."); keep it from crowding the editor on
-   a narrow viewport. */
 .pattern-editor-tools {
   display: flex;
   align-items: center;
@@ -95,8 +90,6 @@
 .pattern-diagnostic-excerpt:empty, .lx-diagnostic-excerpt:empty { display: none; }
 .pattern-diagnostic-excerpt code, .pattern-diagnostic-caret, .lx-diagnostic-excerpt code, .lx-diagnostic-caret { display: block; font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
 
-/* CodeMirror chrome follows the site palette; the variables above flip in
-   dark mode, so tooltips and panels need no media query of their own. */
 .pattern-editor .cm-editor .cm-tooltip {
   background: var(--pattern-tooltip-bg);
   color: var(--pattern-mirror-text);
@@ -125,10 +118,7 @@
 .pattern-editor .cm-editor .cm-panels button {
   color: inherit;
 }
-/* CodeMirror's baseTheme hardcodes the light-scheme search-panel internals
-   (white text inputs, a pale button gradient) regardless of
-   prefers-color-scheme. Everything here rides the --pattern-* variables, which
-   already flip in dark mode. */
+/* Overrides CodeMirror baseTheme light-scheme backgrounds and button gradients on .cm-panel.cm-search. */
 .pattern-editor .cm-editor .cm-panel.cm-search {
   display: flex;
   flex-wrap: wrap;

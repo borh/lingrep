@@ -91,10 +91,6 @@ fn config_rejects_empty_or_missing_paths() {
     fs::remove_dir_all(directory).unwrap();
 }
 
-/// Two distinct "no path" failures must not collapse into one message: an
-/// empty `--input` declares nothing at all, while `--corpus sci=` declares a
-/// key with an empty path — an operator misreading the first as "did I forget
-/// --corpus entirely" would look in the wrong place.
 #[test]
 fn empty_input_and_an_empty_declared_corpus_path_report_differently() {
     let directory =

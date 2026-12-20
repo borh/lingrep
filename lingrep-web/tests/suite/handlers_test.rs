@@ -16,10 +16,7 @@ struct SearchForm {
     corpus_path: String,
 }
 
-// Consolidation made this file a module of `suite`, so the inner module now
-// nests as `handlers_test::handlers_test`. Renaming it or unwrapping it would
-// change every test path in this file; the allow keeps the test names exactly
-// as they were before consolidation.
+// Preserves test paths under the consolidated suite module.
 #[cfg(test)]
 #[allow(clippy::module_inception)]
 mod handlers_test {
@@ -115,8 +112,6 @@ mod handlers_test {
         assert!(!html.contains(r#"name="sample""#));
     }
 
-    /// The page is standalone: its own pattern box, its own draft key, and no
-    /// workbench, corpus or revision anywhere in it.
     #[tokio::test]
     async fn the_sample_page_carries_its_own_pattern_editor() {
         let app = make_sample_page_app()
@@ -149,12 +144,9 @@ mod handlers_test {
         ] {
             assert!(html.contains(hook), "missing sample-page hook: {hook}");
         }
-        // Seeded from `--patterns` when the operator named a file.
         assert!(html.contains("seed := []."));
-        // The two pages do not share one live textarea.
         assert!(!html.contains(r#"id="corpus-pattern""#));
         assert!(!html.contains(r##"hx-include="#corpus-pattern""##));
-        // Nothing corpus-bound reaches this page.
         assert!(!html.contains("api/search/"));
     }
 
@@ -336,13 +328,10 @@ mod handlers_test {
         assert!(content_type.to_str().unwrap().contains("text/event-stream"));
     }
 
-    /// An oversize pattern is rejected with a swappable error alert *before* the
-    /// coordinator or dictionary is ever consulted — so this test needs no dictionary.
     #[tokio::test]
     async fn oversize_search_pattern_returns_a_swappable_error_alert() {
         let app = lingrep_web::handlers::search::routes().with_state(RequestStore::default());
-        // One byte over MAX_PATTERN_BYTES (1 MiB), still under the 4 MiB
-        // transport ceiling so the handler size guard (not transport) rejects it.
+        // Exceeds MAX_PATTERN_BYTES (1 MiB) while staying under the 4 MiB transport limit.
         let pattern = "a".repeat((1 << 20) + 1);
         let text = serde_urlencoded::to_string([("pattern", pattern.as_str())]).unwrap();
         let res = app
@@ -354,7 +343,6 @@ mod handlers_test {
             )
             .await
             .unwrap();
-        // Stays 200 so htmx swaps the alert into the page.
         assert_eq!(res.status(), StatusCode::OK);
         let body = res.into_body().collect().await.unwrap().to_bytes();
         let html = String::from_utf8(body.to_vec()).unwrap();
@@ -368,9 +356,6 @@ mod handlers_test {
         );
     }
 
-    /// A grammar-file-sized pattern (64 KiB) is accepted and streamed rather
-    /// than bounced as "too large", so the seeded sf-experimental.lx can be
-    /// scanned.
     #[tokio::test]
     async fn a_grammar_sized_pattern_is_accepted_not_rejected_as_too_large() {
         let app = lingrep_web::handlers::search::routes().with_state(RequestStore::default());
@@ -453,7 +438,7 @@ mod handlers_test {
                     "href=\"help\" target=\"_blank\" rel=\"noopener\" data-site-help-open"
                 ),
                 path != "/help",
-                "Only other pages need to open Help in a dialog on {path}"
+                "Help dialog attribute must appear only on pages other than /help ({path})"
             );
             assert_eq!(
                 html.contains("data-site-help aria-labelledby=\"site-help-title\""),
@@ -498,23 +483,11 @@ mod handlers_test {
         }
     }
 
-    /// A `var(--name)` with no fallback whose name is never defined makes the
-    /// whole declaration invalid at computed-value time, so the property falls
-    /// back to its inherited or initial value rather than to anything the
-    /// stylesheet chose. That is silent under a light theme and wrong under a
-    /// dark one: `.dendrogram-label { fill: var(--text-color) }` — one letter
-    /// off `--text` — computed to SVG's initial black fill, and the pattern
-    /// names disappeared into the dark background. Nothing in the browser
-    /// reports it, so the stylesheet is checked against itself here.
     #[test]
     fn every_custom_property_the_stylesheet_reads_is_one_it_or_a_template_sets() {
         let css = include_str!("../../assets/app.css");
 
-        // A definition is `--name:` at the head of a declaration. Templates
-        // count too, because an inline `style` attribute is a legitimate place
-        // to set one — `--constellation-depth` is set per node that way.
         let mut defined = definitions(css);
-        // Every page that loads app.css loads the shared tokens first.
         defined.extend(definitions(include_str!("../../question-ui/site.css")));
         let templates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("templates");
         for path in template_sources(&templates) {
@@ -534,7 +507,6 @@ mod handlers_test {
                 }
                 name.push(character);
             }
-            // A fallback makes an undefined name deliberate rather than a typo.
             if terminator == Some(')') && !defined.contains(&name) {
                 undefined.push(name);
             }
@@ -547,7 +519,6 @@ mod handlers_test {
         );
     }
 
-    /// Every `--name` at the head of a declaration in one source.
     fn definitions(source: &str) -> std::collections::BTreeSet<String> {
         source
             .split(['{', '}', ';', '"', '\''])
@@ -562,8 +533,6 @@ mod handlers_test {
             .collect()
     }
 
-    /// Template sources under one directory, one level of nesting deep, which
-    /// is the whole of `templates`.
     fn template_sources(root: &std::path::Path) -> Vec<std::path::PathBuf> {
         let mut sources = Vec::new();
         let mut directories = vec![root.to_path_buf()];

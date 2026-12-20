@@ -13,7 +13,7 @@ pub struct TokenField {
 }
 
 impl TokenField {
-    /// The attribute key a pattern test on this field is written with.
+    /// Returns the attribute key used to test this field in a pattern.
     pub fn pattern_key(&self) -> AttributeKey {
         AttributeKey::from(self.meta.attribute)
     }

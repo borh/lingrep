@@ -1,17 +1,5 @@
 #![allow(clippy::unwrap_used)]
-//! Handler-level teardown contract for `inspect` (Thread B follow-up).
-//!
-//! `cache_reader_test::corruption_is_a_pure_value_and_does_not_flip_readiness`
-//! pins the reader half: a corrupt decode is a returned value, not a side
-//! effect. This test pins the *other* half through the real HTTP surface: when
-//! the `inspect` handler observes that corruption, IT is the owning caller that
-//! drives the single at-most-once teardown, flipping global readiness to
-//! `Failed { Corruption }` and returning the corruption response.
-//!
-//! The scan runs against a valid artifact and matches, so a real match reference
-//! exists to inspect. The file is corrupted only afterwards; because
-//! V7 validates the mapped block checksum on every decode, the later inspect
-//! read observes corruption even though the scan already read it cleanly.
+//! Integration test for corruption teardown in the `inspect` HTTP handler.
 
 use crate::v6_support::RevisionTestExt;
 use std::sync::Arc;
@@ -27,9 +15,6 @@ use tower::ServiceExt;
 
 use crate::v6_support::runtime_fixture;
 
-/// A corpus of one sentence, `[を, 食べる]`, with a displayed revision whose
-/// pattern matched the 食べる token at sentence 0. Returns the runtime (to
-/// observe readiness), the wired router, and the on-disk cache path (to corrupt).
 struct Fixture {
     _directory: tempfile::TempDir,
     runtime: Arc<CorpusRuntime>,
@@ -89,8 +74,6 @@ impl Fixture {
         }
     }
 
-    /// Overwrite the first byte of block 0's payload so the next decode of
-    /// sentence 0 fails validation (mirrors the reader-level corruption test).
     fn corrupt_cache(&self) {
         crate::v6_support::corrupt_first_token_block(&self.cache_path);
     }
@@ -128,7 +111,6 @@ async fn inspect_handler_drives_failed_corruption_and_returns_500() {
 
     fixture.corrupt_cache();
 
-    // Inspect the matched 食べる token; the read re-opens the corrupt block.
     let (status, body) = fixture.get("/inspect/wb/1/0/0/1").await;
 
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
@@ -139,8 +121,6 @@ async fn inspect_handler_drives_failed_corruption_and_returns_500() {
         "{body}"
     );
 
-    // The handler was the owning caller: it drove the single teardown, so the
-    // broadcast readiness flipped to Failed { Corruption } ...
     assert!(readiness.has_changed().unwrap());
     assert_eq!(
         *readiness.borrow_and_update(),
@@ -148,6 +128,5 @@ async fn inspect_handler_drives_failed_corruption_and_returns_500() {
             category: CacheFailureCategory::Corruption
         }
     );
-    // ... and the lifecycle itself tore down, so no corpus is ready to serve.
     assert!(fixture.runtime.ready().await.is_none());
 }

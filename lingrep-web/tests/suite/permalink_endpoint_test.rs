@@ -1,10 +1,5 @@
 #![allow(clippy::unwrap_used)]
-//! HTTP contract coverage for shareable permalinks.
-//!
-//! The wire protocol splits two facts that v1 conflated: `k` **selects** a
-//! corpus and `c` **asserts** which content produced the results. `c` is
-//! therefore optional — a lazily built corpus has no identity to assert yet, and
-//! an absent `c` means "no assertion", not "no corpus".
+//! HTTP contract tests for shareable permalink creation and landing resolution.
 
 use std::num::NonZeroUsize;
 use std::sync::Arc;
@@ -89,8 +84,6 @@ fn not_ready_store() -> (RequestStore, TempDir) {
     (store, directory)
 }
 
-/// A server declaring the default corpus plus `sci`, holding every temporary
-/// directory the slots' artifacts live in.
 struct MultiCorpusStore {
     store: RequestStore,
     fixtures: Vec<ArtifactFixture>,
@@ -98,8 +91,6 @@ struct MultiCorpusStore {
 }
 
 impl MultiCorpusStore {
-    /// Every filesystem location this server was configured with. No response
-    /// may name one: the browser sees `display_name` and `CorpusName` only.
     fn configured_paths(&self) -> Vec<String> {
         let mut paths = vec![self.directory.path().display().to_string()];
         paths.extend(
@@ -111,10 +102,6 @@ impl MultiCorpusStore {
     }
 }
 
-/// The default slot is always ready. `sci_ready` decides whether the second slot
-/// has an identity yet — a cold `sci` is exactly the case a selector must be
-/// expressible for, and keeping the default ready makes a handler that answered
-/// from the process default instead of the target slot fail visibly.
 fn multi_corpus_store(sci_ready: bool) -> MultiCorpusStore {
     let directory = tempdir().unwrap();
     let dict_path = directory.path().join("unidic-cwj-202512.dic");
@@ -166,7 +153,6 @@ fn multi_corpus_store(sci_ready: bool) -> MultiCorpusStore {
         fixtures.push(fixture);
         runtime
     } else {
-        // Never started, so the slot is Idle and `ready()` is `None`.
         let sci_path = directory.path().join("sci-corpus.jsonl");
         std::fs::write(&sci_path, b"{}\n").unwrap();
         declared.push((sci_name.clone(), sci_path.clone(), "sci-corpus".into()));
@@ -295,8 +281,6 @@ async fn a_ready_corpus_yields_both_selector_and_digest() {
     assert!(path.contains("&c="));
 }
 
-/// The case that makes cold selection expressible: no digest exists yet, and
-/// that is a success rather than a 503.
 #[tokio::test]
 async fn a_cold_corpus_yields_a_selector_with_no_digest() {
     let (status, body) =
@@ -322,8 +306,6 @@ async fn an_undeclared_corpus_is_not_found() {
     assert_eq!(body, serde_json::json!({ "error": "unknown_corpus" }));
 }
 
-/// A malformed key is a lookup miss, not a validation error: `resolve` is
-/// two-valued so startup owns validation.
 #[tokio::test]
 async fn a_malformed_corpus_key_is_not_found() {
     let (status, _) = post_permalink(
@@ -335,8 +317,6 @@ async fn a_malformed_corpus_key_is_not_found() {
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
-/// No response may name where a corpus lives, whichever way the lookup went: a
-/// permalink carries `display_name`-free protocol keys and nothing else.
 #[tokio::test]
 async fn no_permalink_response_carries_a_filesystem_path() {
     let harness = cold_corpus_store().await;
@@ -351,8 +331,6 @@ async fn no_permalink_response_carries_a_filesystem_path() {
     }
 }
 
-/// The default-corpus round trip, which the reserved-key split exists for: this
-/// target must be readable by the landing parser.
 #[tokio::test]
 async fn a_default_corpus_target_round_trips_through_the_parser() {
     let (_, body) = post_permalink(&two_corpus_store().await.store, "p := [].", None).await;
@@ -389,13 +367,9 @@ async fn landing_matching_digest_seeds_and_autoruns() {
     assert_eq!(status, StatusCode::OK);
     assert!(body.contains(SEEDED));
     assert!(body.contains("data-autorun"));
-    // Ready runs now; there is nothing to queue, and the two markers are
-    // mutually exclusive.
     assert!(!body.contains("data-run-when-ready"));
 }
 
-/// A link that asserts nothing about which content it saw still runs against a
-/// ready corpus: an absent `c` means "no assertion", not "no corpus".
 #[tokio::test]
 async fn landing_without_a_digest_assertion_seeds_and_autoruns() {
     let (store, _directory, _digest) = ready_store().await;
@@ -406,8 +380,6 @@ async fn landing_without_a_digest_assertion_seeds_and_autoruns() {
     assert!(body.contains("data-autorun"));
 }
 
-/// The sender chose 50 of the 100 the server offers; the recipient's page
-/// opens with 50 selected, so the autorun retains the sample the sender read.
 #[tokio::test]
 async fn a_link_carries_the_retention_the_sender_was_reading() {
     let (store, _directory, _digest) = ready_store().await;
@@ -423,8 +395,6 @@ async fn a_link_carries_the_retention_the_sender_was_reading() {
     assert!(!html.contains(r#"<option value="100" selected"#));
 }
 
-/// A link from a server with a higher ceiling lands on this server's own
-/// ceiling, and a client that sends no retention mints a link without one.
 #[tokio::test]
 async fn a_retention_above_the_offers_lands_on_the_ceiling() {
     let (store, _directory, _digest) = ready_store().await;
@@ -541,7 +511,6 @@ async fn a_link_without_run_options_lands_on_the_page_defaults() {
     assert!(!html.contains(SOURCE_SELECTED), "{html}");
 }
 
-/// A retired selector-less target cannot seed or run a query.
 #[tokio::test]
 async fn a_selector_less_target_is_unreadable() {
     let (store, _directory, digest) = ready_store().await;
@@ -562,25 +531,15 @@ async fn landing_on_a_cold_selection_prepares_without_autorun() {
     assert_eq!(status, StatusCode::OK);
     assert!(body.contains(SEEDED));
     assert!(!body.contains("data-autorun"));
-    // No identity yet, so the panel is in a not-ready state and the link's
-    // pattern is seeded but not run.
     assert!(!body.contains("data-corpus-digest"));
     assert!(body.contains("permalink-notice"));
-    // The PANEL describes the selected slot, never the (ready) default. The
-    // selector lists every declared corpus by display name, so "names the
-    // default at all" is not the discriminator — "is pointed at it" is, and
-    // that is carried by the panel line, the hidden field and `selected`.
     assert!(body.contains("sci-corpus"));
     assert!(body.contains(r#"<option value="sci" selected>sci-corpus</option>"#));
     assert!(body.contains(r#"<option value="default">default-corpus</option>"#));
     assert!(!body.contains(r#"value="default" selected"#));
-    // B5b: preparing is transient, so the seeded query is queued rather than
-    // abandoned — the marker is what the context poll turns into one submit.
     assert!(body.contains("data-run-when-ready"));
     assert!(body.contains(r#"<input type="hidden" name="corpus" value="sci">"#));
     assert!(body.contains("hx-get=\"api/corpus-context?k=sci\""));
-    // The step B5 exists for: a never-selected slot must leave `Checking`, or it
-    // would stay cold forever however long the client polls.
     let readiness = harness
         .store
         .corpora
@@ -594,15 +553,6 @@ async fn landing_on_a_cold_selection_prepares_without_autorun() {
     );
 }
 
-/// A key naming a corpus this server does not declare keeps the query, points
-/// at no slot, and reveals no filesystem path.
-///
-/// B5 discarded the decoded pattern here and reported the link as unreadable.
-/// B6 supersedes that: only the *corpus* is missing, and the selector is now the
-/// affordance that retargets a perfectly good query, so throwing it away would
-/// be the defect. The panel still resolves no slot — the hidden field names no
-/// corpus and no option is `selected` — and the offered display names are the
-/// same list every ordinary landing already publishes.
 #[tokio::test]
 async fn landing_on_an_undeclared_corpus_keeps_the_query_without_pointing_anywhere() {
     let harness = two_corpus_store().await;
@@ -613,9 +563,6 @@ async fn landing_on_an_undeclared_corpus_keeps_the_query_without_pointing_anywhe
     assert!(body.contains("data-i18n=\"notice.unknown_corpus\""));
     assert!(!body.contains("data-autorun"));
     assert!(body.contains("permalink-notice"));
-    // Offered, but no declared corpus is selected: this page is pointed at none,
-    // and the placeholder holds the control's position so that choosing the
-    // first corpus is still a change, and so still navigates.
     assert!(body.contains(r#"<option value="sci">sci-corpus</option>"#));
     assert!(body.contains(r#"<option value="default">default-corpus</option>"#));
     assert!(body.contains(r#"<option value="" disabled selected"#));
@@ -654,16 +601,8 @@ async fn landing_ready_link_while_corpus_loading_seeds_without_autorun() {
     assert!(body.contains("still loading"));
 }
 
-/// A terminally failed corpus must not be described as "still loading". The
-/// panel renders the failure and the notice states its consequence for the
-/// link; the two must agree.
-///
-/// The failure is driven to completion **before** the request, because the
-/// build a landing request starts is still `Building` when that same request
-/// renders — so this state is only reachable on a later request, which is
-/// exactly the one a user makes when they reload or follow the link again.
 #[tokio::test]
-async fn landing_on_a_failed_corpus_says_unavailable_not_loading() {
+async fn landing_on_a_failed_corpus_renders_unavailable_not_loading() {
     let (store, _directory) = not_ready_store();
     let runtime = Arc::clone(
         &store
@@ -687,13 +626,10 @@ async fn landing_on_a_failed_corpus_says_unavailable_not_loading() {
     assert_eq!(status, StatusCode::OK);
     assert!(body.contains(SEEDED));
     assert!(!body.contains("data-autorun"));
-    // The panel's failure state and the notice agree.
     assert!(body.contains("corpus.unavailable"));
     assert!(body.contains("notice.corpus_unavailable"));
     assert!(!body.contains("still loading"));
     assert!(!body.contains("corpus.preparing"));
-    // Terminal: a failed corpus never gains a digest, so queueing the query
-    // would leave the marker set forever.
     assert!(!body.contains("data-run-when-ready"));
 }
 
@@ -704,10 +640,7 @@ async fn landing_malformed_query_variants_fall_back_without_400() {
     let encoded = query_of(&valid);
     let cases = [
         "/?v=1&q=not*base64&k=default&c=abcdef012345".to_string(),
-        // A version this build cannot read is unreadable, never reinterpreted
-        // under the current rules.
         format!("/?v=3&q={encoded}&k=default&c={digest}"),
-        // The corpus selector is mandatory.
         format!("/?v=1&q={encoded}"),
         format!("/?v=2&q={encoded}&c={digest}&k=default"),
         format!("/?v=1&q={encoded}&k=default&c="),

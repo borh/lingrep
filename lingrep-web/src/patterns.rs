@@ -43,7 +43,7 @@ pub fn has_word_vectors() -> bool {
     word_vectors().is_some()
 }
 
-/// The table [`open_word_vectors`] opened, if any.
+/// Returns the process-wide word-vector table opened by [`open_word_vectors`], if any.
 pub(crate) fn word_vectors() -> Option<&'static VectorTable> {
     WORD_VECTORS.get().and_then(Option::as_ref)
 }
@@ -90,9 +90,9 @@ pub fn question_definitions(source: &str) -> Vec<QuestionDefinition> {
         .collect()
 }
 
-/// The definition a question run of `source` searches when nobody chose one:
-/// the first published definition that is not count-only, when the catalog
-/// has both kinds; otherwise none, and the run searches every definition.
+/// Default pattern searched by a question run when none is selected: the first
+/// published non-count-only definition when the catalog contains both kinds, or
+/// `None` to search every definition.
 #[must_use]
 pub fn default_question_definition(source: &str) -> Option<String> {
     let definitions = question_definitions(source);
@@ -237,9 +237,8 @@ pub(crate) fn bound_word_vectors(
     })
 }
 
-/// The `near` tests of one self-contained definition, each with the values
-/// the server's word-vector file resolves it to. Empty when the definition
-/// has none or does not compile on its own.
+/// Returns the resolved `near` tests for a self-contained definition, or an
+/// empty vector if none exist or compilation fails.
 pub(crate) fn near_tests_of(definition: &str) -> Vec<lingrep_core::fsm::NearTest> {
     near_tests_with(definition, word_vectors())
 }
@@ -260,12 +259,11 @@ pub fn format_web_pattern(source: &str) -> Result<FormatOutcome, FormatError> {
     )
 }
 
-/// Resolve one authored definition of `source` into a self-contained one, by
-/// name.
+/// Expands one authored definition from `source` into a self-contained
+/// definition by name.
 ///
-/// The source is the catalog a completed run was produced from, not the live
-/// editor, so what this describes is the pattern the results on screen came
-/// from rather than whatever has been typed since.
+/// Callers pass the completed run's catalog source rather than live editor text
+/// so the expansion matches displayed results.
 pub fn expand_web_pattern(
     source: &str,
     name: &str,
@@ -331,16 +329,12 @@ pub fn expand_compound_pattern(
     }))
 }
 
-/// Render a compile error without a source excerpt or caret.
+/// Renders a compile error without a source excerpt or caret.
 ///
-/// This is not redaction: diagnostics may contain author-chosen identifiers.
-/// The response returns only to the submitting request and the browser renders
-/// it through `textContent`. An audit log, shared session, or HTML rendering
-/// would require a new trust-boundary review.
-///
-/// `search_invalid_regex_never_formats_submitted_secret_or_source` below pins
-/// the narrower promise that regex contents and the complete source stay out
-/// of this rendering.
+/// Diagnostics may still contain author-chosen identifiers. Responses return
+/// only to the submitting request and are rendered via `textContent`; exposing
+/// this output in logs, shared sessions, or HTML requires a separate
+/// trust-boundary review.
 pub(crate) fn format_pattern_compile_error(error: &CompileError) -> String {
     render_pattern_error(None, error)
 }
@@ -531,15 +525,6 @@ phrase := [] []."#;
         assert!(!rendered.contains(&source), "{rendered}");
     }
 
-    /// The other half of the redaction boundary, kept honest in both
-    /// directions: an author-chosen identifier DOES reach the response, inside
-    /// the message, while the source line it came from does not.
-    ///
-    /// Asserted rather than merely documented so the boundary cannot move
-    /// unnoticed. If a future change starts redacting names, this fails and the
-    /// doc comment on `format_pattern_compile_error` gets revisited with it —
-    /// which is the point, because that comment's safety argument rests on who
-    /// receives this string and how the browser renders it.
     #[test]
     fn a_definition_name_reaches_the_message_but_its_source_line_does_not() {
         const NAME: &str = "DEFINITION_NAME_4B71";
@@ -552,8 +537,6 @@ phrase := [] []."#;
         assert!(!rendered.contains(&source), "{rendered}");
     }
 
-    /// The display name is a label: components come from the caller's list,
-    /// so a name with no parseable structure expands all the same.
     #[test]
     fn compound_expansion_resolves_components_from_the_supplied_names_only() {
         let source = "a := [text=甲].\nb := [text=乙].";

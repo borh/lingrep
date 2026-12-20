@@ -18,7 +18,7 @@ fn a_name_accepts_the_url_safe_charset() {
 }
 
 #[test]
-fn a_name_refuses_what_the_permalink_parser_would_not_carry() {
+fn a_name_rejects_characters_disallowed_in_permalinks() {
     assert_eq!(CorpusName::parse(""), Err(NameError::Empty));
     assert_eq!(CorpusName::parse(&"x".repeat(65)), Err(NameError::TooLong));
     assert_eq!(
@@ -32,8 +32,6 @@ fn a_name_refuses_what_the_permalink_parser_would_not_carry() {
     assert_eq!(CorpusName::parse("a/b"), Err(NameError::InvalidChar('/')));
 }
 
-/// `default` is a legal *protocol* key — a v2 link for the default corpus
-/// carries `k=default`, and the parser that reads `k` must admit it.
 #[test]
 fn the_default_key_is_a_valid_protocol_key() {
     assert_eq!(CorpusName::parse("default").unwrap().as_str(), "default");
@@ -45,7 +43,6 @@ fn the_default_key_is_reserved_against_declaration() {
         CorpusName::parse_declared("default"),
         Err(NameError::Reserved)
     );
-    // Every other rule is shared.
     assert_eq!(
         CorpusName::parse_declared("has space"),
         Err(NameError::InvalidChar(' '))
@@ -53,8 +50,6 @@ fn the_default_key_is_reserved_against_declaration() {
     assert_eq!(CorpusName::parse_declared("sci").unwrap().as_str(), "sci");
 }
 
-/// The compatibility case that forced CorpusName and display_name apart: this
-/// stem cannot be a URL key, and it is an ordinary corpus filename here.
 #[test]
 fn a_non_ascii_stem_is_a_display_name_not_a_key() {
     assert!(CorpusName::parse("日本語コーパス").is_err());
@@ -83,8 +78,6 @@ fn resolve_finds_the_declared_default_and_named_slots_and_misses_the_rest() {
     let set = CorpusSet::new(slots);
 
     assert_eq!(set.iter().count(), 2);
-    // First-declared is the default, which `resolve(None)` is the only way to
-    // observe: `CorpusSet` exposes no separate default-name accessor.
     assert_eq!(set.resolve(None).unwrap().name, first_name);
     assert_eq!(set.resolve(Some("second")).unwrap().name.as_str(), "second");
     assert!(set.resolve(Some("absent")).is_none());

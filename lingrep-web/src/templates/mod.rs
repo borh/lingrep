@@ -8,17 +8,15 @@ use crate::sample::{ClaimFailureKind, SampleBinding, SampleClaims, WhyNotOutcome
 use crate::sample_view::{LaneCell, SampleNotice, SampleView};
 use crate::snapshot::CompoundCategory;
 
-/// An HTML fragment that has already been rendered by Askama, and therefore
-/// already escaped at its own boundaries. The only constructor takes such a
-/// rendered string, so a value of this type *is* the "safe to emit without
-/// re-escaping" invariant — enforced by the type system rather than a `|safe`
-/// comment. `Display` writes the inner bytes verbatim; templates still spell
-/// `|safe` to opt out of double-escaping.
+/// An Askama-rendered HTML fragment that is already escaped at its boundaries.
+///
+/// `Display` writes the inner bytes verbatim; templates apply `|safe` to
+/// prevent double-escaping.
 #[derive(Debug, Clone)]
 pub struct TrustedFragmentHtml(String);
 
 impl TrustedFragmentHtml {
-    /// Wrap an already-rendered, already-escaped fragment.
+    /// Wraps an already-rendered, already-escaped HTML fragment.
     pub fn from_rendered(html: String) -> Self {
         Self(html)
     }
@@ -30,8 +28,8 @@ impl std::fmt::Display for TrustedFragmentHtml {
     }
 }
 
-/// Shared links set these Analysis tools options with `d`, `g`, `n`, and `o`.
-/// The category value is retained when compound derivation is off.
+/// Shared links set these Analysis tools options with `d`, `g`, `n`, `p`, and
+/// `o`; `compound_category` is retained when `derive_compounds` is false.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RunControls {
     pub policy_drops: bool,
@@ -63,9 +61,8 @@ pub struct IndexPage {
     pub current_page: &'static str,
     pub seed_pattern: String,
     pub auto_run: bool,
-    /// The seeded query is queued rather than abandoned: the corpus is still
-    /// preparing, so the page runs it once the corpus-context poll reports a
-    /// ready corpus. Never set together with `auto_run`, which runs immediately.
+    /// True when a seeded query is queued to run once the corpus-context poll
+    /// reports readiness; mutually exclusive with `auto_run`.
     pub run_when_ready: bool,
     pub link_banner: Option<LinkBanner>,
     pub link_notice: Option<LinkNotice>,
@@ -74,11 +71,11 @@ pub struct IndexPage {
     pub corpora: Vec<CorpusOption>,
     /// Discovery-ordered catalog keys offered in the library's Catalogs tab.
     pub catalog_keys: Vec<String>,
-    /// Ascending retention values the run control offers. See
+    /// Ascending retention values offered by the run control. See
     /// [`retention_offers`](crate::state::retention_offers).
     pub retained_options: Vec<usize>,
-    /// The offer selected on load, capped at 1,000 by default, or the
-    /// offer a shared link's retention maps to. See
+    /// Offer selected on load, capped at 1,000 by default, or the offer to
+    /// which a shared link's retention maps. See
     /// [`link_retention`](crate::state::link_retention).
     pub retained_default: usize,
     pub run_controls: RunControls,
@@ -93,35 +90,29 @@ impl IndexPage {
         serde_json::to_string(&self.search_scope).unwrap_or_default()
     }
 
-    /// Whether this offer is the one selected on load. A method rather than a
-    /// template comparison: the loop yields a reference and Askama has no
-    /// dereference operator.
+    /// Returns whether `option` is the retention selected on load (a method
+    /// because Askama templates have no dereference operator for loop
+    /// references).
     pub fn is_default_retention(&self, option: &usize) -> bool {
         *option == self.retained_default
     }
 }
 
-/// One corpus the selector offers.
-///
-/// Carries the two things a browser may see — the protocol key the wire
-/// already carries and the researcher-facing display name — and never the
-/// corpus path, which is the trust boundary `identity_digest` exists to keep.
+/// One corpus offered by the selector; carries only the protocol key and
+/// display name, never a filesystem path.
 pub struct CorpusOption {
     /// The `[A-Za-z0-9_-]` protocol key, safe unescaped in an attribute and a URL.
     pub key: String,
     /// Any UTF-8; escaped by the template like every other text value.
     pub display_name: String,
-    /// Whether this is the corpus the page is currently pointed at. No option
-    /// is active when no slot resolved, which is the unknown-corpus landing.
+    /// Whether this is the active corpus; false for every option on an
+    /// unknown-corpus landing.
     pub active: bool,
 }
 
 impl CorpusOption {
-    /// The declared corpora as selector options, in declaration order.
-    ///
-    /// `active_key` is the resolved corpus key the page is pointed at — the
-    /// same value the panel and the search form carry — so the selector cannot
-    /// disagree with them about which corpus this page is about.
+    /// Lists declared corpora in declaration order, marking `active_key` active
+    /// so the selector matches the rendered panel and search form.
     #[must_use]
     pub fn list(corpora: &crate::corpus_set::CorpusSet, active_key: &str) -> Vec<Self> {
         corpora
@@ -140,11 +131,8 @@ pub struct LinkBanner {
     pub live_digest: String,
 }
 
-/// A landing notice explaining why a shared link was not run.
-///
-/// The served English text and its i18n key travel together so they cannot
-/// drift apart: the inline text is what an English-mode pin reads, and `key` is
-/// what `localize` swaps.
+/// Landing notice explaining why a shared link did not run, pairing fallback
+/// English text with its `data-i18n` key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LinkNotice {
     pub text: &'static str,
@@ -155,9 +143,8 @@ pub struct LinkNotice {
 #[template(path = "partials/corpus_context.html")]
 pub struct CorpusContextPartial {
     pub corpus_context: crate::corpus_context::CorpusContextView,
-    /// The same options the landing page renders: the partial replaces the
-    /// whole section on every poll, so omitting them would swap the selector
-    /// away the first time the corpus reported on itself.
+    /// Selector options re-rendered with the polled section so replacing the
+    /// section preserves the selector.
     pub corpora: Vec<CorpusOption>,
 }
 
@@ -280,7 +267,7 @@ pub struct SectionAnalysis<'a> {
     pub distance_cosine: bool,
     pub cluster_minimum: u64,
     pub density: Option<crate::section_dendrogram::DensityOptions>,
-    /// Patterns the occurrence threshold left out of the trees.
+    /// Patterns excluded from the trees by the occurrence threshold.
     pub below_minimum: usize,
     pub density_patterns: Option<crate::section_dendrogram::DensityResult>,
     pub density_sections: Option<crate::section_dendrogram::DensityResult>,
@@ -303,7 +290,7 @@ pub struct LivePatternResultData<'a> {
 pub struct LiveResults<'a> {
     pub examples: &'a [crate::coordinator::LiveExample],
     pub results: &'a [LivePatternResultData<'a>],
-    /// The reader stopped the scan, so these totals will not grow.
+    /// True when the user stopped the scan and these totals are final.
     pub stopped: bool,
 }
 
@@ -317,7 +304,7 @@ pub struct PatternDefinitionView {
     /// Pre-rendered SVG railroad / state-flow diagram of the expanded
     /// definition's expression.
     pub diagram: Option<TrustedFragmentHtml>,
-    /// The definition's `near` tests, with the values each selects from the
+    /// The definition's `near` tests and the values that each selects from the
     /// server's word-vector file.
     pub near: Vec<NearTestView>,
 }
@@ -341,9 +328,7 @@ pub struct PatternDetailFragment<'a> {
     pub lang: &'a str,
     pub pattern_name: &'a str,
     /// Absent when the run's catalog no longer parses or holds no definition
-    /// of this name. The band is then omitted rather than reported: results
-    /// are still on screen and still correct, and a broken source is not
-    /// something a reader of *these* results can act on.
+    /// of this name; the Definition band is then omitted.
     pub definition: Option<PatternDefinitionView>,
     /// Absent unless the run derived compounds and at least one contains
     /// this pattern; the Chains tab is then omitted.
@@ -381,12 +366,8 @@ impl PatternDetailFragment<'_> {
         &hits[..hits.len().min(crate::pattern_detail::FIRST_PAGE)]
     }
 
-    /// Whether the rows below are a sample rather than every match.
-    ///
-    /// The distinction is not cosmetic: the pane retains a reservoir sample,
-    /// so "1,000 of 12,000" now means a thousand drawn from across the corpus
-    /// and not its first thousand. A reader interprets an example list
-    /// differently depending on which it is.
+    /// Returns true when the displayed rows are a reservoir sample rather than
+    /// every match (`exact_total > retained_count`).
     pub fn sampled(&self) -> bool {
         self.exact_total > self.retained_count as u64
     }
@@ -499,7 +480,7 @@ impl TokenInspectionFragment {
 pub struct SampleResults {
     pub analysis: crate::sample::SampleAnalysis,
     pub run: Option<crate::sample::SampleRun>,
-    /// The language tag the analyzer of the sample records for its text.
+    /// The language tag recorded by the sample's analyzer.
     pub lang: String,
 }
 
@@ -589,8 +570,7 @@ mod tests {
         TrustedFragmentHtml::from_rendered(html)
     }
 
-    /// Renders against a tally that agrees with the retained sample, which is
-    /// what these template tests always assumed the distribution was.
+    /// Projects `hits` using section counts derived from `hits`.
     fn project(
         hits: Vec<crate::pattern_detail::RetainedHitText>,
     ) -> crate::pattern_detail::PatternDetailProjection {
@@ -642,8 +622,6 @@ mod tests {
         }
         .render()
         .unwrap();
-        // 2 of 72,730 is a sample, and the pane says which kind: the rows are
-        // drawn from across the corpus, not taken from its opening.
         assert!(html.contains("72,730 corpus matches · 2 shown, sampled at random"));
         assert!(html.contains("data-i18n=\"detail.counts_sampled\""));
         assert!(!html.contains("retained rows"));
@@ -699,12 +677,7 @@ mod tests {
         assert!(html.contains("data-ranked-order"));
         assert!(html.contains("value=\"count-desc\""));
         assert!(html.contains("value=\"name-asc\""));
-        // The surface tail describes the corpus and counts sentences rather
-        // than hits, because the cross-tabulation it reads counts a sentence
-        // once however many times the surface occurs in it.
         assert!(html.contains("Other: 6 sentences across 6 variations"));
-        // The section list has no tail at all: it is bounded by the corpus's
-        // own label inventory, so every row is drawn.
         assert!(!html.contains("more sections"));
         assert!(!html.contains("data-ranked-tail=\"section\""));
         assert!(!html.contains("data-ranked-toggle=\"section\""));
@@ -759,21 +732,16 @@ mod tests {
     fn test_index_page_renders_full_layout_via_inheritance() {
         let page = index_page();
         let html = page.render().unwrap();
-        // An empty seed leaves the editor blank (placeholder shows), so nothing
-        // sits between the textarea tags.
         assert!(html.contains("required></textarea>"));
         assert!(html.contains("<!DOCTYPE html>"));
         assert!(html.contains("<title data-i18n=\"title.tools\">Analysis tools · lingrep</title>"));
         assert!(html.contains("src=\"assets/results-explorer.js\""));
         assert!(html.contains("src=\"assets/app.js\""));
         assert!(!html.contains("item.setAttribute(\"aria-pressed\""));
-        // The copy-to-clipboard and auto-expand behavior lives in app.js so
-        // the CSP can forbid inline scripts.
+        // Keep copy-to-clipboard and auto-expand in app.js so CSP forbids inline scripts.
         assert!(!html.contains("status.textContent = message"));
     }
 
-    /// The query band: what a running edit needs is inside one pinnable
-    /// element, with no repeated chrome above it.
     #[test]
     fn the_index_keeps_the_editor_separate_from_streaming_results() {
         let page = IndexPage {
@@ -792,20 +760,12 @@ mod tests {
         for id in ["search-status", "results-stale", "live-results", "results"] {
             assert!(results.contains(&format!("id=\"{id}\"")));
         }
-        // An h1 repeating the nav brand, an h2 repeating the active nav item,
-        // and a blurb restating both cost ~230px above every result.
         assert!(!html.contains("<h1>lingrep-web</h1>"));
         assert!(!html.contains("search-intro"));
         assert!(!html.contains("hero.blurb"));
-        // Four lines, not ten: the band is sized for the edit loop.
         assert!(html.contains("name=\"pattern\" rows=\"4\""));
-        // One element per id. Two elements shared each of these, so htmx wrote
-        // to the first and the second was dead markup that a reader watching
-        // the wrong one saw never update.
         assert_eq!(html.matches("id=\"search-status\"").count(), 1);
         assert_eq!(html.matches("id=\"results-stale\"").count(), 1);
-        // Syntax help is an overlay outside the band, not a disclosure inside
-        // it: opened in place it grew the band and displaced the editor.
         assert!(html.contains("<dialog class=\"editor-help-dialog\""));
         assert!(!html.contains("<details class=\"editor-help\""));
         let controls = band
@@ -840,7 +800,6 @@ mod tests {
     #[test]
     fn test_index_page_renders() {
         let page = IndexPage {
-            // `&` and `<` exercise the textarea's HTML escaping (lingrep patterns uses `&`).
             seed_pattern: "seed := [lemma=だ & orth=そう].\n<b>".into(),
             ..index_page()
         };
@@ -852,7 +811,6 @@ mod tests {
         assert!(html.contains("data-pattern-editor"));
         assert!(html.contains("data-pattern-submit=\"corpus-pattern\""));
         assert!(html.contains("class=\"query-workspace\""));
-        // Editor fold chrome: workspace marker, collapsed bar, fold button.
         assert!(html.contains("data-query-workspace"));
         assert!(html.contains("data-editor-collapsed-bar"));
         assert!(!html.contains("data-editor-fold"));
@@ -872,7 +830,6 @@ mod tests {
             form_end < library,
             "the query library must not be nested in the search form"
         );
-        // The seed grammar renders as the editor's content, HTML-escaped.
         assert!(html.contains("seed := [lemma=だ &#38; orth=そう]."));
         assert!(html.contains("&#60;b&#62;"));
         assert!(!html.contains("<b>"));
@@ -1003,9 +960,6 @@ message_args: None,
         assert!(!clean_html.contains("omission-notice"), "{clean_html}");
     }
 
-    /// The band exists to make rows comparable, so what it must render is one
-    /// scale: `intensity` is already relative to the whole table, and the
-    /// template must not reintroduce a per-row denominator.
     #[test]
     fn the_comparison_band_shades_every_row_on_one_scale() {
         use crate::section_comparison::{
@@ -1072,12 +1026,8 @@ message_args: None,
             "{html}"
         );
         assert!(html.contains("data-detail-tab=\"sections\""), "{html}");
-        // `b`'s largest cell is 4, but it is shaded 50% because the table's
-        // maximum is 8. A per-row scale would print 100% here.
         assert!(html.contains("opacity:50%"), "{html}");
         assert!(html.contains("opacity:100%"), "{html}");
-        // The section size is on the header, because equal counts under
-        // unequal sections are not equal densities.
         assert!(
             html.contains(">methods</span><span class=\"comparison-universe\">40<"),
             "{html}"
@@ -1086,9 +1036,6 @@ message_args: None,
         assert!(html.contains("3 smaller columns omitted"), "{html}");
     }
 
-    /// The tree is drawn server-side, so the geometry is the contract: every
-    /// leaf gets a label, every join gets a polyline, and the join's tooltip
-    /// carries the distance a reader reads the axis against.
     #[test]
     fn the_dendrogram_band_draws_one_leaf_and_one_join_per_pattern() {
         use crate::section_comparison::{
@@ -1154,15 +1101,9 @@ message_args: None,
             2,
             "three leaves join in two steps: {html}"
         );
-        // `even` sits between the two disjoint patterns, so it joins one of
-        // them first at 0.56, and the root then averages that pattern's 0.56
-        // against the disjoint pair's 1.00 — average linkage reading the whole
-        // group rather than its nearest or its worst member.
+        // Average-linkage distances: `even` joins at 0.56; root averages 0.56 and 1.00 to 0.78.
         assert!(html.contains(">2 · 0.56<"), "{html}");
         assert!(html.contains(">3 · 0.78<"), "{html}");
-        // The deepest join is the axis's right end, so the two agree. Pinned
-        // by the label rather than by a coordinate, because the gutter's width
-        // follows the pattern names.
         assert_eq!(
             html.matches("class=\"dendrogram-tick-label\"").count(),
             5,
@@ -1170,7 +1111,6 @@ message_args: None,
         );
         assert!(html.contains(">0.00</text>"), "{html}");
         assert!(html.contains(">0.78</text>"), "{html}");
-        // The full name stays reachable even when the drawn label is cut.
         assert!(html.contains(">left<title>left</title>"), "{html}");
         assert!(
             html.contains("data-i18n=\"results.cluster_js_distance\""),
@@ -1186,11 +1126,8 @@ message_args: None,
         );
     }
 
-    /// The transpose is its own band with its own caption, drawn by the same
-    /// macro, so the two trees cannot diverge in geometry while saying
-    /// different things about what they cluster.
     #[test]
-    fn the_transposed_band_clusters_sections_and_captions_itself_as_such() {
+    fn the_transposed_band_clusters_sections_with_its_own_caption() {
         use crate::section_comparison::{
             ComparisonCell, ComparisonColumn, ComparisonRow, SectionComparison,
         };
@@ -1244,8 +1181,6 @@ message_args: None,
             "one label per section: {html}"
         );
         assert!(html.contains(">methods<title>methods</title>"), "{html}");
-        // The two bands are told apart by their titles, so an assistive reader
-        // is not given the same description twice.
         assert!(html.contains("id=\"dendrogram-sections-title\""), "{html}");
         assert!(
             !html.contains("id=\"dendrogram-patterns-title\""),
@@ -1292,8 +1227,6 @@ message_args: None,
         assert!(html.contains("api/pattern-detail/wb/7/2"));
         assert!(html.contains("hx-trigger=\"load, click\""));
         assert!(html.contains("hx-sync=\"#detail-body:replace\""));
-        // The inspector dock is the explorer's only live region (hit details
-        // announce politely); the catalog and detail panel do not.
         assert!(html.contains("id=\"inspector-dock\""));
         assert!(html.contains("id=\"inspector-body\""));
         assert!(!html.contains("kwic-inspector-row"));
@@ -1464,7 +1397,7 @@ message_args: None,
         assert!(html.contains("<span class=\"scope-count\">10</span>"));
         assert_eq!(html.matches(r#"class="corpus-section""#).count(), 10);
         assert!(html.contains("<span>s9</span> <small>1k</small></li>"));
-        assert!(!html.contains("hx-get")); // terminal state: no polling
+        assert!(!html.contains("hx-get"));
     }
 
     #[test]
@@ -1496,18 +1429,16 @@ message_args: None,
         }
         .render()
         .unwrap();
-        // The poll carries the selected key, so it keeps observing the corpus
-        // the page is pointed at rather than drifting back to the default.
         assert!(html.contains("hx-get=\"api/corpus-context?k=sci\""));
         assert!(html.contains("hx-trigger=\"load delay:2s, every 3s\""));
         assert!(html.contains("Corpus is preparing"));
         assert!(!html.contains("sentences"));
-        assert!(!html.contains("title=")); // no identity digest yet
+        assert!(!html.contains("title="));
         assert!(!html.contains("data-corpus-digest"));
     }
 
     #[test]
-    fn corpus_context_names_the_token_keys_the_pattern_editor_completes() {
+    fn corpus_context_emits_token_keys_for_editor_completion() {
         use crate::corpus_context::CorpusContextView;
         let html = CorpusContextPartial {
             corpora: vec![],

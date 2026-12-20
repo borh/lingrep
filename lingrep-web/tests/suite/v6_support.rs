@@ -285,8 +285,6 @@ pub fn runtime_fixture_with_spans(
     runtime(ready_fixture_with_spans(identity, sentences, spans))
 }
 
-/// A runtime over a corpus whose analysis records `language` and otherwise matches
-/// [`runtime_fixture`]'s.
 pub fn runtime_fixture_in_language(
     identity: &str,
     language: &str,
@@ -332,9 +330,6 @@ fn runtime(
     (fixture, runtime)
 }
 
-/// Wrap a test runtime as the default-keyed corpus slot a `CoordinatorRegistry`
-/// admission needs. Most test fixtures care about only one corpus, so this
-/// gives them a slot without threading a whole `CorpusSet` through.
 pub fn default_slot(runtime: Arc<CorpusRuntime>) -> CorpusSlot {
     CorpusSlot::new(CorpusName::default_key(), runtime, "test-corpus".into())
 }
@@ -399,8 +394,6 @@ impl RevisionTestExt for lingrep_web::coordinator::CoordinatorRegistry {
     }
 }
 
-/// A Markdown source tree, the prepared artifact lingrep-web builds from it,
-/// and the reading sidecar `ling corpus render` writes for that artifact.
 pub struct MarkdownFixture {
     pub directory: tempfile::TempDir,
     pub _dictionary: lingrep_core::testing::MiniDictionary,
@@ -438,8 +431,6 @@ pub async fn prepare_source(
     (ready, markdown)
 }
 
-/// Builds a [`MarkdownFixture`] from `documents`, `(file name, Markdown)`
-/// pairs in file-name order.
 pub async fn markdown_fixture(documents: &[(&str, &str)]) -> MarkdownFixture {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().join("papers");

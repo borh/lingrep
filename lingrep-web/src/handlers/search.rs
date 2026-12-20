@@ -20,9 +20,8 @@ pub struct SearchForm {
     #[serde(default)]
     pub search_scope: Option<String>,
     pub pattern: String,
-    /// The corpus the page is pointed at, carried by a hidden field the index
-    /// renders from the resolved slot. Absent means the default, so a caller
-    /// predating the field keeps working unchanged.
+    /// Target corpus key from the page's hidden form field; defaults to the
+    /// server's default corpus when absent.
     #[serde(default)]
     pub corpus: Option<String>,
     /// Sample size per pattern. Zero or omission requests the full concordance.
@@ -43,15 +42,9 @@ pub struct SearchForm {
     pub overlaps: Option<String>,
 }
 
-/// Matches `handlers::sample::MAX_PATTERN_BYTES` and the compiler's
-/// `CompileLimits` source-byte ceiling (1 MiB): reject only what the lingrep patterns
-/// compiler itself would reject, so a real grammar file (e.g. the seeded
-/// sf-experimental.lx) scans instead of bouncing off an arbitrary cap.
+/// Matches the compiler's 1 MiB `CompileLimits` source-byte ceiling.
 const MAX_PATTERN_BYTES: usize = 1 << 20;
 
-/// The workbench is bound to another corpus, so this request cannot be answered
-/// without straddling two. Distinct from [`REGISTRY_FULL_ALERT`] because the two
-/// are different facts: this one names something the reader can act on.
 const CORPUS_CONFLICT_ALERT: &str = concat!(
     "<div class=\"alert alert-error\" role=\"status\" data-i18n=\"corpus.conflict\">",
     "This run belongs to a different corpus than the one this page was ",

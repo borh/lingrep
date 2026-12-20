@@ -1,20 +1,9 @@
-//! Hierarchical clustering of the section comparison, in both orientations.
+//! Hierarchical clustering (UPGMA) of [`SectionComparison`] over patterns
+//! ([`SectionDendrogram::new`]) and over sections
+//! ([`SectionDendrogram::by_pattern_profile`]).
 //!
-//! [`SectionComparison`] puts every pattern's section profile on one scale,
-//! which answers "does this pattern favour methods more than that one does".
-//! It does not answer "which patterns behave alike", nor "which sections
-//! attract the same patterns"; a reader comparing every row or column by eye
-//! is performing a clustering badly. This performs it and draws the result.
-//!
-//! Both trees use the same profiles, selectable Jensen–Shannon or cosine
-//! distance, and average linkage (UPGMA); they differ only in which margin is
-//! clustered:
-//! [`SectionDendrogram::new`] clusters the rows, and
-//! [`SectionDendrogram::by_pattern_profile`] the columns.
-//!
-//! Built **from** the comparison rather than from the tally, so the table and
-//! the trees cannot disagree about which patterns and which sections are in
-//! scope.
+//! Computed from [`SectionComparison`] rather than raw section counts so the
+//! table and both trees share the same in-scope patterns and sections.
 
 use crate::section_comparison::SectionComparison;
 
@@ -43,37 +32,25 @@ impl DistanceMetric {
     }
 }
 
-/// Pixels between adjacent leaves.
 const ROW_HEIGHT: i64 = 22;
-/// Narrowest the leaf-label gutter is ever drawn.
 const MIN_LABEL_WIDTH: i64 = 120;
-/// Widest, past which a label is truncated rather than given more room. A
-/// gutter wider than the plot would make the tree the smaller half of its own
-/// drawing.
 const MAX_LABEL_WIDTH: i64 = 300;
-/// Approximate advance of a halfwidth glyph at the label's font size, and of a
-/// CJK one. Estimated rather than measured because the drawing is server-side
-/// and the browser's font is not knowable here; both are deliberate
-/// over-estimates, so a label errs toward fitting.
+/// Estimated glyph advances in pixels (padded upward without browser font
+/// metrics so labels fit within the SVG gutter).
 const HALFWIDTH_ADVANCE: i64 = 7;
 const FULLWIDTH_ADVANCE: i64 = 13;
-/// Width the merge heights are scaled across.
 const PLOT_WIDTH: i64 = 320;
-/// Room under the leaves for the distance axis.
 const AXIS_HEIGHT: i64 = 34;
-/// Gap between a label and its leaf.
 const LABEL_GAP: i64 = 8;
-/// Length of an axis tick's mark.
 const TICK_LENGTH: i64 = 5;
-/// Drop from a tick's mark to its label's baseline.
 const TICK_LABEL_GAP: i64 = 12;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClusterOptions {
     pub distance: DistanceMetric,
     pub density: Option<DensityOptions>,
-    /// A pattern with fewer occurrences in the displayed sections is left out
-    /// of both trees. `1` leaves every pattern in.
+    /// Patterns with fewer occurrences in the displayed sections are omitted
+    /// from both trees. `1` retains all patterns.
     pub minimum_occurrences: u64,
 }
 
@@ -103,32 +80,29 @@ impl ClusterOptions {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DendrogramLeaf {
-    /// The clustered thing's identity: a pattern key in the pattern tree, a
-    /// column index in the section tree.
+    /// Pattern key in the pattern tree, or column index in the section tree.
     pub key: usize,
-    /// The full name, for the leaf's tooltip.
+    /// Full name for the leaf tooltip.
     pub name: String,
-    /// What is drawn, which is the name unless it did not fit.
+    /// Rendered label, truncated with an ellipsis when exceeding the gutter.
     pub label: String,
-    /// Vertical centre of the leaf's row.
+    /// Vertical center of the leaf row.
     pub y: i64,
-    /// Where the label's text ends, so it reads right up against its leaf.
+    /// Right edge x-coordinate of the label text.
     pub label_x: i64,
-    /// Where the leaf's own stub starts.
+    /// Left edge x-coordinate of the leaf stub.
     pub leaf_x: i64,
 }
 
-/// One join, as the elbow that draws it.
+/// One join elbow in the rendered tree.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DendrogramLink {
-    /// `x1,y1 x2,y2 …` for one `<polyline>`: up the first child, across at the
-    /// join's height, down to the second child. Formatted here because a
-    /// template computing coordinates is a second place for the geometry to be
-    /// got wrong.
+    /// SVG `<polyline>` points (`x1,y1 x2,y2 …`) connecting the two children
+    /// at the join distance.
     pub points: String,
-    /// The join's distance, for the link's tooltip.
+    /// Formatted join distance for the tooltip.
     pub distance_label: String,
-    /// How many patterns sit under this join, also for the tooltip.
+    /// Number of leaves beneath this join.
     pub leaves: usize,
 }
 
@@ -139,7 +113,7 @@ pub struct DendrogramTick {
     pub label: String,
 }
 
-/// The drawn tree.
+/// Rendered dendrogram layout.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SectionDendrogram {
     pub leaves: Vec<DendrogramLeaf>,
@@ -147,11 +121,11 @@ pub struct SectionDendrogram {
     pub ticks: Vec<DendrogramTick>,
     pub width: i64,
     pub height: i64,
-    /// Baseline the leaf stubs and the axis share.
+    /// Baseline shared by leaf stubs and the distance axis.
     pub axis_y: i64,
-    /// Where an axis tick's mark ends.
+    /// Bottom y-coordinate of axis tick marks.
     pub tick_y: i64,
-    /// Baseline of an axis tick's label.
+    /// Baseline y-coordinate of axis tick labels.
     pub tick_label_y: i64,
     /// Entities excluded because their selected profile has no observations.
     /// Patterns with one or more observations are all retained.
@@ -159,31 +133,22 @@ pub struct SectionDendrogram {
     /// True when fewer than two entities have any observations, so no tree was
     /// computed. The band still renders to report the missing data.
     pub insufficient_evidence: bool,
-    /// The deepest join, which is the axis's right end.
+    /// Maximum join distance, placed at the right end of the axis.
     pub max_distance_label: String,
-    /// True when every profile is identical, so every join sits at zero and
-    /// the drawing is a comb. Worth saying rather than leaving a reader to
-    /// wonder what broke.
+    /// True when all profiles are identical and every join sits at distance
+    /// zero.
     pub degenerate: bool,
 }
 
-/// One thing to be clustered, with the profile it is clustered on.
-///
-/// The two orientations differ only in what fills this: patterns profiled
-/// over sections, or sections profiled over patterns.
 struct Entity {
     key: usize,
     name: String,
-    /// Total count across the profile's displayed dimensions.
     observations: u64,
-    /// Counts against the *other* dimension, before normalization.
     counts: Vec<u64>,
 }
 
-/// A cluster during agglomeration: the leaves under it, and its drawn shape.
 struct Cluster {
     size: usize,
-    /// `None` for a leaf, whose position is fixed before any join.
     node: Node,
 }
 
@@ -321,15 +286,10 @@ impl SectionDendrogram {
         Profiles::patterns(comparison, metric).tree()
     }
 
-    /// The same comparison read down its columns: sections clustered by which
-    /// patterns occur in them.
+    /// Transpose of [`new`](Self::new): clusters sections by pattern profile.
     ///
-    /// The transpose of [`new`](Self::new), and normalized the same way with
-    /// the roles exchanged. Each count is divided by its *pattern's* total
-    /// over the displayed sections, so a frequent pattern does not dominate
-    /// every section's profile, and the vector is then renormalized. A section
-    /// whose composition matches the catalog's overall one is uniform, exactly
-    /// as a pattern tracking section sizes is uniform in the other tree.
+    /// Divides each count by its pattern's displayed total before renormalizing
+    /// so high-frequency patterns do not dominate section profiles.
     #[must_use]
     pub fn by_pattern_profile(comparison: &SectionComparison) -> Option<Self> {
         Self::by_pattern_profile_with_distance(comparison, DistanceMetric::JensenShannon)
@@ -346,13 +306,9 @@ impl SectionDendrogram {
 
 impl Profiles {
     pub(crate) fn patterns(comparison: &SectionComparison, metric: DistanceMetric) -> Self {
-        // A pattern is profiled by its occurrence rate per million sentences
-        // in each section. Not by its share of its own hits: a section holding
-        // ten times the sentences collects ten times the hits from a pattern
-        // with no preference at all, so a raw share would cluster patterns by
-        // how the corpus is divided rather than by how they behave. Under the
-        // rate, a pattern distributed in proportion to section size is
-        // uniform.
+        // Profile each pattern by occurrence rate per section universe rather
+        // than raw hit share so a uniform pattern stays flat across unequal
+        // section sizes.
         let denominators = comparison
             .columns
             .iter()
@@ -420,8 +376,8 @@ impl Profiles {
         metric: DistanceMetric,
         features: Vec<String>,
     ) -> Self {
-        // Largest first. `key` breaks the tie, so the selection is a function
-        // of the run and not of the sort's stability.
+        // Order by descending observations with `key` as a deterministic
+        // tie-breaker.
         entities.sort_by(|left, right| {
             right
                 .observations
@@ -502,7 +458,6 @@ impl Profiles {
 }
 
 impl SectionDendrogram {
-    /// The band with no tree in it, carrying only what it excluded and why.
     fn insufficient(entities_without_observations: usize) -> Self {
         Self {
             leaves: Vec::new(),
@@ -521,14 +476,10 @@ impl SectionDendrogram {
     }
 
     fn draw(ranked: &[Entity], tree: Node, entities_without_observations: usize) -> Option<Self> {
-        // In-order, so a link never crosses a leaf it does not join.
+        // In-order traversal prevents crossing elbows.
         let mut order = Vec::new();
         collect_leaves(&tree, &mut order);
 
-        // The gutter fits the longest name it can, so a catalog of short
-        // names is not drawn with an empty third of the canvas and one of long
-        // ones is not clipped. Computed before any x coordinate, because every
-        // one of them is measured from it.
         let widest = order
             .iter()
             .map(|leaf| text_width(&ranked[*leaf].name))
@@ -560,10 +511,6 @@ impl SectionDendrogram {
         let mut links = Vec::new();
         layout(&tree, &positions, max_distance, label_width, &mut links);
 
-        // `layout` pushes post-order, so the links already run from the
-        // shallowest join up to the root. Left as they are: the last link is
-        // the one joining everything.
-
         let ticks = if degenerate {
             Vec::new()
         } else {
@@ -593,20 +540,8 @@ impl SectionDendrogram {
     }
 }
 
-/// A count vector as a profile: a rate against the other dimension's margin,
-/// renormalized to unit sum.
-///
-/// Two steps, and both matter. Each count is first divided by the
-/// corresponding denominator — a section's sentence universe when profiling a
-/// pattern, a pattern's displayed total when profiling a section — which is
-/// what removes the other dimension's size from the comparison. The rates are
-/// then renormalized to sum to one. The renormalization makes the result
-/// independent of the entity's own overall frequency, so a rare pattern and a
-/// common one with the same shape are the same point.
-///
-/// A zero denominator cannot reach here — the comparison drops an empty
-/// section, and entities with no observations are excluded — so
-/// guarding it is defensive rather than expected.
+/// Divides each count by its matching denominator and renormalizes the rates
+/// to sum to 1 so profiles reflect relative shape rather than total frequency.
 fn profile(counts: &[u64], denominators: &[u64]) -> Vec<f64> {
     #[expect(
         clippy::cast_precision_loss,
@@ -630,18 +565,11 @@ fn profile(counts: &[u64], denominators: &[u64]) -> Vec<f64> {
     rates.iter().map(|rate| rate / total).collect()
 }
 
-/// Parts per million: the unit the section rates are read in before they are
-/// renormalized. The scale cancels out of the renormalization and is carried
-/// anyway, so the intermediate is the quantity a reader would compute by hand.
+/// Rate scaling factor (parts per million); cancels during renormalization.
 const RATE_SCALE: u32 = 1_000_000;
 
-/// Jensen–Shannon **distance**: the square root of the divergence in bits.
-///
-/// The square root because that is the form obeying the triangle inequality,
-/// and because its range is the one a reader can hold: 0 for two patterns
-/// spread identically, 1 for two that never occur under the same section.
-/// Symmetric, unlike Kullback–Leibler, which matters because a dendrogram has
-/// no notion of which pattern is the reference.
+/// Symmetric Jensen–Shannon distance (square root of base-2 divergence) in
+/// `[0, 1]`.
 fn jensen_shannon(left: &[f64], right: &[f64]) -> f64 {
     let divergence = left
         .iter()
@@ -652,8 +580,7 @@ fn jensen_shannon(left: &[f64], right: &[f64]) -> f64 {
         })
         .sum::<f64>()
         / 2.0;
-    // Rounding can carry the sum a hair below zero or past one; a distance
-    // outside its own range would scale the whole drawing wrong.
+    // Clamp floating-point rounding drift before taking the square root.
     divergence.clamp(0.0, 1.0).sqrt()
 }
 
@@ -698,16 +625,8 @@ fn distance_matrix_with_metric(profiles: &[Vec<f64>], metric: DistanceMetric) ->
         .collect()
 }
 
-/// Average linkage (UPGMA) over the leaf distance matrix.
-///
-/// Average rather than single or complete linkage: single chains distinct
-/// groups together through one intermediate pattern, complete is dominated by
-/// each group's worst pair, and both make a section profile's cluster depend
-/// on one row. Average reads the whole group, which is what "these patterns
-/// behave alike" means.
-///
-/// Cluster-to-cluster distances use the average-linkage recurrence, so adding
-/// leaves does not trigger a fresh cross-product scan for every candidate pair.
+/// Average-linkage (UPGMA) clustering using the weighted-average distance
+/// recurrence.
 fn agglomerate(distances: &[Vec<f64>]) -> Node {
     let mut clusters = (0..distances.len())
         .map(|leaf| Cluster {
@@ -721,8 +640,7 @@ fn agglomerate(distances: &[Vec<f64>]) -> Node {
         let mut best = (0usize, 1usize, f64::INFINITY);
         for (left, row) in distances.iter().enumerate() {
             for (right, &candidate) in row.iter().enumerate().skip(left + 1) {
-                // Strictly less, so the first pair in index order wins a tie
-                // and the tree is a function of the input alone.
+                // Strict `<` breaks equal-distance ties by index order.
                 if candidate < best.2 {
                     best = (left, right, candidate);
                 }
@@ -753,8 +671,8 @@ fn agglomerate(distances: &[Vec<f64>]) -> Node {
             },
         });
 
-        // Preserve the active-cluster order, inserting the join at its left
-        // child's slot so equal-distance ties remain deterministic.
+        // Keep surviving clusters in index order, replacing `left` with the
+        // join so equal-distance ties remain deterministic.
         let old_len = clusters.len();
         let mut old_indices = Vec::with_capacity(old_len - 1);
         let mut next_clusters = Vec::with_capacity(old_len - 1);
@@ -770,7 +688,6 @@ fn agglomerate(distances: &[Vec<f64>]) -> Node {
                 });
             }
         }
-        // Restore each surviving node after moving the merged children above.
         for (next, old) in next_clusters.iter_mut().zip(&old_indices) {
             if let Some(old) = old {
                 next.node = std::mem::replace(&mut clusters[*old].node, Node::Leaf(usize::MAX));
@@ -822,11 +739,8 @@ fn max_distance(node: &Node) -> f64 {
     }
 }
 
-/// Places one subtree and appends its links; returns the subtree's `(x, y)`.
-///
-/// A leaf sits at distance zero on the left edge of the plot; a join sits at
-/// its own distance, scaled across the plot, and vertically at the mean of its
-/// two children.
+/// Places one subtree in post-order, appends its join links, and returns its
+/// `(x, y)` anchor.
 fn layout(
     node: &Node,
     positions: &[i64],
@@ -874,11 +788,8 @@ fn format_distance(distance: f64) -> String {
     format!("{distance:.2}")
 }
 
-/// Estimated drawn width of a label, in pixels.
-///
-/// A pattern name here is as often Japanese as ASCII, and the two differ by
-/// roughly a factor of two in advance width, so a character count would
-/// over-allocate for one and clip the other.
+/// Estimates rendered label width in pixels using separate ASCII and non-ASCII
+/// glyph advances.
 fn text_width(text: &str) -> i64 {
     text.chars()
         .map(|character| {
@@ -891,9 +802,8 @@ fn text_width(text: &str) -> i64 {
         .sum()
 }
 
-/// The longest prefix of `text` fitting `width`, with an ellipsis when it had
-/// to cut. The full name stays available as the leaf's tooltip, so truncation
-/// costs presentation and not information.
+/// Returns `text` or its longest prefix fitting `width` with a trailing
+/// ellipsis.
 pub(super) fn truncate_to(text: &str, width: i64) -> String {
     if text_width(text) <= width {
         return text.to_owned();
@@ -1052,7 +962,6 @@ mod tests {
         link.distance_label.parse().expect("a formatted distance")
     }
 
-    /// The name in the leaf order, so a test reads as the tree does.
     fn order(dendrogram: &SectionDendrogram) -> Vec<&str> {
         dendrogram
             .leaves
@@ -1061,14 +970,9 @@ mod tests {
             .collect()
     }
 
-    /// Two patterns spread identically are the same point, whatever their
-    /// counts. This is the property that makes the tree about *distribution*
-    /// rather than about frequency.
     #[test]
     fn frequency_does_not_separate_two_identical_profiles() {
         let dendrogram = SectionDendrogram::new(&comparison(vec![
-            // Two orders of magnitude below `common`: frequency alone does
-            // not separate profiles with the same shape.
             row(0, "rare", &[3, 3]),
             row(1, "common", &[500, 500]),
             row(2, "skewed", &[10, 0]),
@@ -1086,12 +990,6 @@ mod tests {
         );
     }
 
-    /// The property the rate normalization buys: a pattern spread in
-    /// proportion to how much corpus each section holds is *flat*, and
-    /// indistinguishable from any other flat pattern — however lopsided its
-    /// raw counts look. Under a share-of-own-hits profile these two would sit
-    /// far apart, because `wide` puts nine tenths of its hits in the big
-    /// section and `narrow` puts half of its there.
     #[test]
     fn a_pattern_tracking_section_sizes_is_flat_under_the_rate() {
         let columns = vec![
@@ -1107,13 +1005,8 @@ mod tests {
         let dendrogram = SectionDendrogram::new(&SectionComparison {
             columns,
             rows: vec![
-                // 10 per million in each section, reached from very different
-                // counts because the sections are very different sizes.
                 row(0, "wide", &[90, 10]),
-                // 200 per million in each: a different frequency, same shape.
                 row(1, "narrow", &[1_800, 200]),
-                // Concentrated in the small section, which no raw share would
-                // show — 100 of 190 hits sit in the big one.
                 row(2, "specialist", &[90, 100]),
             ],
             hidden_sections: 0,
@@ -1139,8 +1032,6 @@ mod tests {
         );
     }
 
-    /// Disjoint support is the far end of the scale, and the scale is the one
-    /// the axis is labelled with.
     #[test]
     fn two_patterns_sharing_no_section_join_at_the_maximum() {
         let dendrogram = SectionDendrogram::new(&comparison(vec![
@@ -1155,8 +1046,6 @@ mod tests {
         assert!(!dendrogram.degenerate);
     }
 
-    /// The shape the view exists to show: two groups that each behave alike
-    /// and differ from each other.
     #[test]
     fn patterns_alike_join_before_the_group_they_differ_from() {
         let dendrogram = SectionDendrogram::new(&comparison(vec![
@@ -1169,8 +1058,6 @@ mod tests {
 
         let names = order(&dendrogram);
         let position = |name: &str| names.iter().position(|leaf| *leaf == name).unwrap();
-        // Neighbours in the drawing, which is what "clustered" means to a
-        // reader: no results pattern sits between the two methods ones.
         assert_eq!(
             position("methods_a").abs_diff(position("methods_b")),
             1,
@@ -1182,7 +1069,6 @@ mod tests {
             "and so are the two results patterns: {names:?}"
         );
 
-        // Three joins: two within-group, then the one across.
         assert_eq!(dendrogram.links.len(), 3);
         let root = dendrogram.links.last().unwrap();
         assert_eq!(root.leaves, 4, "the deepest link joins everything");
@@ -1201,8 +1087,6 @@ mod tests {
         );
     }
 
-    /// A dendrogram is read by following the elbows, so a link that crosses a
-    /// leaf it does not join is a wrong drawing rather than an ugly one.
     #[test]
     fn every_link_spans_only_the_leaves_beneath_it() {
         let dendrogram = SectionDendrogram::new(&comparison(vec![
@@ -1226,8 +1110,6 @@ mod tests {
                 span <= i64::try_from(rows).unwrap(),
                 "a link spans more rows than the tree has"
             );
-            // A join of `n` leaves is drawn across a contiguous block of `n`
-            // rows exactly when the leaf order has no crossings.
             assert!(
                 span <= i64::try_from(link.leaves).unwrap(),
                 "a join of {} leaves is drawn across {span} rows",
@@ -1253,7 +1135,6 @@ mod tests {
         assert_eq!(dendrogram.max_distance_label, "0.00");
     }
 
-    /// The tree includes every pattern with data, beyond forty leaves.
     #[test]
     fn more_than_forty_patterns_are_all_clustered() {
         let rows = (0..43)
@@ -1269,8 +1150,6 @@ mod tests {
         assert!(order(&dendrogram).contains(&"p00"));
     }
 
-    /// A single observation still defines a profile and must not be silently
-    /// discarded by an unsupported minimum-count heuristic.
     #[test]
     fn a_pattern_with_one_observation_is_retained() {
         let rows = vec![
@@ -1285,8 +1164,6 @@ mod tests {
         assert_eq!(dendrogram.entities_without_observations, 0);
     }
 
-    /// Profiles with no observations are excluded because their shape is
-    /// undefined, and the band reports that data gap instead of drawing a tree.
     #[test]
     fn no_data_profiles_are_reported_when_fewer_than_two_can_be_clustered() {
         let rows = vec![row(0, "empty-a", &[0, 0]), row(1, "empty-b", &[0, 0])];
@@ -1297,12 +1174,8 @@ mod tests {
         assert_eq!(dendrogram.entities_without_observations, 2);
     }
 
-    /// The transpose clusters the same table down its columns. Two sections
-    /// carrying the same pattern composition are one point whatever their
-    /// sizes, and a section composed differently sits apart from both.
     #[test]
     fn sections_cluster_by_which_patterns_occur_in_them() {
-        // `alike` and `twin` share a composition; `apart` inverts it.
         let rows = vec![row(0, "p", &[80, 40, 10]), row(1, "q", &[20, 10, 80])];
         let mut table = comparison(rows);
         table.columns[0].label = "alike".to_owned();
@@ -1333,9 +1206,6 @@ mod tests {
         );
     }
 
-    /// A section holding a fixed share of every pattern has no preference to
-    /// show, and the profile says so by being flat — the transpose of the
-    /// pattern tree's rate normalization.
     #[test]
     fn a_section_composed_like_the_catalog_is_flat_under_the_profile() {
         let rows = vec![row(0, "p", &[900, 100]), row(1, "q", &[90, 10])];
@@ -1369,9 +1239,6 @@ mod tests {
         }
     }
 
-    /// The gutter follows the names, and a name it cannot fit is cut rather
-    /// than drawn off the canvas — where the viewBox would clip it with no
-    /// sign that anything was lost.
     #[test]
     fn a_name_too_long_for_the_gutter_is_cut_and_kept_in_full() {
         let long = "実験手法についての非常に長いパターン名前".repeat(3);
@@ -1396,10 +1263,8 @@ mod tests {
         assert!(dendrogram.width > leaf.leaf_x, "the plot is still drawn");
     }
 
-    /// A catalog of short names should not be drawn with an empty third of a
-    /// canvas.
     #[test]
-    fn short_names_do_not_reserve_a_gutter_they_do_not_need() {
+    fn short_names_use_minimum_label_gutter() {
         let dendrogram = SectionDendrogram::new(&comparison(vec![
             row(0, "a", &[9, 1]),
             row(1, "b", &[1, 9]),

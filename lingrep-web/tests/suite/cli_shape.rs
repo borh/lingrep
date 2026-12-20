@@ -1,10 +1,4 @@
-//! Shape test for lingrep-web's shared CLI vocabulary migration.
-//!
-//! `Args` must flatten `lingrep-cli-common`'s `DictArgs`/`CorpusInputArgs`: `--dict`
-//! is renamed `--dict-path` (short `-d` retained), `--corpus`/`-c` is
-//! renamed `--input`/`-i`. The long flag `--corpus` is later reused (task B2)
-//! for `NAME=PATH` multi-corpus declarations, so only the short `-c` alias
-//! stays rejected; see `corpus_flag_now_declares_additional_corpora`.
+//! CLI flag parsing and corpus declaration validation tests for `lingrep-web`.
 
 use std::fs;
 
@@ -30,7 +24,7 @@ fn dict_path_and_input_parse() {
 }
 
 #[test]
-fn corpus_flag_now_declares_additional_corpora() {
+fn corpus_flag_declares_additional_corpora() {
     let args = Args::try_parse_from(["lingrep-web", "-d", "d", "--corpus", "sci=c.jsonl"])
         .expect("--corpus NAME=PATH should parse");
     assert_eq!(args.corpus, vec!["sci=c.jsonl".to_string()]);
@@ -122,10 +116,6 @@ fn corpus_flag_reads_named_corpora_from_the_record() {
     );
 }
 
-/// A two-file Markdown directory is a first-class corpus input: with no
-/// `--input-format`, the shared resolver infers Markdown and startup
-/// validation accepts it (rather than rejecting the directory as a single
-/// file).
 #[test]
 fn startup_validation_accepts_a_markdown_directory_without_input_format() {
     let directory = tempdir().unwrap();
@@ -168,8 +158,6 @@ fn startup_validation_accepts_a_markdown_directory_without_input_format() {
         .expect("startup validation should accept a Markdown directory");
 }
 
-/// `--input-format` overrides the inferred format and flows into the resolved
-/// read config (so a `.txt` corpus can be forced to JSONL, for example).
 #[test]
 fn input_format_override_is_carried_on_the_args() {
     let args = Args::try_parse_from([

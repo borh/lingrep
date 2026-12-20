@@ -77,7 +77,7 @@ fn first_running_revision_is_busy_but_not_stale() {
 }
 
 #[test]
-fn a_running_scan_names_the_revision_to_stop_and_its_formatted_progress() {
+fn a_running_scan_reports_the_active_revision_and_formatted_progress() {
     let mut state = state();
     assert!(state.accept(
         RevisionId(4),
@@ -211,7 +211,7 @@ fn failed_status(
 }
 
 #[test]
-fn a_compile_or_binding_failure_is_a_keyed_sentence_and_a_verbatim_diagnostic() {
+fn a_compile_or_binding_failure_produces_a_keyed_message_and_verbatim_diagnostic() {
     for (category, key, diagnostic) in [
         (
             ErrorCategory::Compile,
@@ -289,13 +289,13 @@ fn stale_export_revision_after_a_newer_accept(exact_total: u64) -> Option<u64> {
 }
 
 #[test]
-fn stale_results_name_their_revision_for_export_only_when_a_pattern_matched() {
+fn stale_results_expose_their_export_revision_only_when_a_pattern_matched() {
     assert_eq!(stale_export_revision_after_a_newer_accept(4), Some(1));
     assert_eq!(stale_export_revision_after_a_newer_accept(0), None);
 }
 
 #[test]
-fn a_completed_run_reports_a_vector_file_the_catalog_does_not_declare() {
+fn a_completed_run_reports_a_vector_file_that_the_catalog_does_not_declare() {
     use lingrep_corpus::word_vectors::VectorsBinding;
 
     let notice = |binding: Option<VectorsBinding>| {

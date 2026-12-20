@@ -34,13 +34,12 @@ pub struct Config {
 
 #[derive(Debug, Clone, Copy)]
 pub struct DetailLimits {
-    /// The ceiling on KWIC lines retained per pattern, not the only value a
-    /// run may use. A request asks for its own retention and is clamped to
-    /// this; see [`retention_offers`].
+    /// Upper bound on KWIC lines retained per pattern. Each request chooses a
+    /// retention level clamped to this ceiling; see [`retention_offers`].
     pub max_kwic: usize,
 }
 
-/// The retention values the workbench offers, in ascending order.
+/// Retention values offered by the workbench, in ascending order.
 ///
 /// The last offer is always the server limit. Larger limits are opt-in.
 pub fn retention_offers(ceiling: usize) -> Vec<usize> {
@@ -52,9 +51,8 @@ pub fn retention_offers(ceiling: usize) -> Vec<usize> {
     offers
 }
 
-/// The offer a shared link's retention selects on this server: the largest
-/// offer not above the link's value, or the smallest offer when every offer is
-/// above it. `None` selects up to 1,000 lines.
+/// Selects the largest offer in `offers` not exceeding `requested`, or the
+/// smallest offer when all exceed `requested`. `None` selects up to 1,000 lines.
 pub fn link_retention(offers: &[usize], requested: Option<usize>) -> usize {
     let ceiling = offers.last().copied().unwrap_or(1);
     let Some(requested) = requested else {
@@ -112,8 +110,6 @@ impl Config {
         for (name, path, _display_name) in &self.corpora {
             let path_display = path.display().to_string();
             if path_display.trim().is_empty() {
-                // Named by the declared key: unlike the "nothing declared at
-                // all" case above, one *was* declared, just with an empty path.
                 return Err(ConfigError::EmptyDeclaredCorpusPath {
                     name: name.as_str().to_owned(),
                 });
@@ -136,9 +132,8 @@ impl Config {
             let read_config =
                 crate::corpus_runtime::read_config(path, self.input_format, self.markdown.clone());
             if read_config.format() == lingrep_core::corpus::CorpusFormat::Bccwj {
-                // BCCWJ is a ling corpus format; lingrep-web streams
-                // Markdown/JSONL/plain sources and artifacts only. Named by
-                // the declared key, like the error below.
+                // BCCWJ must be prepared externally; lingrep-web streams
+                // Markdown, JSONL, plain text, and V1 artifacts only.
                 return Err(ConfigError::UnreadablePath {
                     kind: format!("bccwj corpus {:?}", name.as_str()),
                     path: path_display,
@@ -158,8 +153,8 @@ impl Config {
                 });
             }
             if read_config.format() == lingrep_core::corpus::CorpusFormat::Soranoha {
-                // A Soranoha archive is one ZIP of works; lingrep-web has no
-                // reader for it and serves the producer-free artifact instead.
+                // Soranoha archives must be prepared with `ling corpus build`;
+                // lingrep-web serves prepared V1 artifacts only.
                 return Err(ConfigError::UnreadablePath {
                     kind: format!(
                         "soranoha archive {:?}; prepare it with ling corpus build",
@@ -169,11 +164,8 @@ impl Config {
                 });
             }
             if read_config.format() == lingrep_core::corpus::CorpusFormat::Conllu {
-                // Raw CoNLL-U owns its token analysis. The web preparation
-                // worker currently owns a configured analyzer, so accepting
-                // this source here would silently analyze it again. A
-                // ling-built artifact is producer-free and was admitted
-                // above.
+                // Raw CoNLL-U carries its own tokenization; preparing it here
+                // would re-analyze it with the configured analyzer.
                 return Err(ConfigError::UnreadablePath {
                     kind: format!(
                         "raw conllu corpus {:?}; prepare it with ling corpus build",
@@ -190,16 +182,13 @@ impl Config {
         if self.detail_limits.max_kwic == 0 {
             return Err(ConfigError::ZeroDetailLimit);
         }
-        // The record bound is measured against the same sentence bound the
-        // server will execute under, so the rule relating them is enforced by
-        // the type that owns it rather than restated here.
         self.execution_limits()
             .validate()
             .map_err(ConfigError::InvalidLimit)?;
         Ok(())
     }
 
-    /// The bounds this server reads and executes under.
+    /// Execution limits for reading and running scans.
     #[must_use]
     pub fn execution_limits(&self) -> lingrep_core::execution::ExecutionLimits {
         lingrep_core::execution::ExecutionLimits {
@@ -233,27 +222,23 @@ pub struct RequestStore {
     /// Every declared corpus. The first entry is the default (`--input`).
     pub corpora: Arc<CorpusSet>,
     pub coordinators: Arc<CoordinatorRegistry>,
-    /// The resources shared across every corpus this server serves — the scan
-    /// pool, dictionary bytes, build permit, and the sample-analysis
-    /// tokenizer. Each slot's runtime holds the same context internally; this
-    /// field gives handlers direct access without threading it through.
+    /// Shared server resources: scan pool, dictionary identity, build permit,
+    /// and Vibrato plan.
     pub context: Arc<ServerContext>,
-    /// Seed text for the index-page pattern editor (the `--patterns` grammar
-    /// file contents). Empty unless set via [`RequestStore::with_default_pattern`];
-    /// only the index handler reads it.
+    /// Seed text for the index-page pattern editor (`--patterns` contents);
+    /// empty unless set via [`RequestStore::with_default_pattern`].
     pub default_pattern: Arc<str>,
-    /// Seed text for the Sample debugger's pattern editor: the `--patterns`
-    /// file when the operator named one. `None` opens the starter pattern.
+    /// Seed text for the Sample debugger's pattern editor when `--patterns` is
+    /// set; `None` uses the starter pattern.
     pub sample_seed: Option<Arc<str>>,
     pub(crate) sample_analyzers: Arc<crate::sample_analyzer::SampleAnalyzers>,
-    /// Catalogs discovered at startup and offered in the UI's catalog list.
-    /// Empty unless set via [`RequestStore::with_catalogs`]; only the index
-    /// handler and the catalog routes read it.
+    /// Catalogs discovered at startup; empty unless set via
+    /// [`RequestStore::with_catalogs`].
     pub catalogs: std::sync::Arc<crate::catalog_index::CatalogIndex>,
-    /// The count tables bound at startup. Empty unless set via
+    /// Count tables bound at startup; empty unless set via
     /// [`RequestStore::with_frequency`].
     pub frequency: Arc<crate::frequency::FrequencyViews>,
-    /// The reading sidecars bound at startup. Empty unless set via
+    /// Reading sidecars bound at startup; empty unless set via
     /// [`RequestStore::with_reading_sidecars`].
     pub reading_sidecars: Arc<crate::document_reader::ReadingSidecars>,
 }
@@ -270,13 +255,12 @@ impl std::fmt::Debug for RequestStore {
     }
 }
 
-/// Build a runtime for every entry in `config.corpora` against the shared
-/// `context`, wrap each in a slot, and collect the declaration-ordered set.
+/// Builds a declaration-ordered [`CorpusSet`] from `config.corpora` sharing
+/// `context`.
 ///
 /// # Panics
-/// If `config.corpora` is empty; `Config::validate` rejects that shape before
-/// a caller reaches this, and the test-only callers below always supply at
-/// least one entry.
+///
+/// Panics if `config.corpora` is empty.
 fn build_corpus_set(config: &Config, context: &Arc<ServerContext>) -> CorpusSet {
     let mut slots = IndexMap::new();
     for (name, path, display_name) in &config.corpora {
@@ -298,12 +282,8 @@ fn build_corpus_set(config: &Config, context: &Arc<ServerContext>) -> CorpusSet 
     CorpusSet::new(slots)
 }
 
-/// Wrap an already-built runtime as the sole, default-keyed corpus. Used by
-/// [`RequestStore::with_runtime`] and [`RequestStore::with_runtime_capacity`],
-/// whose many test callers build a `CorpusRuntime` directly (often over a
-/// hand-built `from_ready` cache) rather than going through `declared_corpora`.
-/// The key and display name come from `config.corpora`'s first entry when
-/// present, so a caller that cares about the displayed name can still set it.
+/// Wraps `corpus_runtime` in a single-slot [`CorpusSet`], inheriting key and
+/// display name from the first entry of `config.corpora` when present.
 fn single_slot_corpus_set(config: &Config, corpus_runtime: Arc<CorpusRuntime>) -> CorpusSet {
     let (name, display_name) = config.corpora.first().map_or_else(
         || (CorpusName::default_key(), String::new()),
@@ -357,10 +337,8 @@ impl RequestStore {
         }
     }
 
-    /// Like [`RequestStore::with_runtime`] but bounds the coordinator registry to
-    /// `max_entries` concurrently retained workbenches. Tests keep using
-    /// `with_runtime`; `main.rs` uses [`RequestStore::with_corpus_set_capacity`]
-    /// directly, since it declares several corpora up front.
+    /// Like [`RequestStore::with_runtime`], bounding the coordinator registry
+    /// to `max_entries` retained workbenches.
     pub fn with_runtime_capacity(
         config: Config,
         corpus_runtime: Arc<CorpusRuntime>,
@@ -371,10 +349,8 @@ impl RequestStore {
         Self::with_corpus_set_capacity(config, context, corpora, max_entries)
     }
 
-    /// Builds the store over an already-assembled `CorpusSet`. `main.rs` calls
-    /// this after constructing every declared corpus's runtime itself and
-    /// starting the default slot alone, so the plural declaration is visible at
-    /// the call site rather than hidden behind a config-driven loop.
+    /// Builds the store over an already-assembled `CorpusSet` with at most
+    /// `max_entries` retained workbenches.
     #[must_use]
     pub fn with_corpus_set_capacity(
         config: Config,
@@ -407,9 +383,7 @@ impl RequestStore {
         }
     }
 
-    /// Seeds the index-page pattern editor with `default_pattern` (the
-    /// `--patterns` grammar file contents). A builder so the many test
-    /// constructors keep an empty seed without change; `main.rs` calls it once.
+    /// Seeds the index-page pattern editor with `default_pattern`.
     #[must_use]
     pub fn with_default_pattern(mut self, default_pattern: impl Into<Arc<str>>) -> Self {
         self.default_pattern = default_pattern.into();
@@ -423,14 +397,14 @@ impl RequestStore {
         self
     }
 
-    /// Attaches the startup-discovered catalog index. A builder so the many test
-    /// constructors keep an empty index without change; `main.rs` calls it once.
+    /// Attaches startup-bound frequency count tables.
     #[must_use]
     pub fn with_frequency(mut self, frequency: Arc<crate::frequency::FrequencyViews>) -> Self {
         self.frequency = frequency;
         self
     }
 
+    /// Attaches startup-bound reading sidecars.
     #[must_use]
     pub fn with_reading_sidecars(
         mut self,
@@ -440,6 +414,7 @@ impl RequestStore {
         self
     }
 
+    /// Attaches the startup-discovered catalog index.
     pub fn with_catalogs(
         mut self,
         catalogs: std::sync::Arc<crate::catalog_index::CatalogIndex>,
@@ -493,8 +468,6 @@ mod retention_tests {
 
     #[test]
     fn a_ceiling_below_the_first_rung_offers_only_itself() {
-        // A server started with `--max-kwic-lines-per-pattern 5` offers 5, not
-        // a rung it would silently clamp back down to.
         assert_eq!(retention_offers(5), vec![5]);
         assert_eq!(retention_offers(1), vec![1]);
     }

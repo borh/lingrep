@@ -11,7 +11,6 @@ use tokio::net::TcpListener;
 const PREPARING: &str = r#"<section class="corpus-context" aria-label="Corpus context" hx-get="/api/corpus-context" hx-trigger="load delay:0s, every 0.2s" hx-swap="outerHTML"><p class="corpus-context-note">Corpus is preparing…</p></section>"#;
 const READY: &str = r#"<section class="corpus-context" aria-label="Corpus context"><p class="corpus-context-counts">3 sentences · 1 documents</p><p class="corpus-context-ready-marker">ready</p></section>"#;
 
-// Preparing for the first two polls, then ready (whose body carries no hx-trigger).
 async fn partial(State(calls): State<Arc<AtomicUsize>>) -> impl axum::response::IntoResponse {
     let n = calls.fetch_add(1, Ordering::SeqCst);
     let body = if n < 2 { PREPARING } else { READY };
@@ -67,7 +66,6 @@ async fn preparing_strip_swaps_to_ready_and_stops_polling() -> WebDriverResult<(
 
     driver.goto(&address).await?;
 
-    // htmx polls the endpoint; after it returns ready, the section is swapped.
     let mut swapped = false;
     for _ in 0..50 {
         if driver
@@ -81,8 +79,6 @@ async fn preparing_strip_swaps_to_ready_and_stops_polling() -> WebDriverResult<(
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
 
-    // Race-free "stops polling" proof: the swapped-in LIVE section carries no
-    // hx-get, so htmx cannot poll again — no navigation, no counter race.
     let post_swap_hx_get = if swapped {
         driver
             .find(By::Css(".corpus-context"))
@@ -105,12 +101,6 @@ async fn preparing_strip_swaps_to_ready_and_stops_polling() -> WebDriverResult<(
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// Corpus selector: switching corpora navigates to a freshly minted permalink.
-// ---------------------------------------------------------------------------
-
-/// The two corpora the selector fixture declares, keyed as the server keys them
-/// (`--input` occupies the reserved `default`).
 const CORPORA: [(&str, &str); 2] = [("default", "everyday-corpus"), ("sci", "papers-corpus")];
 
 fn display_name(key: &str) -> &'static str {
@@ -120,8 +110,6 @@ fn display_name(key: &str) -> &'static str {
         .map_or("corpus", |(_, display)| *display)
 }
 
-/// The REAL corpus-context partial, so this test observes the DOM contract the
-/// production template emits rather than a hand-copied imitation of it.
 fn render_section(view: lingrep_web::corpus_context::CorpusContextView, active: &str) -> String {
     use askama::Template;
     use lingrep_web::templates::{CorpusContextPartial, CorpusOption};
@@ -221,7 +209,6 @@ async fn section_counts_align_in_an_open_popover_at_wide_and_narrow_widths() -> 
     driver.quit().await
 }
 
-/// A ready corpus: terminal, so the section carries no polling trigger.
 fn context_section(active: &str) -> String {
     use lingrep_web::corpus_context::CorpusContextView;
 
@@ -243,8 +230,6 @@ fn context_section(active: &str) -> String {
     render_section(view, active)
 }
 
-/// A preparing corpus: the section polls itself and is swapped whole. `processed`
-/// is the visible marker that a swap actually happened.
 fn preparing_section(active: &str, processed: Option<u64>) -> String {
     use lingrep_web::corpus_context::CorpusContextView;
 
@@ -255,9 +240,6 @@ fn preparing_section(active: &str, processed: Option<u64>) -> String {
     render_section(view, active)
 }
 
-/// The landing page for `active`, seeded with `pattern`. `ran` marks the form
-/// `data-autorun` exactly as the server does for a link that may run, which is
-/// what makes "the results re-ran against the new corpus" observable.
 fn selector_page(active: &str, pattern: &str, ran: bool) -> String {
     let section = context_section(active);
     let autorun = if ran { " data-autorun" } else { "" };
@@ -277,8 +259,6 @@ fn selector_page(active: &str, pattern: &str, ran: bool) -> String {
     )
 }
 
-/// `k` and `q` off the landing target, without pulling in a query parser: the
-/// fixture emits them itself via `permalink::encode`.
 fn wire_param(raw: Option<&str>, key: &str) -> Option<String> {
     raw?.split('&')
         .filter_map(|pair| pair.split_once('='))
@@ -313,8 +293,6 @@ async fn selector_fixture() -> String {
             )
                 .into_response();
         }
-        // The codec's own query-only form, which is what the real endpoint
-        // answers with, so this fixture cannot drift from it.
         match lingrep_web::permalink::encode_query_only(&pattern, &corpus, None, None) {
             Ok(path) => axum::Json(serde_json::json!({ "path": path })).into_response(),
             Err(_) => (
@@ -370,7 +348,6 @@ async fn selecting_a_corpus_navigates_to_it_and_reruns_the_query() -> WebDriverR
 
     let outcome = async {
         driver.goto(&address).await?;
-        // The landing is pointed at the default corpus.
         let panel = driver
             .find(By::Css(".corpus-context-name"))
             .await?
@@ -378,8 +355,6 @@ async fn selecting_a_corpus_navigates_to_it_and_reruns_the_query() -> WebDriverR
             .await?;
         assert!(panel.contains("everyday-corpus"), "landing panel: {panel}");
 
-        // Edit the query, so the switch is proved to carry the CURRENT editor
-        // contents rather than whatever the previous page was seeded with.
         let editor = driver.find(By::Css("#corpus-pattern")).await?;
         editor.clear().await?;
         editor.send_keys("switched := [upos=NOUN].").await?;
@@ -420,7 +395,6 @@ async fn selecting_a_corpus_navigates_to_it_and_reruns_the_query() -> WebDriverR
             "the new corpus stays selected"
         );
 
-        // The edited pattern travelled in the link, and re-ran against `sci`.
         let carried = driver
             .find(By::Css("#corpus-pattern"))
             .await?
@@ -446,7 +420,7 @@ async fn selecting_a_corpus_navigates_to_it_and_reruns_the_query() -> WebDriverR
     outcome
 }
 
-async fn refusing_fixture() -> String {
+async fn rejecting_fixture() -> String {
     use axum::extract::Form;
     use axum::http::{StatusCode, header};
     use axum::routing::post;
@@ -470,8 +444,6 @@ async fn refusing_fixture() -> String {
             axum::Json(serde_json::json!({"error": "unknown_corpus"})),
         )
     };
-    // The poll's answer differs visibly from the served section: "7 records read"
-    // appears only after a swap really happened.
     let polled = || async {
         (
             [
@@ -504,9 +476,9 @@ async fn refusing_fixture() -> String {
 
 #[tokio::test]
 #[ignore = "requires a browser and WebDriver"]
-async fn a_refused_switch_reports_and_the_message_survives_a_poll_swap() -> WebDriverResult<()> {
+async fn rejected_switch_reports_error_and_message_survives_poll_swap() -> WebDriverResult<()> {
     let driver_url = crate::chromedriver_url().await;
-    let address = refusing_fixture().await;
+    let address = rejecting_fixture().await;
     let mut caps = DesiredCapabilities::chrome();
     caps.add_arg("--headless=new")?;
     let driver = crate::session(&driver_url, caps).await?;
@@ -525,11 +497,9 @@ async fn a_refused_switch_reports_and_the_message_survives_a_poll_swap() -> WebD
         .await;
         assert!(
             reported,
-            "a refused switch must say so: {:?}",
+            "rejected switch must report an error: {:?}",
             status_text(&driver).await
         );
-        // The control is restored, so it never claims to be on a corpus the page
-        // failed to switch to.
         let selected = driver
             .find(By::Css("[data-corpus-select] option[value='default']"))
             .await?
@@ -537,7 +507,6 @@ async fn a_refused_switch_reports_and_the_message_survives_a_poll_swap() -> WebD
             .await?;
         assert_eq!(selected.as_deref(), Some("true"));
 
-        // The polled section is swapped whole; the message must outlive it.
         let swapped = wait_for(&driver, async |driver| {
             match driver.find(By::Css(".corpus-context-note")).await {
                 Ok(note) => note
@@ -566,7 +535,6 @@ async fn a_refused_switch_reports_and_the_message_survives_a_poll_swap() -> WebD
     outcome
 }
 
-/// The live region's current text, or the empty string when it is absent.
 async fn status_text(driver: &WebDriver) -> String {
     match driver.find(By::Css("[data-corpus-select-status]")).await {
         Ok(element) => element.text().await.unwrap_or_default(),
@@ -616,7 +584,6 @@ async fn every_page_names_its_corpus_in_the_same_words() -> WebDriverResult<()> 
         }
 
         driver.goto(format!("{root}sample")).await?;
-        // The sample page reads no corpus, so it names none.
         wait_for(
             &driver,
             "return document.querySelector('[data-sample-workspace]') !== null \

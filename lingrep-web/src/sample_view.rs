@@ -36,8 +36,8 @@ pub struct SentenceRow<'a> {
     pub tokens: Vec<TokenCell<'a>>,
     pub matches: &'a [MatchView],
     pub why_not: &'a [WhyNot],
-    /// Candidates the result policy did not report, and the stretches no
-    /// reported match covers. `None` when the policy hid nothing.
+    /// Candidates not reported by the result policy, and stretches uncovered by
+    /// any reported match; `None` when the policy hid nothing.
     pub policy: Option<Policy<'a>>,
 }
 
@@ -79,7 +79,7 @@ pub struct Bar<'a> {
 }
 
 impl Bar<'_> {
-    /// Names the bar among the sample's bars: the match, then the capture.
+    /// Returns the bar identifier: `match_index` or `match_index-capture`.
     pub fn id(&self) -> String {
         match self.capture {
             Some(capture) => format!("{}-{capture}", self.match_index),
@@ -210,8 +210,7 @@ fn sentence_row(number: usize, sentence: &SampleSentence) -> SentenceRow<'_> {
             column.push(cell);
         }
     }
-    // A token with nothing under it in the lower lanes needs no room for
-    // them, so a wrapped line of unmatched tokens is one chip tall.
+    // Trim trailing empty lane cells so wrapped lines of unmatched tokens remain one chip tall.
     for column in &mut columns {
         while matches!(column.last(), Some(LaneCell::Empty)) {
             column.pop();

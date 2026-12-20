@@ -158,7 +158,7 @@ test("retention caps Recent at 20 and preserves Saved ownership", () => {
   );
 });
 
-test("save and destructive transitions respect shared projection ownership", () => {
+test("save and destructive transitions preserve shared projection ownership", () => {
   const saved = saveSource(
     [],
     {
@@ -239,9 +239,6 @@ test("tab arrows cycle over the three supported tabs in both directions", () => 
   assert.equal(nextTab("recent", "Enter"), "recent");
 });
 
-/// The catalogs tab needs no change to this function: it lists a fixed set, so
-/// paging and clearing are both inapplicable and the existing predicates
-/// already yield that. Asserted rather than assumed.
 test("the catalogs tab hides Show more and disables Clear", () => {
   assert.deepEqual(queryControlState("catalogs", 0, 11), {
     moreHidden: true,

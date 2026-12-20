@@ -28,9 +28,8 @@ struct SectionSelection {
 }
 
 impl SectionSelection {
-    /// Reads the `application/x-www-form-urlencoded` body as the pair list it
-    /// is. The scope form repeats `section` once per checked label, which a
-    /// struct deserialization of the body rejects.
+    /// Decodes the form body as key-value pairs because `serde_urlencoded`
+    /// struct deserialization rejects repeated `section` fields.
     fn parse(body: &str) -> Result<Self, serde_urlencoded::de::Error> {
         let pairs = serde_urlencoded::from_str::<Vec<(String, String)>>(body)?;
         let mut selection = Self::default();

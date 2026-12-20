@@ -1,6 +1,6 @@
-//! The `update` event a question-run SSE stream sends: a `patch` of the
-//! snapshot fields that changed and an `append` of the preview rows not yet
-//! sent, or with `reset` the whole snapshot.
+//! The `update` event that a question-run SSE stream sends: a `patch` of
+//! changed snapshot fields and an `append` of unsent preview rows, or a full
+//! snapshot when `reset` is true.
 
 use std::collections::{BTreeMap, HashSet};
 

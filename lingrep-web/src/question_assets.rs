@@ -209,7 +209,6 @@ mod tests {
         let plain = header(false);
         assert!(!plain.contains("frequencies"));
         assert!(plain.contains(r#"<a href="help""#));
-        // Every page lists the same places, the question page included.
         for html in [&served, &plain] {
             assert!(html.contains(r#"<a href="workbench" data-t="incumbentNav""#));
             assert!(

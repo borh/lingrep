@@ -3,8 +3,8 @@ pub use lingrep_corpus::SectionSpan as SpanEvent;
 /// Why a span stream stopped producing usable events.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SpanStreamError {
-    /// The channel closed without the `End` sentinel: a truncated stream, a
-    /// producer panic, or a dropped task. Never an undercount.
+    /// Channel closed without the `End` sentinel (truncated stream, producer
+    /// panic, or dropped task).
     Truncated,
     /// The producer reported a read failure.
     Corpus(String),
@@ -30,11 +30,8 @@ impl std::fmt::Display for SpanStreamError {
 
 use super::producer::ChannelSource;
 
-/// Yields events until the `End` sentinel, which it reports as `Ok(None)`.
-///
-/// The production variant drains a bounded channel with `blocking_recv`; the
-/// `Vec` variant backs [`SpanEvents::from_events`] and unit tests without heap
-/// boxing or dynamic dispatch.
+/// Event source yielding spans until `End` (`Ok(None)`): bounded channel in
+/// production or `Vec` in tests.
 pub(super) enum SpanSource {
     Channel(ChannelSource),
     Vec(VecSpanSource),
@@ -74,7 +71,6 @@ pub struct SpanEvents {
     state: SpanStreamState,
 }
 
-// Report stream position rather than the underlying channel receiver.
 impl std::fmt::Debug for SpanEvents {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match &self.state {
@@ -172,19 +168,14 @@ impl SpanEvents {
         Ok(())
     }
 
-    /// A stream over a literal event list, terminating cleanly.
-    ///
-    /// Public rather than `#[cfg(test)]` because `lingrep-web/tests/suite` builds
-    /// tallies too and cannot see the crate's test-only items. One named
-    /// constructor is a smaller public surface than an exported source type.
+    /// Creates a cleanly terminating stream over `events` (exported for
+    /// integration tests in `tests/suite`).
     #[must_use]
     pub fn from_events(events: Vec<SpanEvent>) -> Self {
         Self::new(SpanSource::Vec(VecSpanSource::new(events)))
     }
 }
 
-/// Backs `SpanEvents::from_events`. `truncated` omits the `End` sentinel and is
-/// test-only, since no caller outside this crate needs to forge a truncation.
 pub(super) struct VecSpanSource {
     events: std::collections::VecDeque<SpanEvent>,
     ends: bool,
@@ -235,7 +226,7 @@ mod tests {
     }
 
     #[test]
-    fn a_decreasing_start_is_refused() {
+    fn a_decreasing_start_is_rejected() {
         let mut events = SpanEvents::from_events(vec![event(0, 10, 12), event(1, 4, 6)]);
         events.peek().unwrap();
         events.take();
@@ -259,14 +250,14 @@ mod tests {
     }
 
     #[test]
-    fn a_refusal_is_sticky() {
+    fn a_stream_error_is_sticky() {
         let mut events =
             SpanEvents::from_events(vec![event(0, 10, 12), event(1, 4, 6), event(2, 20, 22)]);
         events.peek().unwrap();
         events.take();
         let first = events.peek().unwrap_err();
         assert!(matches!(first, SpanStreamError::DecreasingStart { .. }));
-        assert_eq!(events.peek().unwrap_err(), first, "the refusal is repeated");
+        assert_eq!(events.peek().unwrap_err(), first, "the error is repeated");
         assert!(events.drain().is_err(), "and draining cannot clear it");
     }
 

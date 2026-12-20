@@ -43,7 +43,7 @@ test('evidence words are the span, every capture and every graph-bound word, as 
   assert.deepEqual(evidenceWords({span:{start:0,end:2}},4),[{index:0,roles:[],inSpan:true},{index:1,roles:[],inSpan:true}]);
 });
 
-test('文節 units fold GiNZA labels from conllu.misc and spacy.ginza.bunsetu identically, and need a label on every word',()=>{
+test('文節 units fold GiNZA labels from conllu.misc and spacy.ginza.bunsetu identically, and require a label on every word',()=>{
   const fromMisc=bunsetsuStarts(conllu(KUSAMAKURA)),fromSpacy=bunsetsuStarts(ginza(KUSAMAKURA));
   assert.deepEqual(fromMisc,KUSAMAKURA.map(row=>row[4]===1));
   assert.deepEqual(fromSpacy,fromMisc);
@@ -139,7 +139,7 @@ test('a value reads in plain words from the bundled names, a relation subtype fr
   assert.equal(valueName(undefined,'upos','NOUN','ja'),null);
 });
 
-test('token details gloss values as the evidence table does, say how a word outside the span is bound, and list all attributes only when there are more',async()=>{
+test('token details gloss values as the evidence table does, report how a word outside the span is bound, and list all attributes only when there are more',async()=>{
   const {tokenDetails}=await import('./dependency.js');
   const {readFileSync}=await import('node:fs');
   const names=JSON.parse(readFileSync(new URL('../../lingrep-core/src/fsm/label_names.json',import.meta.url),'utf8')).sets;
@@ -229,7 +229,7 @@ test('inspect counts, measurements and grouping keys independently in either lan
   }
 });
 
-test('visible context and individual token roles agree with the full evidence for every span and window',async()=>{
+test('visible context and individual token roles match the full evidence for every span and window',async()=>{
   const {boundOutside,tokenDetails}=await import('./dependency.js');
   const tokens=unlabelled(KUSAMAKURA.slice(0,7));
   const word=token_index=>({node_kind:'word',token_index});

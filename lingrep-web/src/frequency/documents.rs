@@ -394,7 +394,6 @@ impl TableDocuments {
         })
     }
 
-    /// The corpus sentences of the document at `position`.
     pub(super) fn sentences(&self, position: usize) -> io::Result<Range<u64>> {
         let [start, end] = read_pair(&self.ranges, position as u64)?;
         Ok(start..end)
@@ -408,7 +407,8 @@ impl TableDocuments {
         self.keys[key].values
     }
 
-    /// Keep at most 1,024 document fields in a batch, or one row for wider queries.
+    /// Yields position ranges with at most 1,024 document fields per batch, or
+    /// one document when `fields > 1024`.
     pub(super) fn slot_ranges(&self, fields: usize) -> impl Iterator<Item = Range<usize>> {
         let rows = (1024 / fields.max(1)).max(1);
         (0..self.documents)
@@ -480,7 +480,6 @@ impl TableDocuments {
             .collect())
     }
 
-    /// The text of slot `slot` of key `key`.
     pub(super) fn value(&self, key: usize, slot: u32) -> io::Result<String> {
         let slots = &self.keys[key];
         if slot >= slots.values {

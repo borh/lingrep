@@ -1,8 +1,7 @@
 import { positionPassage } from "./passage.js";
 import { t } from "./i18n.js";
 
-// Back completes asynchronously. Defer even selecting a new line until popstate
-// so the old entry cannot overwrite its address or dismiss the new dialog.
+// `history.back()` completes asynchronously, so defer opening a new entry until `popstate` fires.
 export function readerHistory<T = string | URL>(history: History, address?: (hit: T) => string | URL, show?: () => void) {
   let entry: "pushed" | "popping" | null = null;
   let queued: (() => void) | null = null;
@@ -85,7 +84,6 @@ if (typeof document !== "undefined") {
     }
     return wrapped;
   };
-  // Marks a rendered document's occurrence and centres it in the reader.
   const markOccurrence = (reader: HTMLElement) => {
     reader.setAttribute("data-marked", "");
     const marks = wrapRanges(reader, JSON.parse(reader.dataset.highlight || "[]"), () => document.createElement("mark"));

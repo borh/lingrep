@@ -1,13 +1,5 @@
 #![allow(clippy::unwrap_used)]
-//! End-to-end coverage for `GET /api/export/{workbench}/{revision}`.
-//!
-//! This harness is dictionary-free: it mirrors `detail_revision_test.rs`, driving
-//! a real coordinator revision to completion over a hand-built `from_ready` cache.
-//! That gives deterministic match counts, which the "export is not bounded by
-//! display retention" claim (a pattern matching more sentences than `max_kwic`)
-//! needs to assert precisely — the sibling `corpus_context_mapping_test.rs` builds
-//! a ready corpus but does not drive a revision, so its helpers are not reusable
-//! here. No `LINGREP_DICTIONARY_PATH` is required.
+//! Integration tests for `GET /api/export/{workbench}/{revision}`.
 
 use crate::v6_support::RevisionTestExt;
 use std::io::Cursor;
@@ -26,10 +18,6 @@ use crate::v6_support::runtime_fixture;
 
 const SPREADSHEET_MIME: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 
-/// Build a store over `sentence_count` one-token VERB sentences, backed by a
-/// `from_ready` cache. `corpus_path`/`dict_path` are path-shaped so the trust
-/// boundary is exercised: only their stems and the identity digest may surface.
-/// The identity itself contains the path.
 async fn store_with_verbs(sentence_count: usize, max_kwic: usize) -> (RequestStore, TempDir) {
     let sentence = vec![TokenInfo::default().with_orth("食べる").with_pos("VERB")];
     store_with_sentences(vec![sentence; sentence_count], max_kwic).await
@@ -63,8 +51,6 @@ async fn store_with_sentences(
     (store, directory)
 }
 
-/// Drive a revision to a displayed (completed) snapshot. Copied from
-/// `detail_revision_test.rs`.
 async fn complete(store: &RequestStore, workbench: &WorkbenchId, source: &str) -> RevisionId {
     let slot = store
         .corpora
@@ -242,14 +228,10 @@ lexicon letters by [text] := {"乙"}."#,
 
 #[tokio::test]
 async fn export_exceeds_display_retention_but_counts_every_match() {
-    // Display retention (max_kwic) is 2, yet 25 sentences match: the export scan
-    // is independent of display retention, so the sheet carries all 25 rows and
-    // the About count is the true total.
     let (store, _dir) = store_with_verbs(25, 2).await;
     let workbench = WorkbenchId::new("export-retention");
     let revision = complete(&store, &workbench, "verb := [upos=VERB].").await;
 
-    // The displayed snapshot really is capped at the retention limit.
     let snapshot = store
         .coordinators
         .displayed_snapshot(&workbench, revision)
@@ -266,13 +248,12 @@ async fn export_exceeds_display_retention_but_counts_every_match() {
     let mut workbook = open(body_bytes(response).await);
 
     let verb = workbook.worksheet_range("verb").unwrap();
-    let data_rows = verb.rows().count() - 1; // minus the header row
+    let data_rows = verb.rows().count() - 1;
     assert_eq!(
         data_rows, 25,
         "the export carries every matching sentence, not just the retained two"
     );
 
-    // About exact_matches is the true corpus total, not the retention cap.
     let about = workbook.worksheet_range("About").unwrap();
     assert!(
         about.rows().any(|row| row.contains(&Data::Float(25.0))),
@@ -381,7 +362,6 @@ async fn export_admits_the_sentences_the_displayed_run_admitted() {
 async fn zero_matches_yield_about_sheet_only() {
     let (store, _dir) = store_with_verbs(3, 1_000).await;
     let workbench = WorkbenchId::new("export-empty");
-    // A pattern that matches nothing in a verb-only corpus.
     let revision = complete(&store, &workbench, "noun := [upos=NOUN].").await;
 
     let response = get(&store, &export_uri(&workbench, revision)).await;
@@ -689,8 +669,6 @@ async fn export_about_labels_follow_the_requested_locale_and_default_to_english(
     );
 }
 
-/// A pattern sheet's KWIC cells hold each token's exact surface, not the
-/// folded `text` the pattern matched on.
 #[tokio::test]
 async fn export_rows_show_the_exact_surface_of_folded_tokens() {
     let word = |surface: &str, text: &str, pos: &str| {
@@ -723,7 +701,6 @@ async fn export_rows_show_the_exact_surface_of_folded_tokens() {
         Data::Empty => String::new(),
         other => panic!("{other:?}"),
     };
-    // Columns: sentence, left, key, right, sections.
     let kwic: Vec<[String; 3]> = workbook
         .worksheet_range("glass")
         .unwrap()

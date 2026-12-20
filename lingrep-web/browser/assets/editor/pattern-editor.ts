@@ -335,7 +335,6 @@ function captureKeyPicker(state: Editor, edits: KeyEdit[] = [], checkedSource: s
   const message = document.createElement("p");
   message.textContent = edits.length ? t("editor.grouping_run") : t("editor.grouping_text_only");
   picker.append(message);
-  // With no key to choose there is nothing to open the disclosure for.
   picker.hidden = !edits.length;
   if (!edits.length || checkedSource !== state.source()) return;
   const patternLabel = document.createElement("label");
@@ -489,26 +488,10 @@ const captureClasses = new Map([
   ["punctuation.special", "pattern-punctuation"],
 ]);
 
-// Definition and reference sites, read from the CST rather than matched out of
-// the text: an `@name` can also appear in a comment or a metadata string,
-// which a text scan would count as a reference. The CST places those inside
-// `comment` and `metadata_string`, so the query never sees them.
-//
-// `@reference.site` wraps the whole `pattern_reference` so the `@` is part of
-// the hit area; the inner `@reference` is the identifier we jump to.
-//
-// First-party, so it lives here rather than in vendor/ — the manifest pins
-// vendored bytes only.
-// `set` is captured as @kind rather than added as a new capture name: the
-// builder's `pendingKind` mechanism already carries a declaration keyword
-// to the name that follows it, and `set` is a third keyword in that same
-// position — `kind` is just the captured node's text, so no builder change
-// is needed to tell a set apart from a pattern or a fragment.
-//
-// `test` is the fourth such keyword and is captured the same way. A
-// `test_reference` needs no special case for `test_negation`: the negation
-// wraps the reference rather than replacing it, so `!@name` and `@name`
-// present the identical inner node and both stay navigable.
+/**
+ * Tree-sitter query for definition and reference sites (`@*.site` includes the leading sigil for hit-testing, and `@kind` carries the declaration keyword preceding `@definition`).
+ * Kept inline rather than in `vendor/` because `vendor/manifest.json` pins only vendored bytes.
+ */
 export const PATTERN_NAVIGATION_QUERY = `
 (pattern_definition (definition_kind)? @kind (identifier) @definition)
 (lexicon_definition "lexicon" @kind (identifier) @definition)
@@ -527,9 +510,6 @@ export const PATTERN_NAVIGATION_QUERY = `
 (value_variable) @local
 `;
 
-// Build the index from query captures. Takes captures rather than a tree so it
-// stays pure and testable without the grammar WASM; the WASM-backed
-// characterization lives in js-tests/pattern-navigation.test.mjs.
 export function patternNavigationIndex(captures: Capture[]) {
   const definitions = new Map<string, Span & {kind: string}>();
   const definitionSites: (Span & {name: string; kind: string})[] = [];
@@ -541,15 +521,11 @@ export function patternNavigationIndex(captures: Capture[]) {
     if (name === "kind") {
       pendingKind = node.text;
     } else if (name === "definition") {
-      // A `pattern_definition` yields @kind before @definition when the
-      // optional keyword is present; a bare `NAME :=` yields no @kind at all.
+      // Bare `NAME :=` declarations omit `@kind` and default to "pattern".
       const kind = pendingKind ?? "pattern";
       pendingKind = null;
       definitionSites.push({ ...span, name: node.text, kind });
-      // First declaration wins as the jump target. Two declarations of one
-      // name is a compile error, but the editor sees it while a declaration is
-      // being copied or renamed, and both must stay addressable — which is
-      // what definitionSites is for.
+      // Keep the first declaration in `definitions` as the jump target while retaining all declarations in `definitionSites`.
       const key = symbolKey(node.text, kind);
       if (!definitions.has(key)) definitions.set(key, { ...span, kind });
     } else if (name === "local") {
@@ -568,7 +544,6 @@ export function patternNavigationIndex(captures: Capture[]) {
     } else if (name.endsWith(".site")) {
       pendingSite = span;
     } else if (name === "reference" || name.endsWith(".reference")) {
-      // Jump to the identifier, hit-test from the `@`.
       const site = { ...span, hitFrom: pendingSite?.from ?? span.from };
       pendingSite = null;
       const key = symbolKey(node.text, name.split(".")[0]);
@@ -580,8 +555,7 @@ export function patternNavigationIndex(captures: Capture[]) {
   return { definitions, definitionSites, references };
 }
 
-// The definition or reference name the cursor sits in or against. Both edges
-// count, so the cursor just after a name still resolves it.
+/** Returns the definition or reference at `pos` (inclusive of both span boundaries), or null. */
 export function symbolAtPosition(index: Navigation, pos: number) {
   for (const site of index.definitionSites) {
     if (pos >= site.from && pos <= site.to) {
@@ -633,9 +607,7 @@ export function planSymbolRename(index: Navigation, position: number, name: stri
   };
 }
 
-// Resolve one navigation request into a destination, or into the reason there
-// isn't one. Pure: the caller turns `{from, to}` into a transaction and
-// `message` into status text. `action` is "definition", "next", or "previous".
+/** Resolves a navigation action at `pos` to a `{from, to, message}` target or a status `{message}` when no target exists. */
 export function navigationTarget(index: Navigation, pos: number, action: NavigationAction) {
   const symbol = symbolAtPosition(index, pos);
   if (!symbol) return { message: t("editor.nav_none") };
@@ -649,9 +621,6 @@ export function navigationTarget(index: Navigation, pos: number, action: Navigat
     const definition = index.definitions.get(key);
     if (!definition) return { message: t("editor.nav_undefined", { name }) };
     const references = countLabel("reference", sites.length);
-    // Say so rather than silently picking one: two declarations is a compile
-    // error the author needs to see, and go-to-definition is where they meet
-    // it.
     const declarations = definition.kind === "group" ? 1 :
       index.definitionSites.filter((site) => symbolKey(site.name, site.kind) === key).length;
     return {
@@ -664,8 +633,6 @@ export function navigationTarget(index: Navigation, pos: number, action: Navigat
   }
 
   if (!sites.length) return { message: t("editor.nav_no_references", { name }) };
-  // Where in the cycle are we? On the definition (or anywhere that is not a
-  // reference site) the first step lands on reference 1.
   const current = sites.findIndex((site) => pos >= site.hitFrom && pos <= site.to);
   const step = action === "previous" ? -1 : 1;
   const next =
@@ -678,7 +645,7 @@ export function navigationTarget(index: Navigation, pos: number, action: Navigat
   return { from: site.from, to: site.to, message: t("editor.nav_reference", { n: next + 1, total: sites.length }) };
 }
 
-// Web Tree-sitter and CodeMirror both use UTF-16 offsets. Only server spans need byte conversion.
+// Web Tree-sitter and CodeMirror both use UTF-16 offsets; only server diagnostics require UTF-8 byte conversion.
 export function highlightRangesFromCaptures(captures: Capture[]) {
   const spans = captures
     .filter((capture) => captureClasses.has(capture.name))
@@ -713,7 +680,6 @@ async function initializeGrammar() {
     fetch(assetUrl("./vendor/highlights.scm")).then((response) => response.text()),
   ]);
   const query = new Query(language, querySource);
-  // Compiled once per page, not per keystroke.
   const navigationQuery = new Query(language, PATTERN_NAVIGATION_QUERY);
   return { Parser, language, query, navigationQuery };
 }
@@ -723,8 +689,7 @@ function loadCodeMirror(): Promise<CodeMirror> {
   return codeMirrorPromise ??= import(assetUrl("./vendor/codemirror.js"));
 }
 
-// UTF-8 byte length of one code point without encoding it. Lone surrogates
-// take the U+FFFD replacement path, exactly like TextEncoder: 3 bytes.
+// Match TextEncoder (WHATWG Encoding Standard): lone surrogates encode as U+FFFD (3 bytes).
 function utf8ByteLength(character: string) {
   const codePoint = character.codePointAt(0)!;
   if (codePoint <= 0x7f) return 1;
@@ -733,13 +698,8 @@ function utf8ByteLength(character: string) {
   return 4;
 }
 
-// One O(n) pass over `source` building cumulative UTF-8 byte / UTF-16 unit
-// boundaries at every code point start. All byte-offset lookups for a render
-// pass or diagnostic then share this index instead of re-walking and
-// re-encoding the source per capture. CodeMirror document positions are
-// UTF-16 code unit offsets, so the UTF-16 side maps 1:1.
+/** Builds cumulative UTF-8 byte and UTF-16 code-unit boundary tables for mapping server byte offsets to CodeMirror UTF-16 positions. */
 export function createPositionIndex(source: string) {
-  // Code point count never exceeds the UTF-16 length, so this capacity is exact.
   const byteBoundaries = new Uint32Array(source.length + 1);
   const utf16Boundaries = new Uint32Array(source.length + 1);
   let count = 0;
@@ -814,10 +774,6 @@ if (typeof document !== "undefined") {
     .catch(() => {});
 }
 
-/**
- * The Analysis tools panel that compares the editor's pattern with the pattern
- * of the last search over the selected corpus.
- */
 function patternCompare(state: Editor, textarea: HTMLTextAreaElement) {
   const panel = document.querySelector<HTMLElement>(`[data-pattern-compare="${textarea.id}"]`);
   if (!panel) return;
@@ -850,9 +806,6 @@ function patternCompare(state: Editor, textarea: HTMLTextAreaElement) {
   });
 }
 
-// The diagram panel named by `data-pattern-diagram="<textarea id>"`. It loads
-// only while open. Returns the function to call when the source or the cursor
-// changes.
 function patternDiagram(state: Editor, textarea: HTMLTextAreaElement) {
   const panel = document.querySelector<HTMLElement>(`[data-pattern-diagram="${textarea.id}"]`);
   if (!panel) return () => {};
@@ -873,7 +826,6 @@ function patternDiagram(state: Editor, textarea: HTMLTextAreaElement) {
     const source = state.source();
     const offset = state.view?.state.selection.main.head ?? textarea.selectionStart ?? 0;
     const definition = definitionAtOffset(source, offset);
-    // A response to an earlier source must not replace the diagram.
     controller?.abort();
     if (definition === null) {
       if (!body.firstChild) say("editor.diagram_none");
@@ -934,8 +886,7 @@ function patternDiagram(state: Editor, textarea: HTMLTextAreaElement) {
   return schedule;
 }
 
-// Compile facts for the status line. Returns null when the server sent none —
-// a stubbed `{"status":"valid"}` (browser tests) must not break the editor.
+/** Formats compile statistics for the status line, or returns null when `stats` is absent. */
 export function statsSummary(stats: Stats | undefined) {
   if (!stats) return null;
   return t("editor.stats", {
@@ -946,9 +897,7 @@ export function statsSummary(stats: Stats | undefined) {
   });
 }
 
-// What the status line says about a completed check. Null for anything that is
-// not a successful compile — the invalid path has its own message, built from
-// the blocking diagnostic.
+/** Formats the status line for a valid check result, or returns null for non-valid results. */
 export function checkStatusLine(result: CheckResult, localWarnings: {summary: string}[] = []) {
   if (result?.status !== "valid") return null;
   const warnings = (result.diagnostics?.length ?? 0) + localWarnings.length;
@@ -960,8 +909,6 @@ export function checkStatusLine(result: CheckResult, localWarnings: {summary: st
   return summary ? t("editor.status_with_stats", { headline, summary }) : headline;
 }
 
-// A warning is not an invalidity. Kept separate from the status text so the
-// distinction is asserted rather than implied by where a DOM call sits.
 export function ariaInvalidFor(result: CheckResult) {
   return result?.status === "valid" ? "false" : "true";
 }
@@ -1006,24 +953,17 @@ function diagnosticMessage(diagnostic: Diagnostic | undefined) {
   return diagnostic?.message_key ? t(diagnostic.message_key, diagnostic.args ?? null) : diagnostic?.message || t("editor.diag_invalid");
 }
 
-// The navigation index for the current parse. Rebuilt per request rather than
-// cached: `state.tree` is replaced on every edit, and a stale index would
-// navigate to positions the document no longer has. Returns null when there is
-// no tree at all.
 function navigationIndexFor(state: Editor) {
   if (!state.tree || !state.navigationQuery) return null;
   return patternNavigationIndex(state.navigationQuery.captures(state.tree.rootNode));
 }
 
-// tree-sitter returns a tree for malformed text — with ERROR nodes in it — so
-// "the pattern does not parse" is never why navigation is unavailable. The two
-// real causes are the highlight cap (which nulls the tree and marks the
-// wrapper) and a request that arrives before the first parse.
 export function outlineEntries(index: Navigation | null, filter = "") {
   const query = filter.trim().toLocaleLowerCase();
   return (index?.definitionSites ?? []).filter(({ name }) => name.toLocaleLowerCase().includes(query));
 }
 
+// Tree-sitter always produces a tree for malformed text; a null tree means either the highlight byte cap paused parsing or the first parse has not completed.
 function navigationUnavailable(state: Editor) {
   return state.wrapper.classList.contains("pattern-editor-plain")
     ? t("editor.nav_unavailable_cap")
@@ -1246,7 +1186,6 @@ function patternTreeSitter(state: Editor, cm: CodeMirror) {
   );
 }
 
-// Mark the selected match's definition or the elements that consumed a token.
 function sampleSourceMarks(state: Editor, cm: CodeMirror) {
   const { ViewPlugin, Decoration } = cm;
   const compute = (view: View) => {
@@ -1276,8 +1215,7 @@ function sampleSourceMarks(state: Editor, cm: CodeMirror) {
 
 const PORTABLE_ATTRIBUTES = PATTERN_ATTRIBUTES.map(([key]) => key).filter((key) => !key.includes("."));
 
-// `preceding` is the last non-space character before the error. An error is a
-// token test only after `[` or a test operator, or when it begins with one.
+/** Classifies a local syntax error; `preceding` is the last non-whitespace character before `errorText`. */
 export function localSyntaxMessage(errorText: string, preceding = "[") {
   if (errorText.includes("-[]")) return { key: "editor.diag_arrow_label", args: null };
   if (errorText.includes("<-[")) return { key: errorText.includes("]->") ? "editor.diag_arrow_direction" : "editor.diag_arrow_head", args: null };
@@ -1356,8 +1294,6 @@ function localValueWarnings(state: Editor): (Lint & {summary: string})[] {
   }));
 }
 
-// Instant local diagnostics from the latest tree-sitter parse: ERROR and
-// MISSING nodes, mapped onto UTF-16 document positions.
 function missingToken(token: string) {
   if (token === "anonymous_dependency_node") return t("editor.diag_arrow_endpoint");
   if (token === ".") return t("editor.missing_period");
@@ -1403,7 +1339,6 @@ export function localSyntaxDiagnostics(state: Editor): Lint[] {
     do {
       if (cursor.nodeType === "ERROR" || cursor.nodeIsMissing) {
         const node = cursor.currentNode;
-        // Tree-sitter node indices are already UTF-16 (CodeMirror) positions.
         const period = node.isError ? missingPeriodAfter(node) : null;
         if (period !== null) {
           diagnostics.push({ from: period, to: period, severity: "error",
@@ -1445,7 +1380,7 @@ export function localSyntaxDiagnostics(state: Editor): Lint[] {
           message: unclosed ? t("editor.diag_unclosed", unclosed) : cursor.nodeIsMissing ? missingToken(node.type) : t(key, args),
           source: "pattern (local)",
         });
-        continue; // do not descend into error subtrees
+        continue;
       }
       if (cursor.currentNode.hasError && cursor.gotoFirstChild()) {
         visit();
@@ -1457,8 +1392,6 @@ export function localSyntaxDiagnostics(state: Editor): Lint[] {
   return diagnostics;
 }
 
-// Map server diagnostics onto CodeMirror lint diagnostics. Pure: `positions`
-// is derived from `source` when the caller has no cached index.
 export function mapServerDiagnostics(source: string, diagnostics: Diagnostic[], positions = createPositionIndex(source)): Lint[] {
   const docLength = source.length;
   return diagnostics.map((diagnostic) => {
@@ -1468,8 +1401,6 @@ export function mapServerDiagnostics(source: string, diagnostics: Diagnostic[], 
     return {
       from: start,
       to: end,
-      // Anything unrecognised stays an error: a severity we do not understand
-      // must not be quietly demoted to a warning.
       severity: diagnostic.severity === "warning" ? "warning" : "error",
       message: diagnosticMessage(diagnostic),
       source: `pattern:${diagnostic.code}`,
@@ -1481,7 +1412,6 @@ function serverDiagnosticMapping(state: Editor, source: string, diagnostics: Dia
   return mapServerDiagnostics(source, diagnostics, state.positions ?? createPositionIndex(source));
 }
 
-/** The `api/pattern/check` request for `source`, naming `corpus` when there is one. */
 export function checkRequest(source: string, corpus: string | null, lint = false) {
   return {source, ...(corpus ? {corpus} : {}), ...(lint ? {lint: true} : {})};
 }
@@ -1543,10 +1473,7 @@ async function checkSource(state: Editor, source: string, reason = "input"): Pro
       captureKeyPicker(state, state.keyEdits, source);
       if (state.refreshSummary) { state.refreshSummary = false; void runLiveSummary(state); }
       setValidity(state, ariaInvalidFor(result));
-      // Warnings arrive here, on the success path, and go through the same
-      // mapping as errors so they reach the lint gutter. The caret excerpt
-      // stays cleared: it is for the one diagnostic that blocked a compile,
-      // and a warning blocked nothing.
+      // Map server warnings to lint gutter diagnostics while clearing the blocking-error excerpt.
       const diagnostics = serverDiagnosticMapping(state, source, result.diagnostics ?? []);
       status(state, () => (source.trim() ? checkStatusLine(result, localValueWarnings(state)) : t("editor.status_empty")), true);
       state.diagnosticNode.replaceChildren();
@@ -1666,7 +1593,6 @@ function patternCompletionSource(state: Editor) {
   };
 }
 
-// Hover tooltips with field documentation, fed by patternHoverInfo.
 function patternHoverTooltip(cm: CodeMirror, state: Editor) {
   return cm.hoverTooltip((view, pos) => {
     const source = view.state.doc.toString();
@@ -1695,10 +1621,7 @@ function patternHoverTooltip(cm: CodeMirror, state: Editor) {
   });
 }
 
-// Signature help as a tooltip pinned to the call's open paren while the
-// cursor is inside its argument list. The StateField keeps the same tooltip
-// object across cursor moves that change nothing, so the DOM does not flicker;
-// a new active argument swaps the object and re-renders.
+// Preserve tooltip object identity when `lxKey` is unchanged so CodeMirror does not re-render the tooltip on every cursor move.
 function signatureTooltipFor(editorState: EditorState) {
   const context = patternSignatureContext(
     editorState.doc.toString(),
@@ -1811,7 +1734,6 @@ export function rewriteParts(source: string, proposed: string) {
       add(sides[1], b[j++], false);
       continue;
     }
-    // Bound the search for the next shared token even on large pasted catalogs.
     let left = 1, right = 1;
     if (a[i + 1] !== b[j + 1]) {
       for (let skip = 1; skip <= 32; skip++) {
@@ -2020,10 +1942,7 @@ async function enhance(textarea: HTMLTextAreaElement, grammar: Grammar, cm: Code
   wrapper.className = "pattern-editor";
   textarea.before(wrapper);
   wrapper.append(textarea);
-  // The textarea stays in the form (htmx serializes it) but the CodeMirror
-  // view is the editing surface; keep the two in sync below. `required` must
-  // go: a hidden required control blocks form submission without a way to
-  // focus it, and the submit gate validates emptiness instead.
+  // Keep the textarea in the form for htmx serialization, and remove `required` because HTML form validation blocks submission on a hidden required control.
   textarea.classList.add("pattern-editor-source");
   textarea.removeAttribute("required");
   textarea.setAttribute("tabindex", "-1");
@@ -2126,8 +2045,7 @@ async function enhance(textarea: HTMLTextAreaElement, grammar: Grammar, cm: Code
     const [first] = state.sampleSource;
     state.view.dispatch({});
     if (!first) return;
-    // Scroll the editor's own scroller, never the window: the selection was
-    // made in the results, and the page must stay where the reader is.
+    // Scroll only the editor's scroll container so selecting a result does not move the page viewport.
     const scroller = state.view.scrollDOM;
     const line = state.view.lineBlockAt(Math.min(first[0], state.view.state.doc.length));
     if (line.top < scroller.scrollTop || line.bottom > scroller.scrollTop + scroller.clientHeight) {
@@ -2243,7 +2161,6 @@ async function enhance(textarea: HTMLTextAreaElement, grammar: Grammar, cm: Code
   });
 }
 
-/** Tells the page the pattern does not compile; `from` is the UTF-16 offset of the first error. */
 function announceInvalid(state: Editor, from: number) {
   state.textarea.dispatchEvent(new CustomEvent("pattern:invalid", { bubbles: true, detail: { from } }));
 }
@@ -2261,7 +2178,7 @@ export function insertAtCursor(textarea: HTMLTextAreaElement, text: string) {
   state.view.focus();
 }
 
-/** Rechecks `textarea`'s source, as when the corpus it is checked against changes. */
+/** Rechecks `textarea`'s source, such as after the target corpus changes. */
 export function recheck(textarea: HTMLTextAreaElement) {
   const state = states.get(textarea);
   if (!state?.view) return;
@@ -2447,8 +2364,7 @@ if (typeof document !== "undefined") {
     }
     releasing.add(action);
     try {
-      // Query history observes htmx:beforeRequest as proof that this async
-      // gate released a real request. Preserve that boundary when changing it.
+      // Query history listens to htmx:beforeRequest to record only requests released by this gate.
       event.detail.issueRequest(true);
     } finally {
       queueMicrotask(() => releasing.delete(action));

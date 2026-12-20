@@ -1,26 +1,6 @@
 #![allow(clippy::unwrap_used)]
-//! A request naming a NEVER-STARTED corpus must start it.
-//!
-//! Only the default slot is started at startup (`main.rs`), and only the landing
-//! page starts a selected slot. Every other path that names a corpus — the
-//! search POST and the context poll — inherits that as an unstated precondition.
-//! A slot neither has reached is `CacheLifecycle::Idle` with readiness
-//! `CacheReadiness::Checking`, and nothing will ever send on that watch channel:
-//! `wait_for_ready` then awaits a change that cannot arrive, the revision never
-//! becomes terminal, and the coordinator entry is never evictable — one of 256
-//! sessions burnt for the life of the process. It is reachable without crafting
-//! anything: a tab left open on `/?…&k=sci` across a restart posts `corpus=sci`
-//! to a process that never started that slot.
-//!
-//! The cold slot here points at a path that does not exist, so its build fails
-//! fast and deterministically without a dictionary. That is deliberate: what is
-//! under test is that the slot LEAVES `Idle` at all and that the revision
-//! reaches SOME terminal state. A build that hangs and a build that fails are
-//! opposite outcomes for availability, and only the second is reachable once the
-//! slot is started.
-//!
-//! Every wait is bounded by `tokio::time::timeout`, so a regression fails in
-//! seconds instead of hanging the suite.
+//! Tests that search and corpus-context requests start an idle declared corpus
+//! rather than blocking on a readiness channel that never updates.
 
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
@@ -40,10 +20,8 @@ use tower::ServiceExt;
 
 use crate::v6_support::{ArtifactFixture, ready_fixture};
 
-/// How long a bounded wait may take before the test calls it a hang.
 const WAIT: Duration = Duration::from_secs(10);
 
-/// Declared key of the corpus that nothing starts at startup.
 const COLD: &str = "cold";
 
 struct ColdServer {
@@ -52,8 +30,6 @@ struct ColdServer {
     store: RequestStore,
 }
 
-/// A server declaring two corpora: a ready default, and `cold` — declared,
-/// resolvable, and never started by anything.
 async fn cold_server() -> ColdServer {
     let context = Arc::new(ServerContext::new("/tmp/dict").unwrap());
     let mut slots = IndexMap::new();
@@ -79,9 +55,6 @@ async fn cold_server() -> ColdServer {
         CorpusSlot::new(default_name, default_runtime, "corpus-default".to_owned()),
     );
 
-    // `CorpusRuntime::new` performs no IO, so this slot is constructible and
-    // resolvable while its source does not exist — exactly the shape of a
-    // declared-but-unbuilt corpus at startup.
     let cold_root = tempfile::tempdir().unwrap();
     let cold_path: PathBuf = cold_root.path().join("never-built.jsonl");
     let cold_name = CorpusName::parse_declared(COLD).unwrap();
@@ -120,7 +93,6 @@ async fn cold_server() -> ColdServer {
 }
 
 impl ColdServer {
-    /// The cold slot's current readiness. `Checking` is the never-started state.
     fn cold_readiness(&self) -> CacheReadiness {
         self.store
             .corpora
@@ -175,9 +147,6 @@ async fn a_search_naming_a_never_started_corpus_reaches_a_terminal_revision() {
         "the cold corpus is declared and must resolve; got {rendered}"
     );
 
-    // The defect: the spawned revision awaits a readiness change that nothing
-    // will ever send, so it never becomes terminal and its entry never becomes
-    // evictable.
     tokio::time::timeout(WAIT, async {
         loop {
             if server
@@ -218,10 +187,6 @@ async fn a_context_poll_naming_a_never_started_corpus_starts_it() {
     .unwrap();
     assert_eq!(response.status(), axum::http::StatusCode::OK);
 
-    // `start_or_observe` sends `Building` before it returns, and the handler
-    // awaits it — so this is decided by the time the response is, with no race.
-    // Without it the poll renders "preparing", promising progress that nothing
-    // will ever make, and the browser polls forever.
     assert!(
         !matches!(server.cold_readiness(), CacheReadiness::Checking),
         "polling a declared corpus must leave it started, not Idle/Checking"

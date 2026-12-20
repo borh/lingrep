@@ -350,16 +350,12 @@ async fn kwic_views_surface_section_and_document_provenance() {
         .unwrap()
     }
 
-    // Section chips attach to the correct row: sentence 0 (私は食べる, outside
-    // any div) has none; sentence 1 (彼は食べる, inside `.methods`) has one.
     let list = get(&store, "/pattern-detail/prov-e2e/1/0").await;
     let row = |ordinal: usize| -> String {
         let segment = list
             .split("<tr class=\"kwic-row\"")
             .find(|segment| segment.contains(&format!("data-hit-ordinal=\"{ordinal}\"")))
             .unwrap_or_else(|| panic!("no KWIC row for hit ordinal {ordinal}"));
-        // Bound the segment to this single row so a later row or trailing markup
-        // can never make an assertion about this row pass vacuously.
         segment
             .split_once("</tr>")
             .map_or(segment, |(row, _)| row)
@@ -374,8 +370,6 @@ async fn kwic_views_surface_section_and_document_provenance() {
         "the .methods sentence's row must carry its section label"
     );
 
-    // The section distribution surfaces the `.methods` section with its count,
-    // and the rows carry machine-readable membership ids.
     assert!(
         list.contains("class=\"detail-view section-distribution\""),
         "the section distribution block is present"
@@ -384,8 +378,6 @@ async fn kwic_views_surface_section_and_document_provenance() {
         list.contains("class=\"section-label\">methods<"),
         "the methods section is listed"
     );
-    // The methods button's count reflects its one hit (sentence 1 only). Scope
-    // the count assertion to that button's own segment.
     let methods_button = list
         .split("class=\"section-filter\"")
         .find(|segment| segment.contains("class=\"section-label\">methods<"))
@@ -394,8 +386,6 @@ async fn kwic_views_surface_section_and_document_provenance() {
         methods_button.contains(">1</span>"),
         "the methods section count is 1"
     );
-    // sentence 1 (彼は食べる, inside `.methods`) is the hit that carries an id;
-    // sentence 0 (私は食べる, outside any div) carries an empty membership.
     assert!(
         row(1).contains("data-section-ids=\"0 \""),
         "the .methods row carries the section id"
@@ -405,15 +395,12 @@ async fn kwic_views_surface_section_and_document_provenance() {
         "the out-of-section row carries an empty membership"
     );
 
-    // The hit-detail panel proves the same association per hit, and shows the
-    // document metadata + source basename.
     let detail0 = get(&store, "/hit-detail/prov-e2e/1/0/0").await;
     assert!(
         !detail0.contains("methods"),
         "the hit outside the div must show no section"
     );
     let detail1 = get(&store, "/hit-detail/prov-e2e/1/0/1").await;
-    // The link is complete without script, so it opens in a new tab.
     assert!(
         detail1.contains(
             r#"data-debug-sentence href="sample?sentence=1&#38;corpus=default&#38;workbench=prov-e2e&#38;revision=1""#
@@ -439,7 +426,7 @@ async fn kwic_views_surface_section_and_document_provenance() {
     assert!(!stale.contains(">verb := [upos=VERB].</textarea>"));
     assert!(detail1.contains("provenance-panel"));
     assert!(detail1.contains("methods"));
-    assert!(detail1.contains("01.md")); // source basename, not a path
+    assert!(detail1.contains("01.md"));
     assert!(detail1.contains("year"));
     assert!(detail1.contains("2013"));
 }

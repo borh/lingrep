@@ -1540,7 +1540,6 @@ mod tests {
         .await;
         let app = routes().with_state(store);
 
-        // First call populates cache; querying `author` succeeds even though `huge` has >4 KiB value.
         let r1 = request(&app, "/data/default/metadata?field=author", StatusCode::OK).await;
         let b1 = r1.into_body().collect().await.unwrap().to_bytes();
         let cached_ptr = {
@@ -1555,7 +1554,6 @@ mod tests {
             )
         };
 
-        // Second call reuses the exact same cached Arc and returns identical bytes.
         let r2 = request(&app, "/data/default/metadata?field=author", StatusCode::OK).await;
         let b2 = r2.into_body().collect().await.unwrap().to_bytes();
         assert_eq!(b1, b2);
@@ -1567,7 +1565,6 @@ mod tests {
             ));
         }
 
-        // Querying the oversized field still returns 422 from the cached oversized_fields set.
         request(
             &app,
             "/data/default/metadata?field=huge",
@@ -1634,9 +1631,7 @@ mod tests {
         let (_directory, store, ready) =
             metadata_corpus(vec![string_metadata("author", "夏目漱石".into())]).await;
         let app = routes().with_state(store.clone());
-        // With every reading permit taken, the scan starts and stops at its
-        // own permit while it holds the memo. A request only reading the memo
-        // releases it at once, so a memo held across the pause is the scan's.
+        // Holding all reading permits pauses the background scan while it holds the memo lock.
         let permits = every_reading_permit(&store).await;
         let request = tokio::spawn(app.clone().oneshot(metadata_request("author")));
         let cache = ready.metadata_summary_cache();

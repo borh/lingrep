@@ -3,7 +3,6 @@ use lingrep_web::state::{Config, DetailLimits, RequestStore};
 
 #[test]
 fn plan_access_fails_cleanly_for_an_empty_dict_path() {
-    // A default/empty-dict store must not panic on plan(); it returns Err.
     let store = RequestStore::default();
     assert!(
         store.context.plan().is_err(),
@@ -16,7 +15,6 @@ fn plan_access_memoizes_a_real_dictionary() {
     let dict = lingrep_core::testing::dictionary_path();
     let store = RequestStore::new(Config {
         dict_path: Some(dict),
-        // new() builds a runtime; if that requires a real corpus,
         corpora: vec![(CorpusName::default_key(), "unused".into(), "unused".into())],
         input_format: None,
         markdown: lingrep_core::corpus::MarkdownReaderConfig::new(

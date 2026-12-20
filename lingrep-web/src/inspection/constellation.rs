@@ -64,7 +64,7 @@ pub struct ConstellationGroup {
     pub span: Range<usize>,
     /// Index of the nearest strictly-containing group, if any.
     pub parent: Option<usize>,
-    /// Containment depth for a simple server-rendered indentation.
+    /// Containment depth (0 for root groups).
     pub depth: usize,
     /// Coincident raw candidates in canonical matching order.
     pub alternatives: Box<[ConstellationMatch]>,
@@ -88,8 +88,7 @@ pub struct PublishedEvidence {
 pub struct ConstellationMatch {
     /// Authored pattern name, before output-name policy relabeling.
     pub raw_name: String,
-    /// Policy's publication decision, or `None` when it suppressed this
-    /// otherwise visible candidate.
+    /// Policy's publication decision, or `None` when suppressed.
     pub published: Option<PublishedEvidence>,
     /// Optional catalog-specific research labels (such as `S2C`).
     pub classes: Box<[String]>,
@@ -100,8 +99,8 @@ pub struct ConstellationMatch {
 pub struct CompositionRegion {
     /// Document-global union span of every occurrence in the component.
     pub span: Range<usize>,
-    /// How many published alternatives this component absorbed. Nothing is
-    /// discarded, so these sum to the sentence's published-alternative count.
+    /// Count of published alternatives merged into this component; sums across
+    /// regions to the sentence's published-alternative count.
     pub occurrence_count: usize,
     /// Display-only derivation of those alternatives' research classes,
     /// de-duplicated in first-occurrence order. Not a classification source.
@@ -109,10 +108,6 @@ pub struct CompositionRegion {
 }
 
 /// The literal tokens between two consecutive regions.
-///
-/// Diagnostic evidence for catalog development, never an implicit wildcard: a
-/// gap is reported whole, and a wide one is a missing expression rather than
-/// something the matcher would have accepted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompositionGap {
     /// Document-global `left_region.end..right_region.start`. Empty when the
@@ -120,15 +115,12 @@ pub struct CompositionGap {
     pub span: Range<usize>,
     /// Every intervening token, in order, never truncated.
     pub tokens: Box<[TokenSummary]>,
-    /// `tokens.len() <= INITIAL_GAP_MAX_TOKENS`. Derived here so the threshold
-    /// is stated once, in Rust, rather than restated in a template.
+    /// True when `tokens.len() <= INITIAL_GAP_MAX_TOKENS`.
     pub within_initial_budget: bool,
 }
 
-/// One entry of the composition strip.
-///
-/// The sequence strictly alternates and both starts and ends with a `Region`,
-/// which is why there is no separate gap list to pair up by index.
+/// One entry of the composition strip; sequences strictly alternate and start
+/// and end with `Region`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CompositionItem {
     Region(CompositionRegion),
@@ -146,20 +138,12 @@ pub struct SentencePatternAnalysis {
     pub composition: Box<[CompositionItem]>,
 }
 
-/// The initial expected layout between sentence expressions is `[]{0,2}`.
-///
-/// A wider gap is evidence that the catalog lacks an expression, not an
-/// allowance the matcher makes. Presentation-only.
+/// Display-only token threshold (`[]{0,2}`) for marking gaps within the
+/// initial layout budget.
 const INITIAL_GAP_MAX_TOKENS: usize = 2;
 
-/// Projects a core explanation into coincident alternatives and a containment
-/// forest for display.
-///
-/// Crossing or merely adjacent spans have no invented relation and remain
-/// roots for this initial presentation.
-///
-/// Spans are **sentence-local** here; `shift` moves a whole constellation into
-/// the sample's document-global coordinates in one pass.
+/// Projects `explanation` into sentence-local coincident alternatives and a
+/// containment forest; crossing or adjacent spans remain roots.
 fn build_constellation(
     matcher: &CompiledCatalog,
     explanation: &SentenceExplanation,
@@ -234,13 +218,8 @@ fn build_constellation(
     }
 }
 
-/// Moves a whole sentence-local constellation into document-global
-/// coordinates.
-///
-/// Every span this crate publishes is offset exactly here or in
-/// [`compose_published`], and no value is ever offset and then translated
-/// back — which is what makes clipping and window guards unnecessary rather
-/// than merely handled.
+/// Offsets every span in a sentence-local `Constellation` by `base_index` into
+/// document-global coordinates.
 fn shift(constellation: Constellation, base_index: usize) -> Constellation {
     Constellation {
         groups: constellation
@@ -268,19 +247,15 @@ fn shift(constellation: Constellation, base_index: usize) -> Constellation {
     }
 }
 
-/// Builds the alternating region/gap sequence from published spans alone.
-///
-/// `constellation` and `tokens` are sentence-local; `base_index` is applied
-/// only when a public span is constructed, so `tokens` is always sliced with
-/// the coordinates it is indexed by.
+/// Builds alternating regions and gaps from sentence-local `constellation` and
+/// `tokens`, offsetting published spans by `base_index`.
 fn compose_published(
     constellation: &Constellation,
     tokens: &[TokenInfo],
     base_index: usize,
 ) -> Box<[CompositionItem]> {
-    // Constellation order — groups by start, then containment; alternatives in
-    // canonical matching order — is the tiebreak a stable sort preserves, so
-    // the sweep is deterministic without materializing occurrence indices.
+    // `sort_by` is stable and preserves constellation order (start,
+    // containment, canonical match order) as tiebreaker.
     let mut published = constellation
         .groups
         .iter()
@@ -299,9 +274,8 @@ fn compose_published(
             .then_with(|| left.0.end.cmp(&right.0.end))
     });
 
-    // Maximal connected components of *strictly* overlapping intervals. The
-    // `>=` boundary is the point: intervals that merely touch stay separate so
-    // adjacency remains visible as a zero-token gap.
+    // Merge only strictly overlapping intervals (`span.start < union.end`) so
+    // adjacent regions remain separated by a zero-token gap.
     let mut regions: Vec<(Range<usize>, usize, Vec<String>)> = Vec::new();
     for (span, classes) in published {
         match regions.last_mut() {
@@ -322,8 +296,7 @@ fn compose_published(
     let mut previous_end: Option<usize> = None;
     for (span, occurrence_count, class_summary) in regions {
         if let Some(previous_end) = previous_end {
-            // In bounds by construction: both ends came from matches over
-            // exactly this token slice.
+            // Both endpoints come from matches over `tokens`, so the slice is in bounds.
             let gap_tokens = &tokens[previous_end..span.start];
             items.push(CompositionItem::Gap(CompositionGap {
                 span: base_index + previous_end..base_index + span.start,
@@ -341,7 +314,6 @@ fn compose_published(
     items.into_boxed_slice()
 }
 
-/// Appends classes not already summarized, preserving first-occurrence order.
 fn extend_summary(summary: &mut Vec<String>, classes: &[String]) {
     for class in classes {
         if !summary.iter().any(|seen| seen == class) {
@@ -353,7 +325,7 @@ fn extend_summary(summary: &mut Vec<String>, classes: &[String]) {
 /// Projects one sentence's raw constellation and its published composition
 /// from a single explanation.
 ///
-/// `tokens` is the sentence the explanation was produced from. `base_index`
+/// `tokens` is the sentence from which `explanation` was produced. `base_index`
 /// shifts sentence-local spans into the sample's document-global token
 /// coordinates.
 pub fn project_sentence_patterns(

@@ -1,9 +1,8 @@
 //! Shared serving for assets embedded at compile time.
 //!
-//! Embedded bytes change only when the binary is rebuilt, so a content-derived
-//! ETag plus `no-cache` gives clients cheap 304 revalidation without any risk
-//! of serving stale content. The ETag is weak (`W/…`) because a compression
-//! layer may transform the body between this handler and the client.
+//! Responses emit `Cache-Control: no-cache` and a content-derived weak ETag
+//! (`W/…`, because a compression layer may transform the body) for `304 Not
+//! Modified` revalidation.
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::Hasher;
@@ -58,11 +57,7 @@ pub(crate) use javascript;
 /// One embedded asset: request path, compile-time bytes, and content type.
 pub(crate) type AssetEntry = (&'static str, &'static [u8], &'static str);
 
-/// Build a router that serves each entry in `table` through [`static_asset`],
-/// preserving that handler's weak-ETag / `no-cache` / 304 behavior. Kept as its
-/// own function so each asset nest supplies its own table and keeps its own
-/// `routes()` entry point (and therefore its own `CompressionLayer` in
-/// `app_router`).
+/// Builds a router serving each entry in `table` through [`static_asset`].
 pub(crate) fn asset_routes(table: &'static [AssetEntry]) -> Router<RequestStore> {
     let mut router = Router::new();
     for &(path, bytes, content_type) in table {

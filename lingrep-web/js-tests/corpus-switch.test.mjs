@@ -7,10 +7,6 @@ import {
   permalinkRequestForForm,
 } from "../assets/app.js";
 
-// Switching corpora navigates to a permalink the server minted for the newly
-// selected key. Every answer that is not a usable path must report instead:
-// navigating to `undefined` is the one outcome this decision exists to prevent.
-
 test("a minted query is navigated to without escaping the current mount", () => {
   assert.deepEqual(corpusSwitchOutcome(200, { path: "?v=2&q=AAAA&k=sci" }), {
     action: "navigate",
@@ -57,9 +53,6 @@ test("every reported outcome carries English text alongside its key", () => {
   }
 });
 
-// The permalink body is shared by the copy button and the switch, so the corpus
-// a link targets is the corpus the page is on — never the server's default.
-
 test("the request body carries the named corpus", () => {
   assert.equal(
     permalinkRequestBody("p := [].", "sci"),
@@ -72,10 +65,6 @@ test("a page naming no corpus omits the field, leaving the server's default", ()
     assert.equal(permalinkRequestBody("p := [].", corpus), "pattern=p+%3A%3D+%5B%5D.");
   }
 });
-
-// The Copy link button's own decision, not just the body helper it calls: this
-// is the call site that reads the corpus off the form, and dropping that read is
-// exactly the defect the corpus argument was added to fix.
 
 const form = (fields) => ({ querySelector: (selector) => fields[selector] ?? null });
 const searchForm = (pattern, corpus, retained) =>
@@ -109,9 +98,7 @@ test("copying a link names the corpus the page is pointed at", () => {
   );
 });
 
-test("a page pointed at no corpus refuses to mint a link", () => {
-  // An unknown-corpus landing: the hidden field is empty, so minting would
-  // silently hand back a link to the server's default corpus instead.
+test("a page with no resolved corpus reports instead of minting a link", () => {
   for (const empty of ["", undefined]) {
     const request = permalinkRequestForForm(searchForm("p := [].", empty));
     assert.equal(request.action, "report");
@@ -120,7 +107,7 @@ test("a page pointed at no corpus refuses to mint a link", () => {
   }
 });
 
-test("a form with no fields at all refuses rather than minting", () => {
+test("a form with no fields reports instead of minting a link", () => {
   assert.equal(permalinkRequestForForm(form({})).action, "report");
   assert.equal(permalinkRequestForForm(null).action, "report");
 });
@@ -139,7 +126,7 @@ test("copying a link preserves the form's section selection and unlabelled prefe
   assert.equal(new URLSearchParams(permalinkRequestBody("p := [].", "other", "50", scope)).get("search_scope"), scope);
 });
 
-test("switching corpora discards the previous vocabulary and asks for the destination default", () => {
+test("switching corpora discards the previous vocabulary and omits search_scope", () => {
   const fields = form({
     "#corpus-pattern": { value: "p := []." },
     "select[name=retained]": { value: "50" },

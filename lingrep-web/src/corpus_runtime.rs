@@ -53,21 +53,14 @@ pub fn read_config(
     )
 }
 
-/// The normalization every `lingrep-web` build admits under.
-///
-/// Named once because it is two separate identity inputs — the reader's, and
-/// the analyzer descriptor's — and two literals that must agree is one literal
-/// waiting to disagree. It is `ling corpus build`'s Vibrato default, so the two
-/// name one artifact for one root.
+/// Normalization applied to both reader and analyzer identities for web builds,
+/// matching `ling corpus build`'s Vibrato default.
 const BUILD_NORMALIZATION: NormalizationPolicy = NormalizationPolicy::None;
 
-/// The identity of reading `config`, as `ling` derives it.
 fn build_reader_identity(config: &CorpusReadConfig) -> ReaderIdentity {
     ReaderIdentity::derive(config, BUILD_NORMALIZATION)
 }
 
-/// The default section policy, for the artifact-backed constructors that read
-/// no Markdown at all.
 fn default_markdown() -> MarkdownReaderConfig {
     MarkdownReaderConfig::new(SectionPolicy::default())
 }
@@ -284,8 +277,8 @@ impl ReadyCorpus {
         })
     }
 
-    /// The language tag the corpus's analyzer records for its text: `ja` for a Japanese
-    /// analyzer, `und` when the analysis does not state one.
+    /// Returns the language tag recorded by the corpus analyzer (`ja` for
+    /// Japanese, `und` when unspecified).
     pub fn language(&self) -> &str {
         &self.artifact.analyzer().language_policy
     }
@@ -298,11 +291,8 @@ impl ReadyCorpus {
         Ok(self.tokens.sentence_count())
     }
 
-    /// This corpus's provenance view, opened once and shared thereafter.
-    ///
-    /// Prefer this to `self.artifact.provenance_view()` on any per-request
-    /// path: the uncached call revalidates the whole artifact, which is the
-    /// cost [`ProvenanceCache`] exists to pay only once.
+    /// Returns the cached provenance view for this corpus, opening and
+    /// validating it once per artifact instance.
     pub async fn provenance(&self) -> Result<Arc<ProvenanceView>, CorpusError> {
         self.provenance.get_or_open(&self.artifact).await
     }
@@ -596,8 +586,7 @@ impl CorpusRuntime {
         self.inner.readiness_tx.subscribe()
     }
 
-    /// The process-wide shared resources this runtime was built with. Cloning
-    /// shares the same `ServerContext`; it is never rebuilt.
+    /// Returns the shared process-wide `ServerContext` without rebuilding it.
     #[must_use]
     pub fn context(&self) -> Arc<ServerContext> {
         Arc::clone(&self.inner.context)
@@ -991,11 +980,8 @@ fn prepare_artifact(
         CacheFailureCategory::Dictionary,
         "load dictionary",
     ))?;
-    // The descriptor is derived from the fingerprint rather than from a
-    // loaded plan: naming a content-addressed artifact has to happen *before*
-    // the ~1.31 GB dictionary load below, and the analyzer's semantics are a
-    // pure function of the settings `build_artifact` will configure the plan
-    // with.
+    // Derive the descriptor from the dictionary fingerprint so the artifact path
+    // can be checked before loading the dictionary.
     let descriptor = VibratoPlan::descriptor_for(
         fingerprint,
         ExtractionProfile::Morphology,
@@ -1026,9 +1012,7 @@ fn prepare_artifact(
         report_retained_artifacts(inner, &destination);
         return Ok((identity, artifact, provenance, true));
     }
-    // The permit bounds concurrent builds, not dictionary memory: every build
-    // analyzes with `ServerContext::plan`, whose one tokenizer memory-maps a
-    // globally-cached decompressed copy.
+    // Bounds concurrent builds; dictionary memory is shared via `ServerContext::plan`.
     let permit = handle
         .block_on(inner.context.build_permit().acquire_owned())
         .expect("the build semaphore is never closed");
@@ -1168,19 +1152,11 @@ fn open_published(
     Ok(artifact)
 }
 
-/// Adopt an artifact the operator named directly, instead of building one.
+/// Opens an operator-declared prepared artifact directly without reading source
+/// files or applying reader configuration.
 ///
-/// A prepared artifact is **producer-free**: nothing here reads, or needs, the
-/// source it was built from. That is what lets lingrep-web serve a corpus format it
-/// cannot itself read — a BCCWJ distribution prepared by
-/// `ling corpus build --input-format bccwj` is an ordinary artifact by the
-/// time it gets here — and it is why no reader configuration is consulted on
-/// this path.
-///
-/// `CorpusArtifact::open` is the admission check: manifest, component presence
-/// and component lengths. It hashes nothing, so a declared artifact starts
-/// serving without a scan; complete verification remains
-/// `ling corpus inspect --verify`.
+/// Validates manifest, component presence, and component lengths via
+/// `CorpusArtifact::open`; full hash verification remains `ling corpus inspect --verify`.
 fn adopt_declared_artifact(
     inner: &RuntimeInner,
     handle: &tokio::runtime::Handle,
@@ -1251,9 +1227,7 @@ fn build_artifact(
             CacheFailureCategory::Cache,
             "bind V1 analyzer schema",
         ))?;
-    // Analysis lanes over the one shared scan pool, not a pool of their own:
-    // thread count stays a property of the process, not of how many corpora
-    // are declared, and this build already holds the single build permit.
+    // Run analysis lanes on the shared scan pool so thread count does not scale with corpus count.
     let pool = inner.context.pool();
     let mut session = AnalyzerLanes::new(&plan, pool.current_num_threads(), &pool);
     if inner.context.builds_stopping() {
@@ -1286,10 +1260,7 @@ fn build_artifact(
     )?;
     let mut active_physical = None;
     let mut unit_index = 0_u64;
-    // A bounded read window, analyzed as one batch and replayed in read order.
-    // The reader's interleaving is buffered along with its events, so a
-    // drained source still registers exactly where it did before; only the
-    // tokenizing half moved off this thread.
+    // Buffer each read window so document registration replays in read order after batch analysis.
     let mut window = Vec::new();
     let mut held = None;
     let mut reached_end = false;
@@ -1570,18 +1541,6 @@ mod tests {
         }
     }
 
-    /// `lingrep-web` and `ling corpus build` must address one JSONL root once.
-    ///
-    /// The literal is `ling`'s, pinned again on this side so the two are
-    /// contested by a value rather than by an argument. `lingrep-web` used to derive
-    /// `ea7b9486…` here — the unframed reader digest, because the framed
-    /// derivation was private to `ling`'s command module — so one source
-    /// produced two artifacts whose decoded sentences were byte-identical.
-    ///
-    /// A plaintext root is asserted alongside, since the documented contract
-    /// covers both, and Markdown is asserted to *differ*: `lingrep-web` reads that
-    /// dialect with conversion-artifact recovery and the CLI does not, which is
-    /// part of `reader_tag`, so two names for one `.md` tree is correct.
     #[test]
     fn a_jsonl_or_plaintext_root_is_addressed_exactly_as_lingrep_addresses_it() {
         let hex = |identity: &ReaderIdentity| {
@@ -1611,10 +1570,6 @@ mod tests {
         );
     }
 
-    /// The reader identity and the analyzer descriptor read one policy.
-    ///
-    /// They are two independent identity inputs written from the same constant,
-    /// and nothing else forces them to agree.
     #[test]
     fn one_normalization_reaches_both_identity_inputs() {
         assert_eq!(

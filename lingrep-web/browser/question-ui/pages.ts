@@ -4,7 +4,7 @@ import type { QueryRecipe } from './query.js';
 import { request } from './service.js';
 
 type Refresh = (id: string) => void;
-// A cached position needs no task. A superseded request resolves false and never refreshes.
+// Null when the position is already cached; a superseded request resolves false without refreshing.
 type PageTask = Promise<boolean> | null;
 type PageResult<T> = {page: T; error: null} | {page: null; error: string};
 
@@ -271,7 +271,7 @@ export class DocumentView {
   }
 
   cachedHit(run: RunSnapshot, target: HitLocation, projection: HitProjection, inspected?: MatchRecord) {
-    // A null sequence asks for the first match in the document, which may precede the loaded page.
+    // A null sequence targets the first match in the document, which may precede the loaded page.
     if (target.sequence === null || this.id !== run.id || this.pattern !== target.pattern) return;
     if (projection === 'work') {
       const row = this.work.find(target.sequence);

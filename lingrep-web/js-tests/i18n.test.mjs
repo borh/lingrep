@@ -56,7 +56,7 @@ function root(...elements) {
 const ja = {
   "greeting.hi": "こんにちは",
   "status.scanning": "スキャン中: {sentences}文 / {tokens}トークン…",
-  "empty.value": "", // deliberately empty: must never clear the node
+  "empty.value": "",
 };
 
 test("missing keys never mutate the node", () => {

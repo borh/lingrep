@@ -32,7 +32,7 @@ pub(crate) enum ScanSetupError {
     Source(lingrep_corpus::CorpusError),
 }
 
-/// Computes the sorted, deduplicated attribute projection needed to execute
+/// Returns the sorted, deduplicated attribute projection required to run
 /// `matcher` and render display surfaces under `schema`.
 pub(crate) fn scan_projection_attributes(
     matcher: &CompiledCatalog,
@@ -47,7 +47,6 @@ pub(crate) fn scan_projection_attributes(
     attributes.into()
 }
 
-/// Bound catalog and prepared sentence source for workbench scans and XLSX exports.
 pub(crate) struct BoundScan {
     pub(crate) schema: TokenSchema,
     pub(crate) attributes: Arc<[AttributeKey]>,
@@ -86,9 +85,8 @@ impl BoundScan {
         let bound = matcher
             .bind_with_projection(&schema, attributes.iter().cloned())
             .map_err(ScanSetupError::Bind)?;
-        // Prepared artifacts may contain oversized sentences. Omit and count
-        // them so the result banner or export About sheet can disclose a
-        // degraded run.
+        // Omit and count oversized sentences so the result banner and export
+        // About sheet can report them.
         let source = scope
             .open_source(
                 artifact,
@@ -245,10 +243,8 @@ pub(super) fn cache_unavailable_failure() -> AttemptFailure {
     }
 }
 
-// `Finished` carries the full scan outcome (including the retained-match
-// sink); `Panicked` is a rare terminal case with no payload. Boxing would
-// only add an allocation on every successful scan to shrink an enum that
-// lives for a single match expression, so the size skew is accepted here.
+// `ScanTaskResult` lives for a single match expression, so boxing `Finished`
+// would add an allocation per scan without reducing retained memory.
 #[allow(clippy::large_enum_variant)]
 #[allow(clippy::type_complexity)]
 pub(super) enum ScanTaskResult {
@@ -309,9 +305,8 @@ pub(super) fn resolve_scan(
                 progress: ExecutionProgress::default(),
             }
         }
-        // The lifecycle guard: `finish` transitions sections to `Finalized`, so
-        // `into_completed_snapshot` returning `None` means the scan never
-        // reached finalization and the span stream was never drained.
+        // `into_completed_snapshot` returns `None` if `finish` did not
+        // transition sections to `Finalized` and drain the span stream.
         ScanTaskResult::Finished(Ok((RunOutcome::Completed(_), sink, oversized_omissions))) => {
             match sink.into_completed_snapshot(revision, identity, source, oversized_omissions) {
                 Some(snapshot) => ScanResolution {
@@ -351,23 +346,19 @@ pub(super) fn resolve_scan(
     }
 }
 
-/// Everything the scan needs that can fail before matching begins.
 pub(super) enum Prepared {
     Ready {
-        // Boxed: a compiled catalog dwarfs an `AttemptFailure`, and this enum
-        // lives for exactly one match expression.
         compiled: Box<CompileOutput>,
         provenance: Arc<lingrep_corpus::ProvenanceView>,
-        /// `None` when `admit` rejected the vocabulary: a producer with no
-        /// consumer fills its channel and parks forever, so it is never started.
+        /// `None` when `section_tally::admit` rejects the vocabulary; no
+        /// producer is started without a consumer because its bounded channel
+        /// would block.
         producer: Option<tokio::task::JoinHandle<()>>,
         sections: SectionScanState,
     },
     Failed(AttemptFailure),
 }
 
-/// Starts the span producer only after admitting the vocabulary, since
-/// a producer without a consumer blocks when its channel fills.
 pub(super) async fn prepare_scan(
     registry: &CoordinatorRegistry,
     permit: Arc<tokio::sync::OwnedSemaphorePermit>,
@@ -440,13 +431,10 @@ pub(super) async fn prepare_scan(
         vocabulary.retain(|section| selected.contains(section.label.as_str()));
     }
 
-    // `admit` runs the ceiling test and calls the closure only if it passes, so
-    // the producer cannot be started for a vocabulary that has no consumer.
     let scope_provenance = Arc::clone(&provenance);
     let mut producer = None;
     let sections = match section_tally::admit(&vocabulary, pattern_count, || {
-        // The producer maps label → slot from this same order, so the slot
-        // assignment has one owner.
+        // Pass labels in `vocabulary` order so producer and tally slot indices match.
         let labels = vocabulary
             .iter()
             .map(|entry| entry.label.clone())
@@ -456,7 +444,7 @@ pub(super) async fn prepare_scan(
         events
     }) {
         Ok(builder) => SectionScanState::Building(Box::new(builder)),
-        Err(refusal) => SectionScanState::Refused(refusal),
+        Err(rejection) => SectionScanState::Refused(rejection),
     };
     Prepared::Ready {
         compiled: Box::new(compiled),
@@ -466,7 +454,6 @@ pub(super) async fn prepare_scan(
     }
 }
 
-/// Runs the scan on a blocking thread with default options.
 #[cfg(test)]
 pub(super) fn run_scan_blocking(
     ready: &ReadyCorpus,
@@ -489,10 +476,8 @@ pub(super) fn run_scan_blocking(
     )
 }
 
-/// Runs the scan on a blocking thread.
-///
-/// Pass the compiled catalog used to admit the section vocabulary so the
-/// scan uses the same pattern count.
+/// Runs the scan on a blocking thread; `output` must be the compiled catalog
+/// used to admit `sections` so the pattern counts match.
 pub(super) fn run_scan_blocking_with_options(
     ready: &ReadyCorpus,
     mut output: CompileOutput,
@@ -582,10 +567,9 @@ pub(super) fn run_scan_blocking_with_options(
     let (outcome, omissions) =
         bound_scan.execute(&ready.pool, cancel, publication, &mut sink, &mut progress);
     let outcome = outcome.map_err(|error| classify_execution_error(&error))?;
-    // Finalization runs here, on the blocking thread, because the span source
-    // drains its channel with `blocking_recv`, which panics on a runtime
-    // worker. Either way the builder — and with it the channel receiver — is
-    // dropped before the caller joins the producer.
+    // Finalize on this blocking thread because `SpanEvents` drains its channel
+    // with `blocking_recv`, which panics on a Tokio runtime worker. On every
+    // branch the receiver drops before the caller joins the producer.
     if let RunOutcome::Completed(report) = &outcome {
         sink.finish_catalog_summary(&output);
         sink.policy_drops = report

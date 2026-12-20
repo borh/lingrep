@@ -37,8 +37,7 @@ pub enum PageProjectionError {
 
 /// Request-scoped projection over one immutable ready corpus snapshot.
 ///
-/// A handler constructs this after acquiring its result lease and drops it at
-/// the end of the HTTP request; it is never retained in `RequestStore`.
+/// Dropped at the end of the HTTP request and never retained in `RequestStore`.
 pub struct CorpusPageProjector {
     reader: BoundCorpusReader,
     artifact: Arc<CorpusArtifact>,

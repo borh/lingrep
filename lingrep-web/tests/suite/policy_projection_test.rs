@@ -1,14 +1,5 @@
-//! The web surface seeds its per-pattern descriptors from PUBLISHED names.
-//!
-//! `SnapshotSink` and `ExportSink` both reject a record naming a pattern they
-//! were not seeded with, by design — an unrecognized name means the catalog and
-//! the sink disagree, and silently dropping the record would understate every
-//! count. Once result policy is read, a record relabeled by `output_name`
-//! carries a name `CompiledCatalog::patterns()` does not contain, so seeding from
-//! `patterns()` would turn every rename into a failed run.
-//!
-//! That is the whole hazard this file pins: it is invisible until a catalog
-//! declares a rename, and then it fails the run rather than the test.
+//! Tests that web pattern descriptors use published `output_name` labels and
+//! omit synthesized policy emitters.
 
 use lingrep_core::fsm::{CompileLimits, PatternSource, compile_catalog};
 use lingrep_web::pattern_catalog::pattern_metadata_pairs;
@@ -43,9 +34,6 @@ authored := [text=a].
 
 #[test]
 fn definitions_sharing_a_published_name_collapse_to_one_descriptor() {
-    // The catalog merges surface variants under one label, so
-    // two descriptors under one name would produce indistinguishable rows
-    // — and would collide in the sink's name-to-index map.
     let matcher = compile(
         r#"
 output_name: "わけ"
@@ -74,8 +62,6 @@ fn a_policy_free_catalog_keys_descriptors_by_its_own_names() {
 
 #[test]
 fn synthesized_emitters_never_become_descriptors() {
-    // They are absent from `patterns()` by construction; this pins that the
-    // web projection cannot reintroduce them.
     let matcher = compile(
         r#"
 fragment COPULA := [lemma=だ].
