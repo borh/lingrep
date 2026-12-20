@@ -10,8 +10,8 @@
   --fq-shadow: light-dark(rgba(29, 41, 36, 0.5), rgba(0, 0, 0, 0.6));
   --fq-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='black' stroke-width='1.6'/%3E%3C/svg%3E");
   --fq-mark: light-dark(#1a7a4c, #3aa0c2);
-  --fq-size: 21px;
-  --fq-lead: 30px;
+  --fq-size: 18px;
+  --fq-lead: 21px;
 }
 .fq {
   max-width: 72rem;
@@ -25,12 +25,12 @@
 .fq button, .fq-pop button { font: inherit; color: inherit; }
 
 .fq-sentence {
-  font: var(--fq-size)/2.6 var(--font-cjk);
+  font: var(--fq-size)/1.6 var(--font-cjk);
   margin: 0.5rem 0 0;
   font-feature-settings: "palt";
 }
-:lang(ja) .fq-sentence { line-height: 2.7; letter-spacing: 0.02em; }
-.fq-head .fq-sentence { margin-top: 1rem; }
+:lang(ja) .fq-sentence { letter-spacing: 0.02em; }
+.table-views .corpus-context { margin: 0; font-size: var(--text-sm); }
 .fq-sentence .tail { color: var(--fq-soft); }
 
 .fq .blank {
@@ -38,12 +38,14 @@
   display: inline-block;
   line-height: 1.3;
   vertical-align: baseline;
-  margin: 0 0.08em;
+  max-inline-size: 100%;
+  box-sizing: border-box;
+  padding-block-start: 1.15rem;
 }
 .fq .blank > .role {
   position: absolute;
   left: 0.1rem;
-  top: -1.2rem;
+  top: .25rem;
   display: flex;
   gap: 0.5em;
   font: 11px/1 var(--font-sans);
@@ -62,6 +64,9 @@
 .table-views a:not([href]) { visibility: hidden; }
 .table-views h1 { margin: 0; font-size: var(--font-size-h2); font-family: var(--font-sans); }
 .fq .blank select, .fq .blank input, .fq .blank .pick {
+  box-sizing: border-box;
+  min-inline-size: 0;
+  max-inline-size: 100%;
   font: 600 var(--fq-size)/1.3 var(--font-cjk);
   color: var(--fq-accent);
   background: transparent;
@@ -78,7 +83,6 @@
   field-sizing: content;
   appearance: none;
   padding-right: 1.05rem;
-  max-width: 100%;
 }
 .fq .blank select option { color: var(--text); background: var(--surface); font-weight: 400; }
 .fq .blank:has(> select)::after, .fq .blank .pick::after {
@@ -436,14 +440,13 @@
   .fq-kwic li { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .fq-kwic .src { grid-column: 1 / -1; line-height: 1.6; }
   .fq-kwic .src > span { display: none; }
-  .fq { --fq-size: 18px; --fq-lead: 24px; }
-  .fq-sentence, :lang(ja) .fq-sentence { line-height: 3.3; }
+  .fq { --fq-size: 16px; --fq-lead: 18px; }
   .fq .spread { display: none; }
   .fq table.freq th:first-child { width: auto; }
   .fq .entry-cell { min-width: 5em; }
 }
 
-.fq-key { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.4rem 1rem; margin-top: 0.6rem; font-size: 0.95rem; }
+.fq-key { line-height: 1.3; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.4rem 1rem; margin-top: 0.6rem; font-size: 0.95rem; }
 .fq-key-label { color: var(--fq-soft); }
 .fq-key label { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 0.2rem 0.35rem; max-inline-size: 100%; }
 .fq-key label > span { min-inline-size: 0; overflow-wrap: anywhere; }
@@ -502,7 +505,5 @@ html:root {
   .fq table.freq th .entry-names { overflow-wrap: anywhere; }
   .fq .entry-cell, .fq .open-entry { word-break: keep-all; overflow-wrap: anywhere; white-space: normal; }
   .fq .entry-cell { min-width: 4em; }
-  .fq .fq-sentence { font-size: 1rem; }
-  .fq .blank:has(> .role) { margin-block-start: 1.45rem; }
   .fq .fq-head { margin-bottom: .25rem; }
 }

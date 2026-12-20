@@ -10,6 +10,7 @@
     "verbatimModuleSyntax": true,
     "noEmitOnError": true,
     "rootDir": ".",
+    "rootDirs": [".", "assets"],
     "outDir": ".."
   },
   "include": ["assets/**/*.ts", "question-ui/**/*.ts", "question-ui/**/*.mts"],

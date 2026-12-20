@@ -320,11 +320,6 @@ async fn search_scope_reruns_matching_and_keeps_comparison_selection_local() -> 
         .click()
         .await?;
     wait_for_selector(&driver, "dialog[open] [data-reading-page]").await?;
-    driver
-        .find(By::Css("[data-reading-previous]"))
-        .await?
-        .click()
-        .await?;
     wait_for_selector(&driver, "[data-reading-excluded]").await?;
     assert!(
         driver
@@ -1158,12 +1153,22 @@ async fn hit_context_opens_pages_and_closes_a_responsive_reading_dialog() -> Web
         .click()
         .await?;
     wait_for_selector(&driver, "[data-reading-sentence='20']").await?;
+    wait_for_selector(&driver, "[data-reading-previous]:focus").await?;
     assert_eq!(
         driver
             .find_all(By::Css("[data-reading-sentence]"))
             .await?
             .len(),
-        10
+        11
+    );
+    driver.find(By::Css("[data-reading-sentence='19']")).await?;
+    assert_eq!(
+        driver
+            .find(By::Css("[data-reading-range]"))
+            .await?
+            .text()
+            .await?,
+        "20–30"
     );
     assert!(
         driver
@@ -1605,7 +1610,6 @@ fn band_fixture_html() -> &'static str {
       </span>
       <button type="button" class="btn btn-secondary copy-permalink">Copy link</button>
       <button type="button" class="btn btn-secondary editor-size-toggle">Taller editor</button>
-      <button type="button" class="btn btn-secondary editor-fold-toggle">Fold editor <kbd>Ctrl+E</kbd></button>
     </div>
   </div></div>
 </div>
@@ -3460,9 +3464,6 @@ async fn section_and_surface_filters_compose_and_persist() -> WebDriverResult<()
         "only the no-section row shows"
     );
     assert!(row_hidden(&driver, 3).await?);
-    // Final-state contract: the (no section) button is pressed, the earlier
-    // methods button is released, the surface group is back on "All surfaces",
-    // and the status reflects all surfaces · section "(no section)".
     assert_eq!(
         dom_attribute(
             &driver,
@@ -3496,8 +3497,8 @@ async fn section_and_surface_filters_compose_and_persist() -> WebDriverResult<()
         .await?
         .convert()?;
     assert!(
-        final_status.contains("All surfaces · Section “(no section)”"),
-        "status reads all surfaces · section \"(no section)\": {final_status}"
+        final_status.contains("Section “(no section)”"),
+        "status reads section \"(no section)\": {final_status}"
     );
 
     driver.quit().await

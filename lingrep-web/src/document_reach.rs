@@ -73,10 +73,12 @@ mod tests {
             by_pattern: Box::from([
                 DocumentReach {
                     documents: 80,
+                    distribution: [0, 0, 0, 80],
                     top_counts: Box::from([60, 50, 40, 30, 23]),
                 },
                 DocumentReach {
                     documents: 0,
+                    distribution: [0; 4],
                     top_counts: Box::default(),
                 },
             ]),
@@ -98,10 +100,12 @@ mod tests {
             by_pattern: Box::from([
                 DocumentReach {
                     documents: 1,
+                    distribution: [0, 0, 0, 1],
                     top_counts: Box::from([1_012]),
                 },
                 DocumentReach {
                     documents: 0,
+                    distribution: [0; 4],
                     top_counts: Box::default(),
                 },
             ]),

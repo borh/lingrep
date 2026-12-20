@@ -819,9 +819,9 @@ impl SnapshotSink {
     /// coordinator: the production span source blocks on its channel.
     pub(crate) fn finish(&mut self) -> Result<(), ExecutionError> {
         if let Some(tally) = &mut self.document_tally
-            && tally.current.take().is_some()
+            && tally.current.is_some()
         {
-            tally.close_document(&self.catalog.patterns);
+            tally.close_document(&self.catalog.patterns, &mut self.result_index);
         }
         self.sections.finish()?;
         self.reservoir.sort_corpus_order();
@@ -1033,6 +1033,7 @@ impl SnapshotSink {
 struct DocumentTally {
     current: Option<u64>,
     documents_scanned: u64,
+    tokens: u64,
     per_pattern: Vec<PatternDocumentState>,
     touched: Vec<PatternKey>,
 }
@@ -1040,8 +1041,8 @@ struct DocumentTally {
 #[derive(Debug, Default, Clone)]
 struct PatternDocumentState {
     last_document: Option<u64>,
-    documents: u64,
     total_at_close: u64,
+    distribution: [u64; 4],
     top_counts: [u64; TOP_DOCUMENTS],
 }
 
@@ -1057,18 +1058,31 @@ impl DocumentTally {
             let state = &mut self.per_pattern[key.index()];
             if state.last_document != Some(document) {
                 state.last_document = Some(document);
-                state.documents += 1;
                 self.touched.push(key);
             }
         }
     }
 
-    fn close_document(&mut self, patterns: &[PatternDescriptor]) {
+    fn close_document(&mut self, patterns: &[PatternDescriptor], index: &mut ResultIndexState) {
+        if let Some(document) = self.current.take()
+            && !self.touched.is_empty()
+            && let ResultIndexState::Recording(recorder) = index
+        {
+            recorder.journal.record_length(document, self.tokens);
+        }
+        self.tokens = 0;
         for key in self.touched.drain(..) {
             let state = &mut self.per_pattern[key.index()];
             let total = patterns[key.index()].exact_total;
             let count = total - state.total_at_close;
             state.total_at_close = total;
+            let bin = match count {
+                1 => 0,
+                2..=4 => 1,
+                5..=9 => 2,
+                _ => 3,
+            };
+            state.distribution[bin] += 1;
             if let Some(slot) = state.top_counts.iter_mut().min()
                 && count > *slot
             {
@@ -1088,7 +1102,8 @@ impl DocumentTally {
                     .collect::<Vec<_>>();
                 top.sort_unstable_by(|a, b| b.cmp(a));
                 crate::snapshot::DocumentReach {
-                    documents: state.documents,
+                    documents: state.distribution.iter().sum(),
+                    distribution: state.distribution,
                     top_counts: top.into_boxed_slice(),
                 }
             })
@@ -1234,7 +1249,7 @@ impl SnapshotSink {
                         location.document_ordinal
                     )));
                 }
-                tally.close_document(&self.catalog.patterns);
+                tally.close_document(&self.catalog.patterns, &mut self.result_index);
             }
             tally.current = Some(location.document_ordinal);
             tally.documents_scanned += 1;
@@ -1312,6 +1327,7 @@ impl SnapshotSink {
             }
         }
         if let Some(tally) = &mut self.document_tally {
+            tally.tokens += sentence.len() as u64;
             tally.touch(location.document_ordinal, self.scratch.matched());
         }
         self.sections.observe(
@@ -2279,6 +2295,14 @@ mod tests {
                 counts.sort_unstable_by(|a, b| b.cmp(a));
                 let reach = summary.reach(pattern.key).unwrap();
                 assert_eq!(
+                    reach.distribution,
+                    [1..=1, 2..=4, 5..=9, 10..=u64::MAX].map(|range| counts
+                        .iter()
+                        .filter(|count| range.contains(*count))
+                        .count()
+                        as u64)
+                );
+                assert_eq!(
                     reach.documents,
                     counts.len() as u64,
                     "{}: documents reached (derive_compounds={derive_compounds})",
@@ -2297,6 +2321,7 @@ mod tests {
                 summary.reach(never.key).unwrap(),
                 &crate::snapshot::DocumentReach {
                     documents: 0,
+                    distribution: [0; 4],
                     top_counts: Box::default()
                 }
             );
@@ -2344,6 +2369,7 @@ mod tests {
             summary.reach(PatternKey::new(0).unwrap()).unwrap(),
             &crate::snapshot::DocumentReach {
                 documents: 1,
+                distribution: [0, 1, 0, 0],
                 top_counts: Box::from([4])
             }
         );

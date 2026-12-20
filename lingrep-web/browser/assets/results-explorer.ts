@@ -123,23 +123,13 @@ export function pageRangeLabel(
   const scopes = [];
   if (occurrence === "standalone") scopes.push(t("detail.occurrence_scope_standalone"));
   if (occurrence === "chained") scopes.push(t("detail.occurrence_scope_chained"));
-  scopes.push(
-    surface === null
-      ? t("detail.all_surfaces")
-      : t("detail.surface", { name: surface }),
-  );
-  if (section !== undefined) {
-    scopes.push(
-      section === null
-        ? t("detail.all_sections")
-        : t("detail.section", { name: section }),
-    );
-  }
+  if (surface !== null) scopes.push(t("detail.surface", { name: surface }));
+  if (section != null) scopes.push(t("detail.section", { name: section }));
   const trimmed = query.trim();
   if (trimmed !== "") {
     scopes.push(t("detail.query", { query: trimmed }));
   }
-  return `${range} · ${scopes.join(" · ")}`;
+  return [range, ...scopes].join(" · ");
 }
 
 type PageAction = {type: "page-size"; value: number} | {type: "filter" | "previous" | "next"};

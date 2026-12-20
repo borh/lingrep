@@ -290,3 +290,15 @@ test("syntax recovery locates the missing period before a compact capture or com
     assert.doesNotMatch((await first(source)).message, /period/i, source);
   }
 });
+
+test("a split token test flags the attribute once and leaves real bracket errors intact", async () => {
+  const { localSyntaxDiagnostics } = await import("../assets/editor/pattern-editor.js");
+  const source = "と考える := と [lemm=考える].\np := [lemma=猫.";
+  const { tree } = await navigateSource(source);
+  const doc = { length: source.length, sliceString: (a, b) => source.slice(a, b) };
+  const problems = localSyntaxDiagnostics({ tree, view: { state: { doc } } });
+  assert.equal(problems.length, 2, JSON.stringify(problems));
+  assert.equal(source.slice(problems[0].from, problems[0].to), "lemm");
+  assert.match(problems[0].message, /Unknown attribute “lemm”.*“lemma”/);
+  assert.match(problems[1].message, /\]/);
+});

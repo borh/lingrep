@@ -4,18 +4,18 @@ import { runOptionsSummary, matchTotal } from "../assets/app.js";
 
 const translate = (key, params) => (params ? `${key}(${params.n})` : key);
 
-test("the closed run options state the hits kept and each option that changes the run", () => {
-  assert.equal(runOptionsSummary({ retained: "0" }, translate), "editor.all_matches");
+test("the summary only lists changes from the default run", () => {
+  assert.equal(runOptionsSummary({ retained: "0", documentReach: true }, translate), "");
   assert.equal(
-    runOptionsSummary({ retained: "1000", deriveCompounds: false, documentReach: false, overlaps: "catalog" }, translate),
+    runOptionsSummary({ retained: "1000", deriveCompounds: false, documentReach: true, overlaps: "catalog" }, translate),
     "editor.run_options_retained(1000)",
   );
   assert.equal(
-    runOptionsSummary({ retained: "50", deriveCompounds: true, documentReach: true, policyDrops: true, overlaps: "longest" }, translate),
-    "editor.run_options_retained(50) · editor.derive_compounds · editor.document_reach · editor.policy_drops · editor.overlaps_longest",
+    runOptionsSummary({ retained: "50", deriveCompounds: true, documentReach: false, policyDrops: true, overlaps: "longest" }, translate),
+    "editor.run_options_retained(50) · editor.derive_compounds · editor.no_document_reach · editor.policy_drops · editor.overlaps_longest",
   );
   assert.equal(
-    runOptionsSummary({ retained: "50", deriveCompounds: false, documentReach: false, overlaps: "keep" }, translate),
+    runOptionsSummary({ retained: "50", deriveCompounds: false, documentReach: true, overlaps: "keep" }, translate),
     "editor.run_options_retained(50) · editor.overlaps_keep",
   );
 });

@@ -296,13 +296,11 @@ fn states_why_the_section_block_is_empty_when_no_hit_has_a_section() {
     // ...but it carries no ranked list, and no "(no section)" noise.
     assert!(!html.contains("data-ranked-list=\"section\""), "{html}");
     assert!(!html.contains("data-section=\"none\""));
-    // the initial status stays section-less
-    assert!(html.contains("All surfaces"));
-    assert!(!html.contains("all sections"));
+    assert!(!html.contains("data-clear-section-filter"));
 }
 
 #[test]
-fn initial_status_names_both_scopes_when_sections_exist() {
+fn initial_status_shows_only_range_before_filtering() {
     let html = render(vec![hit(0, "α", &["methods"])]);
     assert!(!html.contains("data-variation=\"all\""));
     assert!(!html.contains("data-section=\"all\""));
@@ -312,7 +310,7 @@ fn initial_status_names_both_scopes_when_sections_exist() {
     assert!(html.contains("data-clear-kwic-search"));
     assert!(html.contains("data-kwic-search"));
     assert!(html.contains("class=\"kwic-filter-status\" role=\"status\" aria-live=\"polite\""));
-    assert!(html.contains("All surfaces · All sections"));
+    assert!(html.contains("matches shown</p>"));
     let status_start = html.find("class=\"kwic-filter-status\"").unwrap();
     let status_end = status_start + html[status_start..].find("</p>").unwrap() + "</p>".len();
     let clear_surface = html.find("data-clear-surface-filter").unwrap();

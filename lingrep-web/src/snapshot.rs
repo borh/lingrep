@@ -243,6 +243,8 @@ pub struct UnavailableAttributes {
 pub struct DocumentReach {
     /// Distinct documents with at least one occurrence.
     pub documents: u64,
+    /// Documents with 1, 2–4, 5–9 and 10 or more matches, respectively.
+    pub distribution: [u64; 4],
     /// The largest per-document occurrence counts, descending, at most five.
     pub top_counts: Box<[u64]>,
 }

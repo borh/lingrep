@@ -23,8 +23,16 @@
       button.title = text;
     }
   };
-  const choice = stored();
-  if (choice) root.dataset.theme = choice;
+  function restore() {
+    const choice = stored();
+    if (choice) root.dataset.theme = choice;
+    else delete root.dataset.theme;
+    describe();
+  }
+  restore();
+  window.addEventListener("storage", event => {
+    if (event.key === KEY || event.key === null) restore();
+  });
   document.addEventListener("click", (event) => {
     if (!(event.target instanceof Element) || !event.target.closest("[data-theme-toggle]")) return;
     const next = current() === "dark" ? "light" : "dark";

@@ -1,3 +1,4 @@
+import { positionPassage } from "../passage.js";
 import { documentView } from './pages.js';
 import { readerLabels, serviceURL } from './service.js';
 import {
@@ -41,7 +42,7 @@ export function mountReader(tokenLab: HTMLElement, options: ReaderOptions) {
   const nav=$('.reader-document-nav',readerPanel);
   const links=nav.querySelectorAll<HTMLAnchorElement>('[data-reader-document]');
   const body=$('#document-body',readerPanel);
-  const readerSourceLinks=sourceRow('inspector-source-links');$('#inspect-title').after(readerSourceLinks);
+  const readerSourceLinks=sourceRow('inspector-source-links');$('#inspect-origin').after(readerSourceLinks);
   const externalIcon='<svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true" focusable="false"><path d="M7 1.75h3.25V5M10.25 1.75 5.75 6.25M8.75 7.5v2.25a.5.5 0 0 1-.5.5h-6a.5.5 0 0 1-.5-.5v-6a.5.5 0 0 1 .5-.5H4.5" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/></svg>';
   const externalLink=(href:string,labelHTML:string,title?:string)=>`<a href="${escape(href)}" target="_blank" rel="noopener noreferrer"${title?` title="${escape(title)}"`:''}>${labelHTML}${externalIcon}<span class="visually-hidden">${escape(isJapanese()?'（新しいタブで開く）':' (opens in a new tab)')}</span></a>`;
   const atMatchTitle=()=>isJapanese()?'この用例を強調して開きます':'Opens with this match highlighted';
@@ -137,7 +138,7 @@ export function mountReader(tokenLab: HTMLElement, options: ReaderOptions) {
       readerPanel.show();
       readerPanel.setAttribute('aria-modal','false');
       tokenLab.classList.add('reading');
-      tokenLab.scrollIntoView({block:'start'});
+      readerPanel.scrollIntoView({block:'start'});
     }
     updateReaderNavigation();
     return readDocument();
@@ -179,13 +180,13 @@ export function mountReader(tokenLab: HTMLElement, options: ReaderOptions) {
       parsed.querySelectorAll<HTMLElement>('script,style').forEach(element=>element.remove());
       await localizeFragment(parsed.body,options.getLocale);
       if(signal.aborted)return;
-      const header=parsed.body.querySelector('header');header?.querySelector('h1,h2,h3')?.remove();
-      header?.querySelector('.reading-source')?.remove();
+      parsed.body.querySelector('.reading-heading')?.remove();
       body.replaceChildren(...parsed.body.childNodes);
       if(readerContent&&readerContent.row!==row)renderReaderHeading(row,title);
       readerContent={key,row};
       renderReaderMetadata(row);
       readerStatus.replaceChildren();
+      positionPassage(body,path??"");
       for (const button of body.querySelectorAll<HTMLElement>('[hx-get]')) {
         const href=button.getAttribute('hx-get')!;
         button.removeAttribute('hx-get');

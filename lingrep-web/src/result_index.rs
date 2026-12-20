@@ -136,6 +136,21 @@ impl ResultOccurrence {
     }
 }
 
+#[derive(Clone, Copy, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum WorkOrder {
+    Density,
+    Count,
+    Corpus,
+}
+
+pub(crate) struct RankedWork {
+    pub document: u64,
+    pub matches: u64,
+    pub tokens: u64,
+    pub rows: Vec<ResultOccurrence>,
+}
+
 #[derive(Debug)]
 pub struct ResultPage {
     pub rows: Vec<ResultOccurrence>,
@@ -588,34 +603,51 @@ impl ResultIndex {
         })
     }
 
-    pub(crate) async fn document_samples(
+    pub(crate) async fn ranked_works(
         &self,
         pattern: PatternKey,
-        offset: u64,
+        order: WorkOrder,
+        start: u64,
         limit: usize,
-        per_work: usize,
-    ) -> Result<Vec<(u64, ResultOccurrence)>, ResultIndexError> {
-        // Page the documents first, then seek only the first hits in each one.
-        sqlx::query(
-            "SELECT d.matches, m.payload
-             FROM (SELECT document, first_sequence, matches FROM documents
-                   WHERE pattern = ?1 ORDER BY first_sequence LIMIT ?2 OFFSET ?3) d
-             JOIN matches m ON m.sequence IN (
-                 SELECT sequence FROM matches WHERE pattern = ?1 AND document = d.document
-                 ORDER BY sequence LIMIT ?4
-             )
-             ORDER BY d.first_sequence, m.sequence",
-        )
-        .bind(pattern.index() as i64)
-        .bind(integer(limit as u64)?)
-        .bind(integer(offset)?)
-        .bind(integer(per_work as u64)?)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(database)?
-        .into_iter()
-        .map(|row| Ok((row.get::<i64, _>("matches") as u64, occurrence(row)?)))
-        .collect()
+        per_work: Option<usize>,
+    ) -> Result<Vec<RankedWork>, ResultIndexError> {
+        let end = start.saturating_add(limit as u64);
+        let mut connection = self.pool.acquire().await.map_err(database)?;
+        let docs = sqlx::query_as::<_, (i64, i64, i64, i64)>(
+            "WITH works AS (
+                SELECT document, matches, tokens, first_sequence,
+                    CASE WHEN ?4 THEN 1 ELSE matches END AS units,
+                    CASE WHEN ?5 THEN 1.0 * matches / tokens WHEN ?6 THEN matches END AS score
+                FROM documents JOIN lengths USING(document) WHERE pattern = ?1
+            ), ranked AS (
+                SELECT *, sum(units) OVER (ORDER BY score DESC, first_sequence) - units AS prior FROM works
+            ) SELECT document, matches, tokens, prior FROM ranked
+              WHERE prior < ?2 AND prior + units > ?3 ORDER BY prior")
+            .bind(pattern.index() as i64)
+            .bind(integer(end)?)
+            .bind(integer(start)?)
+            .bind(per_work.is_some())
+            .bind(matches!(order, WorkOrder::Density))
+            .bind(matches!(order, WorkOrder::Count))
+            .fetch_all(&mut *connection)
+            .await
+            .map_err(database)?;
+        let mut works = Vec::with_capacity(docs.len());
+        for (document, matches, tokens, prior) in docs {
+            let skip = start.saturating_sub(prior as u64);
+            let take = per_work.map_or(end - prior as u64 - skip, |n| n as u64);
+            let rows = sqlx::query("SELECT payload FROM matches WHERE pattern=? AND document=? ORDER BY sequence LIMIT ? OFFSET ?")
+                .bind(pattern.index() as i64).bind(document).bind(integer(take)?).bind(integer(skip)?)
+                .fetch_all(&mut *connection).await.map_err(database)?
+                .into_iter().map(occurrence).collect::<Result<_,_>>()?;
+            works.push(RankedWork {
+                document: document as u64,
+                matches: matches as u64,
+                tokens: tokens as u64,
+                rows,
+            });
+        }
+        Ok(works)
     }
 
     pub(crate) async fn documents_at(
@@ -805,6 +837,7 @@ pub(crate) struct ResultIndexWriter {
     runtime: tokio::runtime::Handle,
     sequence: u64,
     buffered: Vec<BufferedRow>,
+    lengths: Vec<(i64, i64)>,
     buffered_bytes: usize,
     publication_attributes: Arc<[AttributeKey]>,
 }
@@ -829,7 +862,7 @@ impl ResultIndexWriter {
             .map_err(database)?;
         runtime.block_on(async {
             set_page_limit(&mut connection, &reservation.space).await?;
-            sqlx::raw_sql("CREATE TABLE matches (sequence INTEGER PRIMARY KEY, pattern INTEGER NOT NULL, document INTEGER NOT NULL, sentence INTEGER NOT NULL, payload BLOB NOT NULL); CREATE INDEX match_pattern_order ON matches(pattern, sequence); CREATE INDEX match_document_order ON matches(pattern, document, sequence); CREATE TABLE documents (pattern INTEGER NOT NULL, document INTEGER NOT NULL, first_sequence INTEGER NOT NULL, first_sentence INTEGER NOT NULL, matches INTEGER NOT NULL, PRIMARY KEY(pattern, document)) WITHOUT ROWID; CREATE INDEX document_order ON documents(pattern, first_sequence); BEGIN IMMEDIATE;").execute(&mut connection).await
+            sqlx::raw_sql("CREATE TABLE matches (sequence INTEGER PRIMARY KEY, pattern INTEGER NOT NULL, document INTEGER NOT NULL, sentence INTEGER NOT NULL, payload BLOB NOT NULL); CREATE INDEX match_pattern_order ON matches(pattern, sequence); CREATE INDEX match_document_order ON matches(pattern, document, sequence); CREATE TABLE documents (pattern INTEGER NOT NULL, document INTEGER NOT NULL, first_sequence INTEGER NOT NULL, first_sentence INTEGER NOT NULL, matches INTEGER NOT NULL, PRIMARY KEY(pattern, document)) WITHOUT ROWID; CREATE INDEX document_order ON documents(pattern, first_sequence); CREATE TABLE lengths (document INTEGER PRIMARY KEY, tokens INTEGER NOT NULL); BEGIN IMMEDIATE;").execute(&mut connection).await
         }).map_err(database)?;
         Ok(Self {
             connection,
@@ -838,6 +871,7 @@ impl ResultIndexWriter {
             runtime,
             sequence: 0,
             buffered: Vec::with_capacity(BUFFER_ROWS),
+            lengths: Vec::new(),
             buffered_bytes: 0,
             publication_attributes,
         })
@@ -901,6 +935,10 @@ impl ResultIndexWriter {
         Ok(())
     }
 
+    pub(crate) fn record_length(&mut self, document: u64, tokens: u64) {
+        self.lengths.push((document as i64, tokens as i64));
+    }
+
     fn flush(&mut self) -> Result<(), ResultIndexError> {
         if self.buffered.is_empty() {
             return Ok(());
@@ -938,6 +976,21 @@ impl ResultIndexWriter {
                     (2 * bytes) as u64,
                 )
                 .await?;
+                if !self.lengths.is_empty() {
+                    let mut lengths =
+                        QueryBuilder::<Sqlite>::new("INSERT INTO lengths (document,tokens) ");
+                    lengths.push_values(
+                        self.lengths.drain(..),
+                        |mut values, (document, tokens)| {
+                            values.push_bind(document).push_bind(tokens);
+                        },
+                    );
+                    lengths
+                        .build()
+                        .persistent(false)
+                        .execute(&mut self.connection)
+                        .await?;
+                }
                 matches
                     .build()
                     .persistent(false)
@@ -1324,6 +1377,9 @@ mod tests {
     async fn samples_match_scoped_pages_in_first_occurrence_order() {
         let index = tokio::task::spawn_blocking(|| {
             let mut writer = ResultIndexWriter::new(Arc::from([]), &test_budget()).unwrap();
+            for doc in [9, 2, 7, 5, 4, 3, 1] {
+                writer.record_length(doc, 10);
+            }
             for (sentence, doc) in [9, 2, 9, 7, 9, 2, 5, 9, 4, 3, 1].into_iter().enumerate() {
                 writer.append(doc, &reference(sentence as u64, 0)).unwrap();
                 if sentence % 2 == 0 {
@@ -1347,9 +1403,12 @@ mod tests {
                 }
                 assert_eq!(
                     index
-                        .document_samples(key, offset, 5, per_work)
+                        .ranked_works(key, WorkOrder::Corpus, offset, 5, Some(per_work))
                         .await
-                        .unwrap(),
+                        .unwrap()
+                        .into_iter()
+                        .flat_map(|work| work.rows.into_iter().map(move |row| (work.matches, row)))
+                        .collect::<Vec<_>>(),
                     expected
                 );
             }

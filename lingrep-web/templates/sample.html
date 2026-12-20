@@ -4,7 +4,6 @@
 {% block head %}{% include "partials/pattern_editor_assets.html" %}{% endblock %}
 {% block content %}
 <h1><span data-i18n="sample.title">Sample debugger</span></h1>
-<p class="muted sample-blurb" data-i18n="sample.blurb">Test a pattern on pasted text or on a sentence from a corpus.</p>
 
 {# The pattern box lives INSIDE this form and carries its own draft, keyed by
    its own id: the corpus search's editor is not shared with a sample run. #}
@@ -41,11 +40,11 @@
         <input type="hidden" name="revision" value="{{ revision }}">
         {% endif %}
         <p class="sample-opened muted" data-corpus-sentence-note><span data-i18n="sample.opened_stored" data-i18n-args='{"ordinal": {{ sentence.ordinal }}}'>Corpus sentence {{ sentence.ordinal }}. Automatic uses its stored analysis until you edit the text.</span> <code>{{ sentence.corpus }}</code></p>
-        <textarea id="sample-text" class="sample-input" name="sample" rows="5" lang="{{ sentence.lang }}"
+        <textarea id="sample-text" class="sample-input" name="sample" rows="3" lang="{{ sentence.lang }}"
                   placeholder="猫が走る。">{{ sentence.text }}</textarea>
         {% when None %}
         {% if opened_unavailable %}<p class="alert" data-i18n="sample.stored_unavailable">This corpus sentence could not be read. Refresh the page or choose a live analyzer.</p>{% endif %}
-        <textarea id="sample-text" class="sample-input" name="sample" rows="5" lang="ja"
+        <textarea id="sample-text" class="sample-input" name="sample" rows="3" lang="ja"
                   placeholder="猫が走る。">この結果は重要であると考えられる。
 さらなる検証が必要であると思われる。
 その可能性が高いと言えるのではないだろうか。</textarea>
@@ -62,8 +61,8 @@
           </select>
         </label>
         {% endif %}
-        <button type="submit" class="btn btn-secondary btn-compact"><span data-i18n="sample.run">Run on sample</span></button>
-        <span class="sample-run-hint muted"><span data-i18n="sample.run_hint">Runs as you type.</span> <kbd>Ctrl</kbd>+<kbd>Enter</kbd></span>
+        <button type="submit" class="btn btn-secondary btn-compact" aria-keyshortcuts="Control+Enter" data-i18n-title="sample.run_hint"><span data-i18n="sample.run">Run on sample</span></button>
+        <span class="muted"><kbd>Ctrl</kbd>+<kbd>Enter</kbd></span>
         <span class="sample-status" role="status" aria-live="polite" data-sample-status></span>
       </div>
     </form>

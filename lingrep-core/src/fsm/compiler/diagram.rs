@@ -601,12 +601,13 @@ impl<'a> Layout<'a> {
                     return self.leaf("repeat 0 (skip operand)", width);
                 }
                 let inner = self.render(body, width.saturating_sub(8))?;
-                let bounds = match max {
-                    Some(max) if max == min => min.to_string(),
-                    Some(max) => format!("{min}..{max}"),
-                    None => format!("{min}..unbounded"),
+                let label = match max {
+                    Some(1) if *min == 0 => "optional".to_owned(),
+                    Some(max) if max == min => format!("repeat {min}"),
+                    Some(max) => format!("repeat {min}..{max}"),
+                    None => format!("repeat {min}..unbounded"),
                 };
-                let label = self.label(&format!("repeat {bounds}"), width.saturating_sub(8));
+                let label = self.label(&label, width.saturating_sub(8));
                 let framed = frame(inner, &label)?;
                 let optional = *min == 0;
                 let repeating = max.is_none_or(|max| max > 1);
@@ -840,21 +841,24 @@ impl PatternDiagram {
         self.render_svg_with_style(width, SvgStyle::Standalone)
     }
 
-    /// [`Self::render_svg`] without its stylesheet, for a page that styles
-    /// `.pattern-fsm-svg` itself.
+    /// Recognition flow for an editor that supplies the heading and stylesheet.
     pub fn render_embedded_svg(&self, width: usize) -> Result<String, DiagramError> {
         self.render_svg_with_style(width, SvgStyle::Embedded)
     }
 
     fn render_svg_with_style(&self, width: usize, style: SvgStyle) -> Result<String, DiagramError> {
         let (drawings, mut notes) = self.layout(width)?;
-        notes.extend(self.publication_note.map(str::to_owned));
+        let heading = if matches!(style, SvgStyle::Standalone) {
+            notes.extend(self.publication_note.map(str::to_owned));
+            wrap(&self.name, width)
+        } else {
+            Vec::new()
+        };
         let note_lines = notes
             .iter()
             .flat_map(|note| wrap_note(note, width))
             .collect::<Vec<_>>();
-        let heading = wrap(&self.name, width);
-        let height = 4
+        let height = 2
             + heading.len()
             + drawings
                 .iter()
@@ -879,7 +883,7 @@ impl PatternDiagram {
         for (i, line) in heading.iter().enumerate() {
             append(&mut output, &svg_text(1, i + 1, line))?;
         }
-        let mut offset_y = heading.len() + 2;
+        let mut offset_y = heading.len() + 1;
         for (i, drawing) in drawings.iter().enumerate() {
             if i > 0 {
                 append(&mut output, &svg_text(1, offset_y, &format!("[D{i}]")))?;
@@ -1180,6 +1184,9 @@ mod tests {
             let diagram = catalog(&format!("fragment p := [text=a]{quantifier}."))
                 .diagram("p", false)
                 .unwrap();
+            let svg = diagram.render_embedded_svg(80).unwrap();
+            assert!(!svg.contains(">p</text>"));
+            assert_eq!(svg.contains(">optional</text>"), quantifier == "?");
             let (drawings, _) = diagram.layout(80).unwrap();
             let drawing = &drawings[0];
             let (x, y, width, height) = drawing

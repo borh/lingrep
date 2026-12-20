@@ -490,7 +490,7 @@ async fn header(
         metadata_omitted: false,
         paragraph_query: String::new(),
         paragraph_choices: Vec::new(),
-        paragraph_missing: false,
+        paragraph_missing: ranges.paragraphs.is_empty(),
         sentences: Vec::new(),
         previous: None,
         next: None,
@@ -533,8 +533,8 @@ async fn load_page(
                 paragraph.sentences.clone()
             }
             (None, []) => {
-                page.paragraph_missing = true;
-                sentence..sentence + 1
+                sentence.saturating_sub(2).max(ranges.document.start)
+                    ..sentence.saturating_add(3).min(ranges.document.end)
             }
             (None, paragraphs) => {
                 page.paragraph_choices = paragraphs
@@ -549,9 +549,19 @@ async fn load_page(
             }
         }
     };
-    let Some(ordinals) = reading::page_ordinals(range.clone(), sentence, query) else {
+    let Some(mut ordinals) = reading::page_ordinals(range.clone(), sentence, query) else {
         return Ok(None);
     };
+    // Admit the hit first so a long preceding sentence cannot push it out of the byte budget.
+    if query.start.is_none() && query.before.is_none() {
+        ordinals.sort_by_key(|n| n.abs_diff(sentence));
+    } else if query.overlap {
+        let edge = query.before.or_else(|| query.start?.checked_sub(1));
+        if let Some(edge) = edge.filter(|n| range.contains(n)) {
+            ordinals.insert(1, edge);
+            ordinals.truncate(reading::MAX_READING_SENTENCES);
+        }
+    }
     let admissions = ordinal_admissions(opening, &ordinals).await?;
     for (ordinal, admitted) in ordinals.into_iter().zip(admissions) {
         let analysis = if !admitted && !query.show_excluded {
@@ -687,9 +697,7 @@ async fn load_page(
             break;
         }
     }
-    if query.before.is_some() {
-        page.sentences.reverse();
-    }
+    page.sentences.sort_by_key(|row| row.ordinal);
     let mut previous_sections = None;
     for sentence in &mut page.sentences {
         if previous_sections.as_ref() == Some(&sentence.sections) {

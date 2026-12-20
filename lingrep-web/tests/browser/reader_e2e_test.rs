@@ -585,7 +585,7 @@ async fn a_line_opens_its_document_and_returning_restores_the_lines() -> WebDriv
         .clone();
     assert_eq!(
         run,
-        json!({"runs": 1, "sentences": 4, "headings": 0, "rendered": false})
+        json!({"runs": 1, "sentences": 6, "headings": 0, "rendered": false})
     );
 
     let debug_links = driver
@@ -597,7 +597,7 @@ async fn a_line_opens_its_document_and_returning_restores_the_lines() -> WebDriv
         )
         .await?
         .convert::<Vec<[String; 4]>>()?;
-    assert_eq!(debug_links.len(), 4);
+    assert_eq!(debug_links.len(), 6);
     assert!(debug_links.iter().all(|[route, corpus, ordinal, row]| {
         route == "sample" && corpus == "plain" && ordinal == row
     }));
@@ -687,7 +687,16 @@ const WORKBENCH: &str = "const p = document.querySelector('#corpus-pattern'), k 
 
 async fn follow_analysis_tools(driver: &WebDriver) -> WebDriverResult<serde_json::Value> {
     let original = driver.window().await?;
-    driver.find(By::Css("#incumbent")).await?.click().await?;
+    let link = driver
+        .find(By::Css("nav.routes a[data-t=incumbentNav]"))
+        .await?;
+    driver
+        .action_chain()
+        .key_down(crate::MOD)
+        .click_element(&link)
+        .key_up(crate::MOD)
+        .perform()
+        .await?;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     let tab = loop {
         if let Some(tab) = driver
@@ -748,21 +757,17 @@ async fn analysis_tools_open_the_workbench_on_the_pattern_being_read() -> WebDri
         driver.find(By::Css("nav.routes a[href=help]")).await?.click().await?;
         wait_for(&driver, "return !!document.querySelector('#site-help[open] #help-pages')", "in-page help").await?;
         driver.find(By::Css("#site-help button")).await?.click().await?;
-        driver.find(By::Css(".boundary summary")).await?.click().await?;
+        assert_eq!(driver.find_all(By::Css("a[data-t=incumbentNav]")).await?.len(), 1);
         assert_eq!(
             follow_analysis_tools(&driver).await?,
             json!({"pattern": edited, "corpus": "plain", "compounds": false})
         );
         wait_for(
             &driver,
-            "return document.querySelector('#incumbent').href.includes('/sub/workbench?v=1&')",
+            "return document.querySelector('nav.routes a[data-t=incumbentNav]').href.includes('/sub/workbench?v=1&')",
             "the minted link",
         )
         .await?;
-        assert_eq!(
-            driver.find(By::Css("nav.routes a[data-t=incumbentNav]")).await?.attr("href").await?,
-            driver.find(By::Id("incumbent")).await?.attr("href").await?
-        );
         assert_eq!(
             follow_analysis_tools(&driver).await?,
             json!({"pattern": edited, "corpus": "plain", "compounds": false})
@@ -779,15 +784,15 @@ async fn analysis_tools_open_the_workbench_on_the_pattern_being_read() -> WebDri
             const source = document.querySelector('#source');
             source.value = 'bird := [text=鳥].';
             source.dispatchEvent(new Event('input', {bubbles:true}));
-            window.links = [...document.querySelectorAll('a[data-t=incumbentNav]')];
-            window.pendingLinks = links.map(a => a.getAttribute('href'));
+            window.analysisLink = document.querySelector('nav.routes a[data-t=incumbentNav]');
+            window.pendingLink = analysisLink.getAttribute('href');
         "#, Vec::new()).await?;
         let hrefs = wait_for(
             &driver,
-            "return window.failedLink && [pendingLinks, links.map(a => a.getAttribute('href'))]",
+            "return window.failedLink && [pendingLink, analysisLink.getAttribute('href')]",
             "the failed replacement permalink",
         ).await?;
-        assert_eq!(hrefs, json!([[null,null],[null,null]]));
+        assert_eq!(hrefs, json!([null,null]));
         assert_eq!(
             follow_analysis_tools(&driver).await?,
             json!({"pattern": "bird := [text=鳥].", "corpus": "plain", "compounds": false})

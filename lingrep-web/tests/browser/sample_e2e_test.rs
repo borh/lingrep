@@ -373,6 +373,8 @@ async fn the_theme_switch_overrides_the_system_theme_and_is_kept_across_pages()
         let dark = json!(["dark", "dark", "rgb(21, 23, 27)", "Switch to light theme"]);
         observed(&driver, theme, dark.clone(), "the chosen theme").await?;
         // The question page is a separate document with its own scripts.
+        let sample = driver.window().await?;
+        driver.switch_to_window(driver.new_tab().await?).await?;
         driver.goto(served.base.trim_end_matches("sample")).await?;
         wait_for(
             &driver,
@@ -380,7 +382,20 @@ async fn the_theme_switch_overrides_the_system_theme_and_is_kept_across_pages()
             "the question page's header",
         )
         .await?;
-        observed(&driver, theme, dark, "the same choice on the question page").await
+        observed(&driver, theme, dark, "the same choice on the question page").await?;
+        driver
+            .find(By::Css("[data-theme-toggle]"))
+            .await?
+            .click()
+            .await?;
+        driver.switch_to_window(sample).await?;
+        wait_for(
+            &driver,
+            "return document.documentElement.dataset.theme === 'light'",
+            "the choice applied to the open sample tab",
+        )
+        .await?;
+        Ok(())
     }
     .await;
     driver.quit().await?;
@@ -1350,7 +1365,7 @@ async fn command_summaries_keep_kwic_wide_and_cluster_controls_preserve_focus()
         wait_for(&driver, "return !!document.querySelector('.kwic-row') && !!document.querySelector('[data-cli-command]')", "the concordance and its command summary").await?;
         driver.find(By::Css(".kwic-row")).await?.click().await?;
         wait_for(&driver, "return !!document.querySelector('.kwic-inspector-row .hit-detail')", "inline details beside the editor").await?;
-        driver.find(By::Css("[data-editor-fold]")).await?.click().await?;
+        driver.find(By::Css("[data-pane=editor]")).await?.click().await?;
         wait_for(&driver, "return !!document.querySelector('#inspector-dock:not([hidden]) .hit-detail')", "selection survives folding").await?;
         let inspector = driver.execute("const d = document.querySelector('.detail-panel').getBoundingClientRect(); const i = document.querySelector('#inspector-dock').getBoundingClientRect(); return [d.width, i.left >= d.right - 1];", vec![]).await?.json().clone();
         assert!(inspector[0].as_f64().unwrap() > 400.0, "{inspector}");

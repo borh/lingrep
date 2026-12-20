@@ -1286,6 +1286,8 @@ export function localSyntaxMessage(errorText: string, preceding = "[") {
   const inTest = "[&|!(".includes(preceding || " ") || /^\s*[&|!(]/.test(errorText);
   const name = inTest && /^[\s&|!(]*([A-Za-z_][A-Za-z0-9_]*)\s*(?:!?[=~]|\s(?:not\s+)?in\b)/.exec(errorText)?.[1];
   if (!name || PORTABLE_ATTRIBUTES.includes(name)) return { key: "editor.diag_syntax_local", args: null };
+  const suggestions = name.length >= 2 ? PORTABLE_ATTRIBUTES.filter(key => key.startsWith(name)) : [];
+  if (suggestions.length === 1) return { key: "editor.diag_attribute_suggestion", args: { name, suggestion: suggestions[0] } };
   return {
     key: name === "orth" || name === "form" ? "editor.diag_unknown_attribute_written" : "editor.diag_unknown_attribute",
     args: { name, portable: PORTABLE_ATTRIBUTES.join(", ") },
@@ -1298,7 +1300,7 @@ const CLOSERS: Record<string, string> = { "[": "]", "(": ")", "{": "}" };
  * Returns the innermost unclosed bracket in `text`, or null. Skips brackets
  * in strings, regex operands, and comments.
  */
-export function unclosedBracket(text: string) {
+export function unclosedBracket(text: string, pairs?: Map<number, number>) {
   const open = [];
   for (let index = 0; index < text.length; index += 1) {
     const char = text[index];
@@ -1312,7 +1314,8 @@ export function unclosedBracket(text: string) {
     } else if (char in CLOSERS) {
       open.push({ open: char, close: CLOSERS[char], index });
     } else if (open.length && char === open[open.length - 1].close) {
-      open.pop();
+      const opener = open.pop()!;
+      pairs?.set(opener.index, index);
     }
   }
   return open.pop() ?? null;
@@ -1391,8 +1394,11 @@ function missingPeriodAfter(node: SyntaxNode) {
 export function localSyntaxDiagnostics(state: Editor): Lint[] {
   const tree = state.tree;
   if (!tree || !tree.rootNode.hasError) return [];
-  const docLength = state.view.state.doc.length;
+  const doc = state.view.state.doc;
+  const docLength = doc.length;
   const diagnostics: Lint[] = [];
+  const recoveredClosers = new Set<number>();
+  let pairs: Map<number, number> | undefined;
   const cursor = tree.walk();
   const visit = () => {
     do {
@@ -1405,14 +1411,39 @@ export function localSyntaxDiagnostics(state: Editor): Lint[] {
             message: missingToken("."), source: "pattern (local)" });
           continue;
         }
-        const unclosed = cursor.nodeIsMissing ? null : unclosedBracket(node.text);
-        const start = node.startIndex + (unclosed?.index ?? 0);
-        const end = unclosed ? start + 1 : Math.max(start + 1, node.endIndex);
+        if (recoveredClosers.has(node.startIndex) && node.text === "]") continue;
+        let unclosed = cursor.nodeIsMissing ? null : unclosedBracket(node.text);
+        let start = node.startIndex + (unclosed?.index ?? 0);
+        let end = unclosed ? start + 1 : Math.max(start + 1, node.endIndex);
+        let text = node.text;
+        // Recovery can split a single test into "[key=", a bare word and "]".
+        if (unclosed) {
+          if (!pairs) {
+            pairs = new Map();
+            unclosedBracket(doc.sliceString(0, docLength), pairs);
+          }
+          const close = pairs.get(start);
+          if (close !== undefined) {
+            if (unclosed.open === "[") {
+              start += 1;
+              text = doc.sliceString(start, close);
+              end = close;
+              recoveredClosers.add(close);
+            }
+            unclosed = null;
+          }
+        }
+        const preceding = doc.sliceString(Math.max(0, start - 64), start).trimEnd().slice(-1);
+        const { key, args } = localSyntaxMessage(text, preceding);
+        if (!unclosed && !cursor.nodeIsMissing && args?.name) {
+          start += text.indexOf(args.name);
+          end = start + args.name.length;
+        }
         diagnostics.push({
           from: Math.min(start, docLength),
           to: Math.min(end, docLength),
           severity: "error",
-          message: unclosed ? t("editor.diag_unclosed", unclosed) : cursor.nodeIsMissing ? missingToken(node.type) : (({ key, args }) => t(key, args))(localSyntaxMessage(node.text, state.view.state.doc.sliceString(Math.max(0, start - 64), start).trimEnd().slice(-1))),
+          message: unclosed ? t("editor.diag_unclosed", unclosed) : cursor.nodeIsMissing ? missingToken(node.type) : t(key, args),
           source: "pattern (local)",
         });
         continue; // do not descend into error subtrees

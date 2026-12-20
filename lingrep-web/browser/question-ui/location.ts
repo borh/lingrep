@@ -2,9 +2,10 @@ import { overlapOverride, textOf, validVectorDigest } from './model.js';
 import { addressLimit, questionAnswer, QueryDraft, type QueryRecipe } from './query.js';
 import type { RunSnapshot, SavedQuestion, Token } from './model.js';
 import { questionSettings, scopeClause } from './document.js';
+export type WorkOrder = 'density'|'count'|'corpus';
 export type ResultLayout = 'works' | 'kwic';
 export type ConcordanceOrder = 'original' | 'left' | 'match' | 'right';
-export interface ConcordanceLocation { readonly kind: 'concordance'; readonly sort?: ConcordanceOrder; readonly layout?: ResultLayout; readonly workOverview?: boolean; readonly workContext?: number; readonly scopeDocument?: number|null; readonly returnAfter?:number; readonly pattern: string; readonly document: number | null; readonly after: number; readonly filter: string; }
+export interface ConcordanceLocation { readonly kind: 'concordance'; readonly sort?: ConcordanceOrder; readonly layout?: ResultLayout; readonly workOrder?:WorkOrder; readonly workOverview?: boolean; readonly workContext?: number; readonly scopeDocument?: number|null; readonly returnAfter?:number; readonly pattern: string; readonly document: number | null; readonly after: number; readonly filter: string; }
 interface HitCoordinates { readonly pattern:string; readonly document:number; readonly sequence:number|null; }
 export interface ExampleLocation extends HitCoordinates { readonly kind:'example'; readonly returnTo:ConcordanceLocation; }
 export interface ReaderLocation extends HitCoordinates { readonly kind:'reader'; readonly returnTo:ConcordanceLocation|ExampleLocation; }
@@ -14,7 +15,7 @@ export const defaultView = (): ConcordanceLocation => ({kind:'concordance',scope
 const record = (value: unknown): value is Record<string,unknown> => typeof value==='object'&&value!==null&&!Array.isArray(value);
 const ordinal = (value: unknown): value is number => typeof value==='number'&&Number.isSafeInteger(value)&&value>=0;
 function concordance(value: unknown): value is ConcordanceLocation {
-  return record(value)&&value.kind==='concordance'&&(value.sort===undefined||value.sort==='original'||value.sort==='left'||value.sort==='match'||value.sort==='right')&&(value.layout===undefined||value.layout==='works'||value.layout==='kwic')&&(value.workOverview===undefined||typeof value.workOverview==='boolean')&&(value.workContext===undefined||ordinal(value.workContext)&&value.workContext<=24)&&typeof value.pattern==='string'&&(value.document===null||ordinal(value.document))&&typeof value.after==='number'&&Number.isSafeInteger(value.after)&&value.after>=-1&&typeof value.filter==='string'&&(value.scopeDocument==null||ordinal(value.scopeDocument))&&(value.returnAfter==null||typeof value.returnAfter==='number'&&Number.isSafeInteger(value.returnAfter)&&value.returnAfter>=-1);
+  return record(value)&&value.kind==='concordance'&&(value.sort===undefined||value.sort==='original'||value.sort==='left'||value.sort==='match'||value.sort==='right')&&(value.layout===undefined||value.layout==='works'||value.layout==='kwic')&&(value.workOrder===undefined||value.workOrder==='density'||value.workOrder==='count'||value.workOrder==='corpus')&&(value.workOverview===undefined||typeof value.workOverview==='boolean')&&(value.workContext===undefined||ordinal(value.workContext)&&value.workContext<=24)&&typeof value.pattern==='string'&&(value.document===null||ordinal(value.document))&&typeof value.after==='number'&&Number.isSafeInteger(value.after)&&value.after>=-1&&typeof value.filter==='string'&&(value.scopeDocument==null||ordinal(value.scopeDocument))&&(value.returnAfter==null||typeof value.returnAfter==='number'&&Number.isSafeInteger(value.returnAfter)&&value.returnAfter>=-1);
 }
 export function parseView(text: string | null): ViewLocation {
   return text ? readView(JSON.parse(text)) : defaultView();
@@ -38,8 +39,8 @@ export function restoredView(current: RunSnapshot, evidence: RunSnapshot | null,
 }
 
 export type WorkPosition =
-  | {readonly kind: 'works'; readonly after: number}
-  | {readonly kind: 'overview'; readonly offset: number};
+  | {readonly kind: 'works'; readonly order?:WorkOrder; readonly after: number}
+  | {readonly kind: 'overview'; readonly order?:WorkOrder; readonly offset: number};
 
 export type ResultPosition = WorkPosition
   | {readonly kind: 'sequence'; readonly after: number}
@@ -54,17 +55,17 @@ export function resolvePosition(target: ViewLocation, preferred: ResultLayout, e
   let position: ResultPosition;
   if (sort && !entry) position = {kind:'sorted', order:sort, offset:Math.max(0, after)};
   else if (layout === 'kwic') position = {kind:'sequence', after};
-  else if (context.workOverview) position = {kind:'overview', offset:Math.max(0, after)};
-  else position = {kind:'works', after};
+  else if (context.workOverview) position = {kind:'overview', offset:Math.max(0, after), ...(context.workOrder?{order:context.workOrder}:{})};
+  else position = {kind:'works', after, ...(context.workOrder?{order:context.workOrder}:{})};
   return {context, layout, position};
 }
 
-export function positionFields(position: ResultPosition): Pick<ConcordanceLocation, 'layout'|'after'|'sort'|'workOverview'> {
+export function positionFields(position: ResultPosition): Pick<ConcordanceLocation, 'layout'|'after'|'sort'|'workOverview'|'workOrder'> {
   switch (position.kind) {
     case 'sequence': return {layout:'kwic', after:position.after};
     case 'sorted': return {layout:'kwic', sort:position.order, after:position.offset};
-    case 'works': return {layout:'works', after:position.after};
-    case 'overview': return {layout:'works', workOverview:true, after:position.offset};
+    case 'works': return {layout:'works', workOrder:position.order, after:position.after};
+    case 'overview': return {layout:'works', workOrder:position.order, workOverview:true, after:position.offset};
   }
 }
 

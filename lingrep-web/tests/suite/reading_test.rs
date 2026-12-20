@@ -353,13 +353,22 @@ async fn paragraph_and_document_context_preserve_text_boundaries_and_match_count
 }
 
 #[tokio::test]
-async fn missing_paragraphs_show_the_match_and_nested_paragraphs_require_a_choice() {
-    let missing = fixture(vec!["HIT".into()], vec![]).await;
+async fn missing_paragraphs_show_nearby_sentences_and_nested_paragraphs_require_a_choice() {
+    let mut words = vec!["word".to_owned(); 31];
+    words[15] = "HIT".into();
+    let missing = fixture(words, vec![]).await;
     let html = get(&missing, "paragraph").await.1;
-    assert!(html.contains("data-reading-unavailable"));
-    assert_eq!(ordinals(&html), [0]);
+    assert!(html.contains("reading.context"));
+    assert_eq!(ordinals(&html), [13, 14, 15, 16, 17]);
     assert!(html.contains("<mark>HIT</mark>"));
-    assert_eq!(ordinals(&get(&missing, "document").await.1), [0]);
+    assert_eq!(
+        ordinals(&get(&missing, "document").await.1),
+        (5..25).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        ordinals(&get(&missing, "document?before=5&overlap=true").await.1),
+        (0..=5).collect::<Vec<_>>()
+    );
     let multiple = fixture(
         vec!["HIT".into(), "SECOND".into(), "THIRD".into()],
         vec![0..3, 0..2],

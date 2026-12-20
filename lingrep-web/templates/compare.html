@@ -11,8 +11,8 @@
   <header class="table-views"><h1 data-i18n="nav.compare">Compare</h1>
     <a data-table-question>KWIC</a>
     <a data-table-switch data-i18n="nav.frequencies">Frequencies</a>
+    {% call macros::corpus_line("", "", true) %}{% endcall %}
   </header>
-  {% call macros::corpus_line("", "", true) %}{% endcall %}
   <p class="comparison-note" data-overlaps-note hidden data-i18n="views.overlaps_catalog">Overlapping matches follow the catalog's policy.</p>
   <div class="fq-head">
     <p class="fq-sentence" data-cmp-sentence></p>

@@ -5,7 +5,7 @@ expression: "diagram.render_text(width, false).unwrap()"
 p
   ┌─────────▶────────┐
   │                  │
-  │ ┌─repeat 0..1──┐ │
+  │ ┌─optional─────┐ │
   │ │              │ │
   │ │ ┌──────────┐ │ │   ┌──────────┐
 ●─┴─┼─┤ [text=a] ├─┼─┴──▶┤ [text=b] ├─◎

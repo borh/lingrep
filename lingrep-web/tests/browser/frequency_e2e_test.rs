@@ -2923,6 +2923,12 @@ async fn a_phone_width_table_keeps_each_header_over_its_own_values() -> WebDrive
             (format!("{}#pattern=noun", served.base), false),
         ] {
             open(&driver, &address, ROWS).await?;
+            assert!(driver.execute(r#"
+                const catalog = document.querySelector("[data-fq-sentence] select[data-b=catalog]");
+                catalog.add(new Option("long_catalog_name".repeat(6), "long"));
+                catalog.value = "long";
+                return catalog.getBoundingClientRect().right <= document.documentElement.clientWidth;
+            "#, Vec::new()).await?.json() == true, "{locale} catalog exceeds viewport");
             let subset_head = format!("return [...document.querySelectorAll('table.freq thead th')].some((h) => h.textContent === '{subset_share}')");
             if subset {
                 wait_for(&driver, &subset_head, "the subset column").await?;
@@ -3859,16 +3865,25 @@ async fn by_work_wraps_overlapping_hits_and_preserves_inspection_across_views()
             &format!("return document.querySelectorAll('{rows}').length === 80"),
             "the first page of dense results",
         ).await?;
+        let toggle = driver.find(By::Css("[data-theme-toggle]")).await?;
+        let color = "return getComputedStyle(document.querySelector('.work-sample-list')).color";
+        let before = driver.execute(color, Vec::new()).await?.json().clone();
+        toggle.click().await?;
+        assert_ne!(driver.execute(color, Vec::new()).await?.json(), &before);
+        toggle.click().await?;
+        assert_eq!(driver.find(By::Css(".document-match-count")).await?.text().await?, "2");
         let first_work = driver.execute(
             "const flow = document.querySelector('.work-excerpts'); \
              const hits = [...flow.querySelectorAll('a.kwic-row mark')]; \
-             return {matches: hits.map(hit => hit.textContent), \
+             const bins = document.querySelectorAll('.work-dispersion .work-bin'); \
+             return {bins: bins.length, matches: hits.map(hit => hit.textContent), \
                      sameLine: hits[0].getBoundingClientRect().top === hits[1].getBoundingClientRect().top, \
                      sharedContext: (flow.textContent.match(/が/g) || []).length, \
                      location: flow.querySelector('.work-position').textContent.trim().replace(/\u{00a0}/g, ' '), \
                      labels: hits.map(hit => hit.closest('a').getAttribute('aria-label'))}",
             Vec::new(),
         ).await?.json().clone();
+        assert_eq!(first_work["bins"], 4, "{first_work}");
         assert_eq!(first_work["matches"], json!(["猫", "本"]), "{first_work}");
         assert_eq!(first_work["sameLine"], true, "{first_work}");
         assert_eq!(first_work["sharedContext"], 1, "{first_work}");
@@ -3887,6 +3902,17 @@ async fn by_work_wraps_overlapping_hits_and_preserves_inspection_across_views()
             "the line count is hidden in By work",
         ).await?;
 
+        let context = driver.find(By::Css("[data-work-context]")).await?;
+        driver.action_chain().click_and_hold_element(&context).move_by_offset(-40, 0).release().perform().await?;
+        observed(
+            &driver,
+            "return [document.querySelector('[data-work-context]').value, \
+                     document.querySelector('.work-excerpts').textContent.includes('が'), \
+                     JSON.parse(new URLSearchParams(location.hash.slice(1)).get('view')).workContext]",
+            json!(["0", false, 0]),
+            "dragging context updates the excerpt and address",
+        ).await?;
+        driver.action_chain().click_and_hold_element(&context).move_by_offset(32, 0).release().perform().await?;
         let hits = driver.find_all(By::Css(rows)).await?;
         let sequence = hits[1].attr("data-sequence").await?;
         driver.execute(
@@ -3917,6 +3943,21 @@ async fn by_work_wraps_overlapping_hits_and_preserves_inspection_across_views()
             json!(true),
             "the work title is visible and inline results fit the phone viewport",
         ).await?;
+        observed(
+            &driver,
+            r#"const next = document.querySelector('[data-example-step="1"]');
+               const position = () => next.getBoundingClientRect();
+               const before = position();
+               const extra = document.createTextNode('長い文。'.repeat(50));
+               document.querySelector('#focused-sentence').append(extra);
+               const after = position();
+               extra.remove();
+               const close = document.querySelector('#close-token').getBoundingClientRect();
+               return [next.getAttribute('aria-label'), before.x === after.x && before.y === after.y,
+                       close.right >= document.querySelector('#token-lab').getBoundingClientRect().right - 16 && before.right <= close.left && before.top < close.bottom && before.bottom > close.top]"#,
+            json!(["Next match", true, true]),
+            "match navigation stays beside Close match when the sentence wraps",
+        ).await?;
         select_question_kwic(&driver).await?;
         let selected = ".kwic-list:not(.work-sample-list) > .kwic-row[aria-expanded=true]";
         wait_for(
@@ -3933,6 +3974,16 @@ async fn by_work_wraps_overlapping_hits_and_preserves_inspection_across_views()
             "the selected match after returning to By work",
         ).await?;
         assert_eq!(driver.find(By::Css(selected)).await?.attr("data-sequence").await?, sequence);
+        for layout in ["By document", "KWIC"] {
+            if layout == "KWIC" {
+                select_question_kwic(&driver).await?;
+                wait_for(&driver, "return !!document.querySelector('.kwic-list:not(.work-sample-list) .kwic-row')", "KWIC rows").await?;
+                driver.find(By::Css(".kwic-list .kwic-row")).await?.click().await?;
+            }
+            wait_for(&driver, "return !document.querySelector('#token-lab').hidden && !!document.querySelector('.kwic-row[aria-expanded=true]')", layout).await?;
+            driver.find(By::Css(".kwic-row[aria-expanded=true]")).await?.click().await?;
+            wait_for(&driver, "return document.querySelector('#token-lab').hidden && !document.querySelector('.kwic-row[aria-expanded=true]')", "second activation closes the match").await?;
+        }
         assert_no_page_errors(&driver).await
     }.await;
     driver.quit().await?;
@@ -3948,16 +3999,20 @@ async fn by_work_pages_matching_examples_and_offers_one_per_work() -> WebDriverR
     let result: WebDriverResult<()> = async {
         driver.goto(limited_question(&served.base, ENTRY_CATALOG, true)).await?;
         open_by_work(&driver).await?;
+        for (order, sequences) in [("count","20,5"),("corpus","0,2"),("density","0,18")] {
+            driver.execute("const order=document.querySelector('[data-work-order]'); order.value=arguments[0]; order.dispatchEvent(new Event('change'));",vec![json!(order)]).await?;
+            wait_for(&driver,&format!("return [...document.querySelectorAll('.work-excerpts')].slice(0,2).map(x=>x.querySelector('.kwic-row').dataset.sequence).join(',') === '{sequences}'"),order).await?;
+        }
         let first_page = "const hits = document.querySelectorAll('.work-sample-list .kwic-row'); \
                           return hits.length === 80 && hits[0].dataset.sequence === '0';";
         wait_for(&driver, first_page, "the first 80 matches").await?;
         driver.find(By::Css("[data-work-page=next]")).await?.click().await?;
         let last_page = "const hits = document.querySelectorAll('.work-sample-list .kwic-row'); \
-                         return hits.length === 15 && hits[0].dataset.sequence === '80';";
+                         return hits.length === 15 && hits[0].dataset.sequence === '85';";
         wait_for(&driver, last_page, "the remaining 15 matches").await?;
         wait_for(
             &driver,
-            "return document.activeElement.dataset.sequence === '80'",
+            "return document.activeElement.dataset.sequence === '85'",
             "focus on the first hit of the new page",
         ).await?;
         driver.refresh().await?;
@@ -4005,7 +4060,7 @@ async fn by_work_summary_uses_the_full_result_scope_after_scoped_kwic() -> WebDr
     let result: WebDriverResult<()> = async {
         driver.goto(limited_question(&served.base, ENTRY_CATALOG, true)).await?;
         open_by_work(&driver).await?;
-        let all_works = "return document.querySelectorAll('.work-sample-list .document-heading').length === 8";
+        let all_works = "return document.querySelectorAll('.work-sample-list .document-heading').length === 6 && document.querySelector('.evidence-sentence').textContent.includes('6 of 8 documents')";
         wait_for(&driver, all_works, "the complete cross-work results").await?;
         let caption = driver.find(By::Css(".evidence-sentence")).await?.text().await?;
         select_question_kwic(&driver).await?;
@@ -4422,13 +4477,13 @@ async fn token_conditions_survive_reopening_the_same_sentence_only() -> WebDrive
                const attribute = document.querySelector('[data-attribute="text"]');
                attribute.focus();
                attribute.click();
-               const keptFocus = document.activeElement === attribute;
+               const keptFocus = add.matches(":popover-open") && document.activeElement === add;
                add.click();
                const condition = document.querySelector('[data-remove-condition]');
                document.querySelector('[data-token="2"]').click();
                const keptDraft = condition === document.querySelector('[data-remove-condition]');
                const selected = document.querySelector('#token-attributes [aria-pressed="true"]');
-               selected.focus();
+               selected.click();
                add.click();
                const both = preview.textContent;
                document.querySelector('[data-remove-condition]').click();
@@ -4755,6 +4810,7 @@ async fn the_document_reader_relabels_and_handles_a_rapid_reopen() -> WebDriverR
                       return [text('reading.metadata'), text('reading.paragraph'), text('reading.document')]";
         wait_for(&driver, &format!("{labels}.every(Boolean) && true"), "the loaded document").await?;
         observed(&driver, labels, json!(["Document metadata", "Paragraph", "Document"]), "the reader in English").await?;
+        wait_for(&driver, "return document.querySelector('#document-body [data-reading-selected]').hidden", "no return action at the visible hit").await?;
         let translated = |expected: [&str; 3]| {
             format!(
                 "const shown = (() => {{ {labels} }})(); return shown.join('|') === {:?} && shown",
@@ -5394,6 +5450,10 @@ async fn an_example_opened_during_the_initial_search_stays_open() -> WebDriverRe
         driver.goto(limited_question(&served.base, ENTRY_CATALOG, true)).await?;
         wait_for(&driver, "return __held.length > 0 && document.querySelectorAll('.kwic-row').length > 0", "the running search's lines").await?;
         observed(&driver, "return window.__probe.state.current.phase", json!("running"), "the held search").await?;
+        observed(&driver,
+            "const bounds = selector => document.querySelector(selector).getBoundingClientRect(); \
+             return Math.max(bounds('#status').bottom, bounds('#cancel').bottom) <= bounds('#result-panels').top",
+            json!(true), "live status and Stop stay above result notices and controls").await?;
         observed(
             &driver,
             r#"const original = history.replaceState, run = __probe.state.current;

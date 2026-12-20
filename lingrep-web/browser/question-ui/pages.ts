@@ -45,6 +45,7 @@ export class WorkView {
   page: (WorkSamplesPage & Pick<WorkResultsPage, 'start' | 'previous'>) | null = null;
   position: WorkPosition = {kind:'works', after:-1};
 
+  get order() { return this.position.order??'density'; }
   get overview() { return this.position.kind === 'overview'; }
   pinned: MatchRecord | null = null;
   error: string | null = null;
@@ -76,7 +77,7 @@ export class WorkView {
     const same = position.kind === 'overview'
       ? this.position.kind === 'overview' && this.position.offset === position.offset
       : this.position.kind === 'works' && this.position.after === position.after;
-    if (same) return this.ensure(refresh);
+    if (same && this.order === (position.order??'density')) return this.ensure(refresh);
     this.cancel();
     this.position = position;
     this.page = null;
@@ -85,7 +86,7 @@ export class WorkView {
   }
 
   async #request(signal: AbortSignal) {
-    const params = new URLSearchParams({pattern: this.pattern});
+    const params = new URLSearchParams({pattern: this.pattern, order:this.order});
     const base = `api/questions/runs/${this.id}`;
     if (this.position.kind === 'works') {
       params.set('after', String(this.position.after));

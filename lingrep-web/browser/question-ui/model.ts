@@ -141,9 +141,10 @@ export interface MetadataResult { fields: Field[]; documents: number; values: { 
 export interface SentenceSpan { kind:string; start:number; end:number; head:number|null; label:string|null; governor:number|null; }
 export interface StoredSentence { spans?:readonly SentenceSpan[]; analysis_identity: string; sentence: number; tokens: readonly Token[]; }
 export interface DocumentSummary { ordinal: number; title: string; author: string; matches: number; }
-export interface WorkGroup { document: Omit<DocumentSummary,'matches'> & {matches:number|null}; edition: string; rows: MatchRecord[]; }
-export interface WorkSamplesPage { groups: WorkGroup[]; total: number | null; next: number | null; }
-export interface WorkResultsPage { groups: WorkGroup[]; total: number; start: number; next: number | null; previous: number | null; }
+export interface WorkGroup { tokens?:number; document: Omit<DocumentSummary,'matches'> & {matches:number|null}; edition: string; rows: MatchRecord[]; }
+interface WorkPage { groups: WorkGroup[]; dispersion: {scanned:number; bins:[number,number,number,number]; max:number|null} | null; }
+export interface WorkSamplesPage extends WorkPage { total: number | null; next: number | null; }
+export interface WorkResultsPage extends WorkPage { total: number; start: number; next: number | null; previous: number | null; }
 export interface DocumentPage { landmarks: DocumentSummary[]; after: number; start: number; matches_total: number; previous: number | null; documents_total: number; documents_offset: number; selected: DocumentSummary | null; position: number | null; previous_document: number | null; next_document: number | null; documents: DocumentSummary[]; rows: MatchRecord[]; next: number | null; document: number | null; }
 export interface SavedQuestion { format: 'lingrep.question/v1' | 'lingrep.question-probe/v1'; question: string; source: string; corpus: string; analysis: string; where: string; [key: string]: string | number; }
 /** A run's failure text, translated when the server reports a known failure code. */

@@ -284,6 +284,10 @@ async fn work_samples_reach_later_documents_and_page_each_work_independently(
     };
     let page = get("").await;
     assert_eq!(page["total"], 2);
+    assert_eq!(
+        page["dispersion"],
+        json!({"scanned":2,"bins":[0,0,1,1],"max":35})
+    );
     assert!(page["next"].is_null());
     for (at, (document, matches, first_sequence)) in
         [(0, 35, 0), (1, 7, 70)].into_iter().enumerate()
@@ -314,6 +318,8 @@ async fn work_samples_reach_later_documents_and_page_each_work_independently(
             suffix,
             json!({
                 "groups": &page["groups"].as_array().unwrap()[offset..],
+                "dispersion": page["dispersion"],
+                "start":offset, "previous":0,
                 "total": 2,
                 "next": null
             })
@@ -376,8 +382,20 @@ async fn work_results_page_complete_hits_across_work_boundaries(app: &Router, id
         )
         .await
     };
+    let ranked = get("order=density&limit=36").await;
+    assert_eq!(ranked["groups"][0]["tokens"], 105);
+    assert_eq!(ranked["groups"][1]["tokens"], 21);
+    assert_eq!(ranked["groups"][1]["rows"][0]["sequence"], 70);
+    assert_eq!(ranked["next"], 35);
+    let rest = get("order=density&limit=36&after=35").await;
+    assert_eq!(rest["groups"][0]["rows"][0]["sequence"], 72);
+    assert_eq!(rest["previous"], -1);
     let first = get("limit=34").await;
     assert_eq!(first["total"], 2);
+    assert_eq!(
+        first["dispersion"],
+        json!({"scanned":2,"bins":[0,0,1,1],"max":35})
+    );
     assert_eq!(first["start"], 0);
     assert_eq!(first["next"], 66);
     assert!(first["previous"].is_null());
@@ -386,6 +404,7 @@ async fn work_results_page_complete_hits_across_work_boundaries(app: &Router, id
 
     let second = get("limit=34&after=66").await;
     assert_eq!(second["total"], 2);
+    assert_eq!(second["dispersion"], first["dispersion"]);
     assert_eq!(second["start"], 34);
     assert!(second["next"].is_null());
     assert_eq!(second["previous"], -1);

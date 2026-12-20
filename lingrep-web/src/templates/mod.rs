@@ -420,6 +420,14 @@ pub struct HitDetailFragment<'a> {
     pub debug_href: String,
 }
 
+impl HitDetailFragment<'_> {
+    pub fn has_paragraph(&self) -> bool {
+        self.provenance
+            .as_ref()
+            .is_some_and(|p| p.divisions.iter().any(|d| d.kind == "paragraph"))
+    }
+}
+
 pub fn format_count(value: u64) -> String {
     let digits = value.to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);
@@ -840,7 +848,7 @@ mod tests {
         // Editor fold chrome: workspace marker, collapsed bar, fold button.
         assert!(html.contains("data-query-workspace"));
         assert!(html.contains("data-editor-collapsed-bar"));
-        assert!(html.contains("data-editor-fold"));
+        assert!(!html.contains("data-editor-fold"));
         assert!(html.contains("data-editor-toggle"));
         assert!(html.contains("data-query-library"));
         assert!(html.contains("role=\"tablist\""));

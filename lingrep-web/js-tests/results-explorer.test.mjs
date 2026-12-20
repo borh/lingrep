@@ -107,27 +107,27 @@ test("page transitions reset for filters and page size", () => {
 test("page range reports the visible slice and active scopes", () => {
   assert.equal(
     pageRangeLabel(0, 40, 40, null, null),
-    "1–40 of 40 matches · All surfaces · All sections",
+    "1–40 of 40",
   );
   assert.equal(
     pageRangeLabel(0, 3, 10, "食べる"),
-    "1–3 of 10 matches · Surface “食べる”",
+    "1–3 of 10 · Surface “食べる”",
   );
   assert.equal(
     pageRangeLabel(100, 143, 143, "食べる", "methods"),
-    "101–143 of 143 matches · Surface “食べる” · Section “methods”",
+    "101–143 of 143 · Surface “食べる” · Section “methods”",
   );
   assert.equal(
     pageRangeLabel(0, 12, 12, "食べる", "methods", "重要"),
-    "1–12 of 12 matches · Surface “食べる” · Section “methods” · Matching “重要”",
+    "1–12 of 12 · Surface “食べる” · Section “methods” · Matching “重要”",
   );
   assert.equal(
     pageRangeLabel(0, 0, 0, null, undefined),
-    "0 matches · All surfaces",
+    "0 matches",
   );
   assert.equal(
     pageRangeLabel(0, 4, 4, null, undefined, "", "standalone"),
-    "1–4 of 4 matches · Without adjacent matches · All surfaces",
+    "1–4 of 4 · Without adjacent matches",
   );
 });
 

@@ -386,7 +386,11 @@ fn without_a_sidecar_the_reader_shows_the_stored_sentences() {
         .skip(1)
         .map(|rest| &rest[..rest.find('"').unwrap()])
         .collect();
-    assert_eq!(sentences, ["1", "2"], "{page}");
+    assert_eq!(sentences, ["0", "1", "2"], "{page}");
+    assert!(
+        run.contains(r#"data-reading-sentence="1" aria-current="true""#),
+        "{page}"
+    );
     assert!(!run.contains("data-reading-section"), "{page}");
     assert_eq!(run.matches("<mark>").count(), 1, "{page}");
 }

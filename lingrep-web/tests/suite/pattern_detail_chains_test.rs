@@ -87,6 +87,7 @@ fn snapshot(derive_compounds: bool) -> CompletedSnapshot {
             by_pattern: (0..6)
                 .map(|index| lingrep_web::snapshot::DocumentReach {
                     documents: if index == 1 { 12 } else { 0 },
+                    distribution: if index == 1 { [10, 1, 1, 0] } else { [0; 4] },
                     top_counts: if index == 1 {
                         Box::from([5, 4])
                     } else {

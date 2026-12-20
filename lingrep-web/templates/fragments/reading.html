@@ -1,14 +1,28 @@
 <section class="reading-page" data-reading-page>
   <header class="reading-toolbar">
-    <div class="reading-heading">{% match self.title() %}{% when Some with (title) %}<h3>{{ title }}</h3><small class="reading-source">{{ source }}</small>{% when None %}<h3>{{ source }}</h3>{% endmatch %}</div>
+    <div class="reading-heading">{% match self.title() %}{% when Some with (title) %}<h3>{{ title }}</h3>{% when None %}<h3>{{ source }}</h3>{% endmatch %}</div>
     <nav aria-label="Reading scope" data-i18n-aria-label="reading.scope">
-      <button type="button" class="btn btn-secondary" hx-get="{{ root_url }}/paragraph{% if show_excluded %}?show_excluded=true{% endif %}" hx-target="#{{ target_id }}" hx-swap="innerHTML" hx-sync="#{{ target_id }}:replace" aria-pressed="{% if document %}false{% else %}true{% endif %}" data-reading-scope="paragraph" data-i18n="reading.paragraph">Paragraph</button>
+      <button type="button" class="btn btn-secondary" hx-get="{{ root_url }}/paragraph{% if show_excluded %}?show_excluded=true{% endif %}" hx-target="#{{ target_id }}" hx-swap="innerHTML" hx-sync="#{{ target_id }}:replace" aria-pressed="{% if document %}false{% else %}true{% endif %}" data-reading-scope="paragraph" {% if paragraph_missing %}data-i18n="reading.context">Context{% else %}data-i18n="reading.paragraph">Paragraph{% endif %}</button>
       <button type="button" class="btn btn-secondary" hx-get="{{ root_url }}/document{% if show_excluded %}?show_excluded=true{% endif %}" hx-target="#{{ target_id }}" hx-swap="innerHTML" hx-sync="#{{ target_id }}:replace" aria-pressed="{% if document %}true{% else %}false{% endif %}" data-reading-scope="document" data-i18n="reading.document">Document</button>
     </nav>
+    {% if rendered.is_some() %}
+    <nav class="reading-pager" aria-label="Context pages" data-i18n-aria-label="reading.pages">
+      <button type="button" class="btn btn-secondary" data-reading-selected hx-get="{{ root_url }}/document" hx-target="#{{ target_id }}" hx-swap="innerHTML" hx-sync="#{{ target_id }}:replace" data-i18n="reading.selected">Back to match</button>
+    </nav>
+    {% else if !sentences.is_empty() %}
+    <nav class="reading-pager" aria-label="Context pages" data-i18n-aria-label="reading.pages">
+      {% match previous %}{% when Some with (before) %}<button type="button" class="btn btn-secondary" data-reading-previous aria-describedby="{{ target_id }}-range" hx-get="{{ root_url }}/{{ self.scope() }}?{{ self.page_query() }}overlap=true&amp;before={{ before }}" hx-target="#{{ target_id }}" hx-swap="innerHTML" hx-sync="#{{ target_id }}:replace" data-i18n="reading.earlier">Previous</button>{% when None %}{% endmatch %}
+      <output data-reading-range id="{{ target_id }}-range">{{ sentences[0].number }}–{{ sentences[sentences.len() - 1].number }}</output>
+      {% match next %}{% when Some with (start) %}<button type="button" class="btn btn-secondary" data-reading-next aria-describedby="{{ target_id }}-range" hx-get="{{ root_url }}/{{ self.scope() }}?{{ self.page_query() }}overlap=true&amp;start={{ start }}" hx-target="#{{ target_id }}" hx-swap="innerHTML" hx-sync="#{{ target_id }}:replace" data-i18n="reading.later">Next</button>{% when None %}{% endmatch %}
+      <button type="button" class="btn btn-secondary" data-reading-selected hx-get="{{ root_url }}/{{ self.scope() }}?{{ self.page_query() }}" hx-target="#{{ target_id }}" hx-swap="innerHTML" hx-sync="#{{ target_id }}:replace" data-i18n="reading.selected">Back to match</button>
+      {% if self.has_excluded() %}<button type="button" class="btn btn-secondary" data-reading-context hx-get="{{ self.context_url() }}" hx-target="#{{ target_id }}" hx-swap="innerHTML" hx-sync="#{{ target_id }}:replace">{% if show_excluded %}<span data-i18n="reading.hide_excluded">Hide excluded context</span>{% else %}<span data-i18n="reading.show_excluded">Show excluded context</span>{% endif %}</button>{% endif %}
+    </nav>
+    {% endif %}
   </header>
   {% if !metadata.is_empty() || metadata_omitted %}
   <details class="reading-metadata" data-reading-metadata>
     <summary data-i18n="reading.metadata">Document metadata</summary>
+    {% if self.title().is_some() %}<small class="reading-source">{{ source }}</small>{% endif %}
     <dl>{% for field in metadata %}{% include "partials/metadata_field.html" %}{% endfor %}</dl>
     {% if metadata_omitted %}<p data-i18n="reading.metadata_omitted">Some metadata exceeds the display limits.</p>{% endif %}
   </details>
@@ -16,21 +30,11 @@
   {% match rendered %}{% when Some with (rendered) %}
   {% match rendered.anchoring %}{% when Anchoring::Exact %}{% when Anchoring::Partial %}<p class="doc-reader-note" data-reader-anchoring="partial" data-i18n="reading.partial_match">Part of the match could not be highlighted.</p>{% when Anchoring::Missing %}<p class="doc-reader-note" data-reader-anchoring="missing" data-i18n="reading.missing_match">The match could not be highlighted.</p>{% when Anchoring::OverLimit %}<p class="doc-reader-note" data-reader-anchoring="over-limit" data-i18n="reading.unmarked_match">The match is not marked, because its sentence is longer than the reader's 128 KiB limit.</p>{% endmatch %}
   {% if rendered.scoped %}<p class="doc-reader-note" data-reader-scoped data-i18n="reading.scoped_text">Text outside the scope is grey with a dashed underline.</p>{% endif %}
-  <nav class="reading-pager" aria-label="Context pages" data-i18n-aria-label="reading.pages">
-    <button type="button" class="btn btn-secondary" data-reading-selected hx-get="{{ root_url }}/document" hx-target="#{{ target_id }}" hx-swap="innerHTML" hx-sync="#{{ target_id }}:replace" data-i18n="reading.selected">Back to match</button>
-  </nav>
   <div class="doc-reader-text" lang="{{ lang }}" data-doc-reader data-highlight="{{ rendered.highlight }}">{{ rendered.pages_html()|safe }}</div>
   {% when None %}
-  {% if paragraph_missing %}<p class="doc-reader-note" data-reading-unavailable data-i18n="reading.no_paragraph">This corpus stores no paragraphs, so only the sentence is shown.</p>{% endif %}
-  {% if sentences.is_empty() && !paragraph_missing && paragraph_choices.is_empty() %}<p class="alert" data-i18n="reading.limit">Context exceeds the reading limits.</p>{% endif %}
+  {% if sentences.is_empty() && paragraph_choices.is_empty() %}<p class="alert" data-i18n="reading.limit">Context exceeds the reading limits.</p>{% endif %}
   {% if !paragraph_choices.is_empty() %}<p data-i18n="reading.choose_paragraph">This match occurs in several source paragraphs.</p><ul>{% for choice in paragraph_choices %}<li><button type="button" class="chain-link" hx-get="{{ root_url }}/paragraph?paragraph={{ choice.id }}" hx-target="#{{ target_id }}" hx-swap="innerHTML" hx-sync="#{{ target_id }}:replace"><span data-i18n="reading.paragraph_sentences" data-i18n-args='{"first": {{ choice.first }}, "last": {{ choice.last }}}'>Paragraph · sentences {{ choice.first }}–{{ choice.last }}</span></button></li>{% endfor %}</ul>{% endif %}
   {% if !sentences.is_empty() %}
-  <nav class="reading-pager" aria-label="Context pages" data-i18n-aria-label="reading.pages">
-    {% match previous %}{% when Some with (before) %}<button type="button" class="btn btn-secondary" data-reading-previous hx-get="{{ root_url }}/{{ self.scope() }}?{{ self.page_query() }}before={{ before }}" hx-target="#{{ target_id }}" hx-swap="innerHTML" hx-sync="#{{ target_id }}:replace" aria-label="Previous sentences" data-i18n-aria-label="reading.earlier"><span aria-hidden="true">←</span></button>{% when None %}{% endmatch %}
-    {% if self.has_excluded() %}<button type="button" class="btn btn-secondary" data-reading-context hx-get="{{ self.context_url() }}" hx-target="#{{ target_id }}" hx-swap="innerHTML" hx-sync="#{{ target_id }}:replace">{% if show_excluded %}<span data-i18n="reading.hide_excluded">Hide excluded context</span>{% else %}<span data-i18n="reading.show_excluded">Show excluded context</span>{% endif %}</button>{% endif %}
-    <button type="button" class="btn btn-secondary" data-reading-selected hx-get="{{ root_url }}/{{ self.scope() }}?{{ self.page_query() }}" hx-target="#{{ target_id }}" hx-swap="innerHTML" hx-sync="#{{ target_id }}:replace" data-i18n="reading.selected">Back to match</button>
-    {% match next %}{% when Some with (start) %}<button type="button" class="btn btn-secondary" data-reading-next hx-get="{{ root_url }}/{{ self.scope() }}?{{ self.page_query() }}start={{ start }}" hx-target="#{{ target_id }}" hx-swap="innerHTML" hx-sync="#{{ target_id }}:replace" aria-label="Next sentences" data-i18n-aria-label="reading.later"><span aria-hidden="true">→</span></button>{% when None %}{% endmatch %}
-  </nav>
   <div class="reading-text" lang="{{ lang }}">
     {% for sentence in self.rows() %}
     {% if !sentence.sections.is_empty() %}<p class="reading-section" data-reading-section aria-label="Section" data-i18n-aria-label="reading.section">{% for label in sentence.sections %}{% if !loop.first %}<span class="reading-section-separator" aria-hidden="true"> › </span>{% endif %}<span>{{ label }}</span>{% endfor %}</p>{% endif %}

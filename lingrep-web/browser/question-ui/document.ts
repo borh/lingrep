@@ -48,7 +48,7 @@ function announceClamp(input: HTMLInputElement,typed: string,typing: boolean){
     ?(examples?(ja?`表示できる用例は最大 ${value} 件です。`:`At most ${value} matches can be shown.`):(ja?`前後の文脈は最大 ${value} トークンです。`:`Context is at most ${value} tokens.`))
     :(examples?(ja?`表示する用例は ${value} 件以上です。`:`At least ${value} match is shown.`):(ja?`前後の文脈は ${value} トークン以上です。`:`Context is at least ${value} tokens.`));
 }
-function scrubNumber(input: HTMLInputElement, changed: (dragging: boolean)=>void, committed=()=>{}) {
+export function scrubNumber(input: HTMLInputElement, changed: (dragging: boolean)=>void, committed=()=>{}) {
   let drag: {id:number;x:number;lastX:number;value:number;moved:boolean;precise:boolean} | undefined;
   input.title=document.documentElement.lang==='ja'?'左右にドラッグ、または数値を入力。Shift キーで細かく調整':'Drag horizontally or type a number. Hold Shift for precise dragging';
   const announced=(clamp:()=>void,typing:boolean)=>{const typed=input.value;clamp();announceClamp(input,typed,typing);};

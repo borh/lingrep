@@ -36,6 +36,7 @@ use crate::corpus_runtime::{CorpusIdentity, ReadyCorpus};
 use crate::handlers::ApiError;
 use crate::result_index::{
     ConcordanceOrder, ResultIndex, ResultIndexError, ResultOccurrence, SortScope, SortedIndex,
+    WorkOrder,
 };
 use crate::revision::{AttemptPhase, ErrorCategory, RevisionId, WorkbenchId};
 use crate::snapshot::{CompletedSnapshot, PatternDescriptor, PatternKey};
@@ -1385,6 +1386,7 @@ async fn sorted_documents(
 
 #[derive(Deserialize)]
 struct WorkSampleQuery {
+    order: Option<WorkOrder>,
     pattern: String,
     per_work: Option<usize>,
     document: Option<u64>,
@@ -1392,22 +1394,88 @@ struct WorkSampleQuery {
     after: Option<i64>,
 }
 
-struct SamplePage {
+struct WorkInfo {
     matches: u64,
+    tokens: Option<u64>,
     next: Option<u64>,
 }
 
-enum WorkPages {
-    Samples(HashMap<u64, SamplePage>),
-    Results(HashMap<u64, u64>),
+fn work_dispersion(
+    snapshot: &CompletedSnapshot,
+    pattern: PatternKey,
+    document: Option<u64>,
+) -> Option<Value> {
+    if document.is_some() {
+        return None;
+    }
+    let summary = snapshot.documents.as_ref()?;
+    let reach = summary.reach(pattern)?;
+    Some(
+        json!({"scanned":summary.documents_scanned, "bins":reach.distribution, "max":reach.top_counts.first()}),
+    )
 }
+
+enum WorkWindow {
+    Samples(usize),
+    Matches(usize),
+}
+
+async fn ordered_works(
+    ready: &ReadyCorpus,
+    snapshot: &CompletedSnapshot,
+    index: &ResultIndex,
+    pattern: PatternKey,
+    order: WorkOrder,
+    start: u64,
+    window: WorkWindow,
+) -> Result<Json<Value>> {
+    let total = index.document_count(pattern).await.map_err(unavailable)?;
+    let (limit, per_work, units) = match window {
+        WorkWindow::Samples(n) => (WORKS_PER_PAGE, Some(n), total),
+        WorkWindow::Matches(n) => (n, None, snapshot.patterns[pattern.index()].exact_total),
+    };
+    let works = index
+        .ranked_works(pattern, order, start, limit, per_work)
+        .await
+        .map_err(unavailable)?;
+    let mut rows = Vec::new();
+    let mut pages = HashMap::new();
+    for work in works {
+        let next = work
+            .rows
+            .last()
+            .filter(|_| work.matches > work.rows.len() as u64)
+            .map(|row| row.sequence);
+        pages.insert(
+            work.document,
+            WorkInfo {
+                matches: work.matches,
+                tokens: Some(work.tokens),
+                next,
+            },
+        );
+        rows.extend(work.rows);
+    }
+    let groups =
+        project_work_groups(ready, snapshot, index, &rows, pages, per_work.is_some()).await?;
+    let end = start.saturating_add(limit as u64);
+    let cursor = |offset: u64| offset as i64 - i64::from(per_work.is_none());
+    let mut response = json!({
+        "total": total, "start":start, "dispersion":work_dispersion(snapshot,pattern,None),
+        "next":(end<units).then(||cursor(end)),
+        "previous":(start>0).then(||cursor(start.saturating_sub(limit as u64)))
+    });
+    response["groups"] = Value::Array(groups);
+    Ok(Json(response))
+}
+
+const WORKS_PER_PAGE: usize = 5;
 
 async fn work_samples(
     State(store): State<RequestStore>,
     Path(id): Path<String>,
     query: std::result::Result<Query<WorkSampleQuery>, axum::extract::rejection::QueryRejection>,
 ) -> Result<Json<Value>> {
-    const WORKS_PER_PAGE: usize = 5;
     const MAX_PER_WORK: usize = 3;
 
     let Query(query) =
@@ -1430,51 +1498,39 @@ async fn work_samples(
     let _permit = store.coordinators.acquire_reading_permit().await;
     let (snapshot, ready, index) = completed(&store, &id).await?;
     let pattern = run_pattern(&snapshot, &query.pattern)?.key;
-    let mut pages = HashMap::new();
-    let (occurrences, total, next) = if let Some(document) = query.document {
-        let page = index
-            .page(pattern, Some(document), after, per_work)
-            .await
-            .map_err(unavailable)?;
-        pages.insert(
-            document,
-            SamplePage {
-                matches: page.matches_total,
-                next: page.next,
-            },
-        );
-        (page.rows, None, None)
-    } else {
-        let total = index.document_count(pattern).await.map_err(unavailable)?;
-        let samples = index
-            .document_samples(pattern, offset, WORKS_PER_PAGE, per_work)
-            .await
-            .map_err(unavailable)?;
-        let mut rows = Vec::with_capacity(samples.len());
-        for (matches, row) in samples {
-            // The final sampled sequence is the cursor for the next page of this work.
-            let next = (matches > per_work as u64).then_some(row.sequence);
-            pages.insert(row.document_ordinal, SamplePage { matches, next });
-            rows.push(row);
-        }
-        let end = offset + pages.len() as u64;
-        (rows, Some(total), (end < total).then_some(end))
+    let Some(document) = query.document else {
+        return ordered_works(
+            &ready,
+            &snapshot,
+            &index,
+            pattern,
+            query.order.unwrap_or(WorkOrder::Corpus),
+            offset,
+            WorkWindow::Samples(per_work),
+        )
+        .await;
     };
-    let groups = project_work_groups(
-        &ready,
-        &snapshot,
-        &index,
-        &occurrences,
-        WorkPages::Samples(pages),
-    )
-    .await?;
-    let mut response = json!({"total":total,"next":next});
+    let page = index
+        .page(pattern, Some(document), after, per_work)
+        .await
+        .map_err(unavailable)?;
+    let pages = HashMap::from([(
+        document,
+        WorkInfo {
+            matches: page.matches_total,
+            tokens: None,
+            next: page.next,
+        },
+    )]);
+    let groups = project_work_groups(&ready, &snapshot, &index, &page.rows, pages, true).await?;
+    let mut response = json!({"total":null, "next":null,"dispersion":null});
     response["groups"] = Value::Array(groups);
     Ok(Json(response))
 }
 
 #[derive(Deserialize)]
 struct WorkResultsQuery {
+    order: Option<WorkOrder>,
     pattern: String,
     document: Option<u64>,
     after: Option<i64>,
@@ -1501,6 +1557,20 @@ async fn work_results(
     let (snapshot, ready, index) = completed(&store, &id).await?;
     let descriptor = run_pattern(&snapshot, &query.pattern)?;
     let pattern = descriptor.key;
+    if let Some(order) = query.order
+        && query.document.is_none()
+    {
+        return ordered_works(
+            &ready,
+            &snapshot,
+            &index,
+            pattern,
+            order,
+            after.saturating_add(1) as u64,
+            WorkWindow::Matches(limit),
+        )
+        .await;
+    }
     let page = index
         .completed_page(descriptor, query.document, after, limit)
         .await
@@ -1521,14 +1591,28 @@ async fn work_results(
         &snapshot,
         &index,
         &page.rows,
-        WorkPages::Results(counts),
+        counts
+            .into_iter()
+            .map(|(id, matches)| {
+                (
+                    id,
+                    WorkInfo {
+                        matches,
+                        tokens: None,
+                        next: None,
+                    },
+                )
+            })
+            .collect(),
+        false,
     )
     .await?;
     let mut response = json!({
         "total":total,
         "start":page.start,
         "next":page.next,
-        "previous":page.previous
+        "previous":page.previous,
+        "dispersion":work_dispersion(&snapshot, pattern, query.document)
     });
     response["groups"] = Value::Array(groups);
     Ok(Json(response))
@@ -1539,11 +1623,13 @@ async fn project_work_groups(
     snapshot: &CompletedSnapshot,
     index: &ResultIndex,
     occurrences: &[ResultOccurrence],
-    pages: WorkPages,
+    pages: HashMap<u64, WorkInfo>,
+    samples: bool,
 ) -> Result<Vec<Value>> {
-    let projection = match pages {
-        WorkPages::Samples(_) => OccurrenceOutput::WorkSamples,
-        WorkPages::Results(_) => OccurrenceOutput::WorkResults,
+    let projection = if samples {
+        OccurrenceOutput::WorkSamples
+    } else {
+        OccurrenceOutput::WorkResults
     };
     let (projected, origins_by_sentence) = project_occurrences_with_provenance(
         &mut SentenceProjection::new(ready, index.publication_attributes(), INSPECTION_BYTES)?,
@@ -1561,19 +1647,18 @@ async fn project_work_groups(
             .get(&first.reference.sentence_index)
             .and_then(Option::as_ref);
         let metadata = DocumentMetadata::new(origin);
-        let (matches, cursor) = match &pages {
-            WorkPages::Samples(samples) => samples
-                .get(&ordinal)
-                .map(|page| (page.matches, Some(page.next))),
-            WorkPages::Results(counts) => counts.get(&ordinal).map(|&count| (count, None)),
-        }
-        .ok_or_else(|| unavailable("result index has no count for a represented work"))?;
+        let work = pages
+            .get(&ordinal)
+            .ok_or_else(|| unavailable("result index has no count for a represented work"))?;
         let mut group = json!({
-            "document":metadata.document(ordinal, matches),
+            "document":metadata.document(ordinal, work.matches),
             "edition":metadata.field("orthographic_style"),
         });
-        if let Some(next) = cursor {
-            group["next"] = json!(next);
+        if let Some(tokens) = work.tokens {
+            group["tokens"] = json!(tokens);
+        }
+        if samples {
+            group["next"] = json!(work.next);
         }
         group["rows"] = Value::Array(rows.by_ref().take(chunk.len()).collect());
         groups.push(group);

@@ -16,6 +16,8 @@ pub(crate) const MAX_READING_HTML_BYTES: usize = 2 * 1024 * 1024;
 pub(crate) struct ReadingQuery {
     #[serde(default)]
     pub show_excluded: bool,
+    #[serde(default)]
+    pub overlap: bool,
     pub start: Option<u64>,
     pub before: Option<u64>,
     pub paragraph: Option<u64>,
@@ -63,7 +65,13 @@ pub(crate) fn page_ordinals(
                 .collect(),
         );
     }
-    let start = query.start.unwrap_or(selected);
+    let width = MAX_READING_SENTENCES as u64;
+    let start = query.start.unwrap_or_else(|| {
+        selected
+            .saturating_sub(width / 2)
+            .min(range.end.saturating_sub(width))
+            .max(range.start)
+    });
     if !range.contains(&start) {
         return None;
     }

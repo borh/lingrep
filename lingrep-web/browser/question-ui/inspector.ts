@@ -27,7 +27,7 @@ interface InspectorOptions {
   search(run: RunSnapshot, row: MatchRecord, source: string): void;
 }
 
-export function mountInspector(tokenLab: HTMLElement, exampleSteps: HTMLElement, compactLayout: MediaQueryList, options: InspectorOptions) {
+export function mountInspector(tokenLab: HTMLElement, compactLayout: MediaQueryList, options: InspectorOptions) {
   const tokenRibbon=$('#token-ribbon');
   const attributes=$('#token-attributes');
   const add=$<HTMLButtonElement>('#attribute-remix');
@@ -37,11 +37,11 @@ export function mountInspector(tokenLab: HTMLElement, exampleSteps: HTMLElement,
   const dependencyPanel=$('#dependency-panel');
   for(const element of [...tokenLab.children].slice(1))if(element!==dependencyPanel)tokenDetails.append(element);
   const valueList=document.createElement('dl');valueList.className='match-values';valueList.hidden=true;
-  tokenLab.append(focusedSentence,exampleSteps,valueList,dependencyPanel,tokenDetails);
+  tokenLab.append(focusedSentence,valueList,dependencyPanel,tokenDetails);
   const dependencies=mountDependencyPanel(dependencyPanel,compactLayout);
   const testBuilder=document.createElement('section');testBuilder.className='test-builder';testBuilder.hidden=true;
   testBuilder.innerHTML='<ol></ol><p><code id="pattern-preview"></code></p><div class="test-builder-actions"><button type="button" id="use-pattern"></button><button type="button" id="clear-pattern"></button></div>';
-  $('.attribute-actions').after(testBuilder);
+  tokenDetails.append(testBuilder);
 
   let conditions:readonly TokenCondition[]=[];
   let conditionSentence='';
@@ -65,6 +65,7 @@ export function mountInspector(tokenLab: HTMLElement, exampleSteps: HTMLElement,
   }
 
   function clear() {
+    dismiss();
     tokenLab.hidden=true;
     inspecting=null;
     dependencies.clear();
@@ -98,6 +99,7 @@ export function mountInspector(tokenLab: HTMLElement, exampleSteps: HTMLElement,
   function renderTokenDetails(){
     const {locale}=options;
     if(!inspecting)return;
+    dismiss();
     const {data:tokenData,tokenIndex:index,attributeKey:field,attributeMember:previous}=inspecting;
     const members=attributeMembers(tokenData.tokens[index].attributes[field]);
     const attributeMember=previous!==undefined&&members.includes(previous)?previous:members[0];
@@ -149,7 +151,14 @@ export function mountInspector(tokenLab: HTMLElement, exampleSteps: HTMLElement,
     $('#use-pattern').textContent=locale==='ja'?'このパターンで検索':'Search this pattern';
     $('#clear-pattern').textContent=locale==='ja'?'条件を消去':'Clear conditions';
   }
+  const dismiss = () => { if(add.matches(":popover-open"))add.hidePopover(); };
+  window.addEventListener("resize",dismiss);
+  document.addEventListener("scroll",dismiss,true);
+  add.addEventListener('keydown',event=>{
+    if(event.key==='Escape')event.stopPropagation();
+  });
   add.addEventListener('click',()=>{
+    dismiss();
     if(!inspecting)return;
     const {tokenIndex,attributeKey:key,attributeMember:value}=inspecting;if(value===undefined)return;
     conditions=addCondition(conditions,{tokenIndex,key,value});
@@ -198,6 +207,12 @@ export function mountInspector(tokenLab: HTMLElement, exampleSteps: HTMLElement,
       updateAddButton(inspecting);
     }
     button.focus({preventScroll:true});
+    if(add.disabled||add.matches(':popover-open'))return;
+    add.showPopover();
+    const rect=button.getBoundingClientRect();
+    add.style.left=Math.max(4, Math.min(rect.right-add.offsetWidth,document.documentElement.clientWidth-add.offsetWidth-4))+'px';
+    add.style.top=(rect.top>=add.offsetHeight+4?rect.top-add.offsetHeight-4:rect.bottom+4)+'px';
+    add.focus({preventScroll:true});
   });
 
   return {

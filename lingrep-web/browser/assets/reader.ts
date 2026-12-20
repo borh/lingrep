@@ -1,3 +1,4 @@
+import { positionPassage } from "./passage.js";
 import { t } from "./i18n.js";
 
 // Back completes asynchronously. Defer even selecting a new line until popstate
@@ -119,9 +120,19 @@ if (typeof document !== "undefined") {
     });
   }
   document.body.addEventListener("htmx:afterSwap", event => {
-    const body = (event.target as Element).closest?.(".reading-body");
+    const body = (event.target as Element).closest<HTMLElement>(".reading-body");
     if (!body) return;
+    if (event.target === body) {
+      const title = body.querySelector(".reading-heading h3");
+      const heading = body.closest("dialog")?.querySelector("h2:not([data-fq-reader-title])");
+      if (title && heading) {
+        heading.removeAttribute("data-i18n");
+        heading.textContent = title.textContent;
+        title.parentElement?.remove();
+      }
+    }
     for (const page of body.querySelectorAll<HTMLElement>(".doc-reader-page[data-excluded]:not([data-marked])")) markExcluded(page);
     for (const reader of body.querySelectorAll<HTMLElement>("[data-doc-reader]:not([data-marked])")) markOccurrence(reader);
+    if (event.detail.target === body) positionPassage(body, event.detail.xhr.responseURL);
   });
 }

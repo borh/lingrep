@@ -23,9 +23,9 @@ export function matchTotal(counts: readonly string[]) {
 
 export function runOptionsSummary({ retained, deriveCompounds, documentReach, policyDrops, overlaps }: RunOptions, translate: typeof t) {
     return [
-        retained === "0" ? translate("editor.all_matches") : translate("editor.run_options_retained", { n: retained }),
+        retained && retained !== "0" && translate("editor.run_options_retained", { n: retained }),
         deriveCompounds && translate("editor.derive_compounds"),
-        documentReach && translate("editor.document_reach"),
+        documentReach === false && translate("editor.no_document_reach"),
         policyDrops && translate("editor.policy_drops"),
         overlaps === "keep" && translate("editor.overlaps_keep"),
         overlaps === "longest" && translate("editor.overlaps_longest"),
@@ -716,7 +716,6 @@ if (typeof document !== "undefined") {
             bar()?.addEventListener("click", () => setCollapsed(false));
         });
         document.addEventListener("click", (event) => {
-            if ((event.target as Element).closest("[data-editor-fold]")) setCollapsed(true);
             // The sample drawer lives in the folded workspace.
             if ((event.target as Element).closest("[data-sample-drawer-open]")) setCollapsed(false, { persist: false });
             const starter = (event.target as Element).closest<HTMLElement>("[data-starter-pattern]");
