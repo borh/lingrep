@@ -17,11 +17,21 @@ instructions and known advisories for optional analyzers.
   counts across releases.
 - Install TypeScript (`tsc`) to build the web interface from source. The Nix
   development shell includes it.
-- Handle these per-sentence limits in JSON output.
+- Expect more matches from catalogs that test `unidic.*` keys over CoNLL-U
+  input whose MISC column carries `UnidicInfo`, such as UD Japanese GSD. Those
+  keys are now read from `UnidicInfo`. In 0.13.1 they were absent and the
+  tests matched nothing. For example, `[unidic.orthbase in {言える, いえる}]`
+  now matches in GSD.
+- For saved questions, use `{"kind":"window","tokens":500}` to group results
+  into windows of about 500 tokens. Older v2 files can still use `sentences`
+  for the same token count.
+- If a search exceeds a per-sentence limit, use
+  `location.corpus_sentence_ordinal` in the JSON diagnostic to find the
+  sentence. Narrow the pattern or reduce its repetition range before retrying.
 
 | Diagnostic | Search limit |
 |---|---|
-| `candidate_search_limit` | Candidate matches or value bindings. Narrow predicates or repetition ranges before retrying. |
+| `candidate_search_limit` | Candidate matches or value bindings |
 | `graph_assignment_limit` | Graph searches |
 | `interpretation_limit` | Alternative readings |
 
@@ -70,8 +80,13 @@ instructions and known advisories for optional analyzers.
 - Test the head of a linked span across sentences in the same document.
   Try `argument:[lemma=本]` in `relation(...)` or `peer:[lemma=彼]` in `same_entity(...)`.
   Use `& referent=著者` in `relation(...)` to select an external referent.
-- Run live searches in the web editor, explore dependencies and inspect
-  graph bindings. **Stop** cancels a search even before the server responds.
+- In **Question**, pin a completed run and preview a change to an LX
+  condition. Inspect gained and lost matches even when the total stays the same.
+- In **Analysis tools**, browse the full concordance by default or choose a
+  sample. Compare document groups by metadata, explore HDBSCAN clusters
+  and inspect pattern labels on the correspondence map.
+- Build an LX query from a sentence with **Explore dependencies**. Follow
+  edges and add constraints while the editor updates the query and counts.
 - [Import NPCMJ trees](docs/cli-usage-guide.md#import-npcmj-treebank-trees)
   from `.psd` files into CoNLL-U with phrase spans and content-word heads.
   The [NPCMJ catalog](patterns/phrase-structure/npcmj-constructions.lx)
@@ -83,17 +98,38 @@ instructions and known advisories for optional analyzers.
 - [Upgrade installer-managed copies](docs/installation.md#upgrade-ling) with
   `ling self upgrade`. If you lack an installation receipt, run the new
   installer once. For Nix installations, update through Nix.
+- `ling matches` and `ling summarize` warn when a CoNLL-U key has no
+  value in the scanned sentences (`attribute_unobserved`) or a dependency
+  label matches no edge in the requested graph (`relation_label_unobserved`).
+- A `where` constraint can refer to a node defined later in the same clause.
+  For example, `where $o -[nmod]-> n:[], $v -[obj]-> o:[]` binds `$o` in
+  the second constraint.
+
+### Changed
+
+- Text output from `ling matches` shows graph bindings above each match.
+  Use JSON or `--tsv --evidence` for scripts that need these bindings.
+- Matching and mining each allow up to 4 billion work steps per sentence.
+  Matching allows up to 16,777,216 graph assignments. These higher limits
+  let more searches finish on long sentences and can increase resource use.
 
 ### Fixed
 
+- LX rejects incomplete constraints that previously lost a condition during
+  parsing. For example, write `d:[upos!=NOUN]` to exclude nouns. The invalid
+  form `d:![upos=NOUN]` used to drop the negation.
+- Basic edges can test a bound node at either endpoint, including in a
+  negated constraint. Node bindings exclude words already named by
+  surface captures in the same basic dependency constraints.
+- LX rejects `path(comp:aux@pass)` instead of treating `pass` as a
+  separate step. Use `-[comp:aux@pass]->` to test the edge directly.
+- `ling fmt` preserves annotation tests, span heads and enhanced paths.
+- The CoNLL-U reader rejects noncanonical HEAD values such as `+2` and `02`.
+- `import-knp --semantic-relations` resolves links within each rhoknp
+  document in KWJA output. The 64 MiB limit applies per document.
 - You can switch languages and resize the editor when the browser blocks site storage.
 - If saving the upgrade receipt fails, the installer restores the executable,
   manual pages, completions and notices.
-- `import-knp --semantic-relations` splits KWJA output by rhoknp document ID.
-  Links resolve within each document. The 64 MiB limit applies per document.
-- Fixed premature search limits on long sentences with deeply nested spans.
-  Affected queries include `(?<s> []+) where span(K, $s.whole[feature="F"])`
-  and two captures separated by an unbounded gap.
 
 ## [0.13.1] - 2026-12-11
 
