@@ -4745,15 +4745,15 @@ async fn the_reader_uses_one_match_lookup_per_step_from_grouped_results() -> Web
         driver.find(By::Id("close-inspector")).await?.click().await?;
         wait_for(
             &driver,
-            "return !!document.querySelector('#inspector:not([open])')",
-            "the reader to close",
+            "return !document.querySelector('#inspector').open && !document.querySelector('#token-lab').classList.contains('reading')",
+            "the reader close handler to restore the match controls",
         )
         .await?;
         select_question_kwic(&driver).await?;
         wait_for(
             &driver,
-            "return !!document.querySelector('.kwic-list:not(.work-sample-list) > .kwic-row[aria-expanded=true] + #token-lab:not([hidden])')",
-            "the inspected match in KWIC",
+            "return !!document.querySelector('.kwic-list:not(.work-sample-list) > .kwic-row[aria-expanded=true] + #token-lab:not([hidden]) #document[href]')?.getClientRects().length",
+            "the inspected match and its visible document link in KWIC",
         )
         .await?;
         driver.find(By::Id("document")).await?.click().await?;
