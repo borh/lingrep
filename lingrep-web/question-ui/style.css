@@ -222,6 +222,10 @@ input[type=range]{min-height:24px}
 @media(min-width:481px){
 .search-status>.live-counts{display:none}
 }
+.search-status:has(>#cancel:not([hidden])):has(~#results .result-panel:not(.is-running)){
+  position:fixed;inset:auto 12px 12px auto;z-index:4;width:min(32rem,calc(100% - 24px));
+  background:var(--ground);border:1px solid var(--rule);border-radius:4px;padding:4px 8px;
+}
 .search-status:has(.status-dot.complete)>.status-dot{display:none}
 .search-status:has(.status-dot.complete)>#status{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap}
 .result-reading>.pattern-picker{display:inline-block;vertical-align:top;margin-inline-end:6px}

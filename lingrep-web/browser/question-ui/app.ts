@@ -738,7 +738,9 @@ function renderPanels(displayed:ReadonlyMap<string,RunSnapshot>,compared:boolean
     const pin=header.querySelector<HTMLButtonElement>('[data-pin]');
     if(pin&&run.phase==='complete')pin.onclick=()=>comparison.pin(run,state.completed,locale);
     const scopeRow=$('.result-scope',panel);
-    scopeRow.classList.toggle('visually-hidden',!prior&&!compared&&limited==null&&!run.where&&run.dataset===$<HTMLSelectElement>('#corpus').value);
+    const repeating=prior&&current!==null&&sameQueryInputs(recipe,recipeFor(current))&&
+      (current.phase==='running'||current.phase==='complete');
+    scopeRow.classList.toggle('visually-hidden',(!prior||repeating)&&!compared&&limited==null&&!run.where&&run.dataset===$<HTMLSelectElement>('#corpus').value);
     setConcordanceText(scopeRow,prior?`${title} · ${scope}`:scope);
     setConcordanceText($('.match-navigation',panel),locale==='ja'?'上下の矢印キーで移動します。':'Use the up and down arrow keys to move between results.');
     const notices=$('.result-notices',panel),noticeSignature=JSON.stringify(run.notices??[]);

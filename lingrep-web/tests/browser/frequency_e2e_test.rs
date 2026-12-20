@@ -5895,10 +5895,17 @@ async fn a_repeated_search_does_not_shift_the_page() -> WebDriverResult<()> {
                 .execute(
                     "window.__shift = 0; window.__moved = []; \
                      new PerformanceObserver((list) => { for (const e of list.getEntries()) { __shift += e.value; __moved.push([Math.round(e.startTime), e.value, ...(e.sources || []).map((s) => [s.node?.id || s.node?.className, Math.round(s.previousRect.y), Math.round(s.currentRect.y), Math.round(s.previousRect.height), Math.round(s.currentRect.height)])]); } }).observe({type: 'layout-shift'}); \
-                     window.__ran = document.querySelector('.result-panel').dataset.run; document.querySelector('#run').click();",
+                     const fetchRun = window.fetch, pending = new Promise(resolve => window.releaseRun = resolve); \
+                     window.fetch = async (...args) => { if (args[1]?.method === 'POST') await pending; return fetchRun(...args); }; \
+                     window.__ran = document.querySelector('.result-panel').dataset.run; \
+                     window.initialTop = document.querySelector('#results').getBoundingClientRect().top; \
+                     document.querySelector('#run').click();",
                     Vec::new(),
                 )
                 .await?;
+            two_frames(&driver).await?;
+            observed(&driver, "return !document.querySelector('#cancel').hidden && document.querySelector('#results').getBoundingClientRect().top === initialTop", json!(true), "Stop appears without moving the results").await?;
+            driver.execute("releaseRun()", vec![]).await?;
             wait_for(
                 &driver,
                 &format!("return document.querySelector('.result-panel').dataset.run !== window.__ran && (() => {{ {settled} }})()"),
