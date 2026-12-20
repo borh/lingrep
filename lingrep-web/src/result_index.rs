@@ -17,7 +17,7 @@ use lingrep_core::spill::TempReservation;
 use lingrep_core::token_match::AttributeKey;
 
 pub(crate) const DISK_BUDGET: u64 = 128 * 1024 * 1024;
-pub(crate) const DEFAULT_STORAGE_MIB: u32 = 2048;
+pub(crate) const DEFAULT_STORAGE_MIB: u32 = 8192;
 pub(crate) const SERVER_DISK_BUDGET: u64 = DEFAULT_STORAGE_MIB as u64 * 1024 * 1024;
 const RECORD_BYTES: usize = 1024 * 1024;
 const BUFFER_BYTES: usize = 4 * 1024 * 1024;
@@ -339,7 +339,7 @@ impl<S> SortedIndex<S> {
         let mut rows = Vec::new();
         if !sequences.is_empty() {
             let mut query = QueryBuilder::<Sqlite>::new(
-                "SELECT sequence, document, payload FROM matches WHERE sequence IN (",
+                "SELECT payload, source FROM occurrences WHERE sequence IN (",
             );
             let mut variables = query.separated(", ");
             for sequence in &sequences {
@@ -420,7 +420,7 @@ impl ResultIndex {
         limit: usize,
     ) -> Result<Vec<ResultOccurrence>, ResultIndexError> {
         sqlx::query(
-            "SELECT payload FROM matches WHERE pattern = ? ORDER BY sequence LIMIT ? OFFSET ?",
+            "SELECT payload, source FROM occurrences WHERE pattern = ? ORDER BY sequence LIMIT ? OFFSET ?",
         )
         .bind(pattern.index() as i64)
         .bind(integer(limit as u64)?)
@@ -440,7 +440,7 @@ impl ResultIndex {
         after: i64,
         limit: usize,
     ) -> Result<Vec<ResultOccurrence>, ResultIndexError> {
-        let mut query = QueryBuilder::new("SELECT sequence, document, payload FROM matches WHERE ");
+        let mut query = QueryBuilder::new("SELECT payload, source FROM occurrences WHERE ");
         self::scope(&mut query, pattern, document)?;
         query
             .push(" AND sequence > ")
@@ -562,7 +562,7 @@ impl ResultIndex {
         pattern: PatternKey,
         sentence: u64,
     ) -> Result<Vec<ResultOccurrence>, ResultIndexError> {
-        let mut query = QueryBuilder::new("SELECT sequence, document, payload FROM matches WHERE ");
+        let mut query = QueryBuilder::new("SELECT payload, source FROM occurrences WHERE ");
         scope(&mut query, pattern, None)?;
         query
             .push(" AND sentence = ")
@@ -601,7 +601,7 @@ impl ResultIndex {
         &self,
         sequence: u64,
     ) -> Result<Option<ResultOccurrence>, ResultIndexError> {
-        sqlx::query("SELECT sequence, document, payload FROM matches WHERE sequence = ?")
+        sqlx::query("SELECT payload, source FROM occurrences WHERE sequence = ?")
             .bind(integer(sequence)?)
             .fetch_optional(&self.pool)
             .await
@@ -656,7 +656,7 @@ impl ResultIndex {
         for (document, matches, tokens, prior) in docs {
             let skip = start.saturating_sub(prior as u64);
             let take = per_work.map_or(end - prior as u64 - skip, |n| n as u64);
-            let rows = sqlx::query("SELECT payload FROM matches WHERE pattern=? AND document=? ORDER BY sequence LIMIT ? OFFSET ?")
+            let rows = sqlx::query("SELECT payload, source FROM occurrences WHERE pattern=? AND document=? ORDER BY sequence LIMIT ? OFFSET ?")
                 .bind(pattern.index() as i64).bind(document).bind(integer(take)?).bind(integer(skip)?)
                 .fetch_all(&mut *connection).await.map_err(database)?
                 .into_iter().map(occurrence).collect::<Result<_,_>>()?;
@@ -810,7 +810,17 @@ impl ResultIndex {
         if after < -1 {
             return Err(ResultIndexError::InvalidPosition);
         }
-        sqlx::query("SELECT sequence, document, payload FROM matches WHERE sequence > ? ORDER BY sequence LIMIT ?").bind(after).bind(limit.clamp(1, 256) as i64).fetch_all(&self.pool).await.map_err(database)?.into_iter().map(occurrence).collect()
+        sqlx::query(
+            "SELECT payload, source FROM occurrences WHERE sequence > ? ORDER BY sequence LIMIT ?",
+        )
+        .bind(after)
+        .bind(limit.clamp(1, 256) as i64)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(database)?
+        .into_iter()
+        .map(occurrence)
+        .collect()
     }
 }
 
@@ -836,8 +846,12 @@ fn result_document(row: sqlx::sqlite::SqliteRow) -> ResultDocument {
 }
 
 fn occurrence(row: sqlx::sqlite::SqliteRow) -> Result<ResultOccurrence, ResultIndexError> {
-    rmp_serde::from_slice(row.get::<&[u8], _>("payload"))
-        .map_err(|error| ResultIndexError::Storage(error.to_string()))
+    let invalid = |error: rmp_serde::decode::Error| ResultIndexError::Storage(error.to_string());
+    let mut hit: ResultOccurrence =
+        rmp_serde::from_slice(row.get::<&[u8], _>("payload")).map_err(invalid)?;
+    (hit.source_name, hit.source_metadata) =
+        rmp_serde::from_slice(row.get::<&[u8], _>("source")).map_err(invalid)?;
+    Ok(hit)
 }
 
 #[derive(Debug)]
@@ -846,8 +860,14 @@ struct BufferedRow {
     document: i64,
     sentence: i64,
     pattern: i64,
+    source_id: i64,
     payload: Vec<u8>,
 }
+
+type Source = (
+    Arc<str>,
+    Option<Arc<serde_json::Map<String, serde_json::Value>>>,
+);
 
 #[derive(Debug)]
 pub(crate) struct ResultIndexWriter {
@@ -857,6 +877,8 @@ pub(crate) struct ResultIndexWriter {
     runtime: tokio::runtime::Handle,
     sequence: u64,
     buffered: Vec<BufferedRow>,
+    last_source: Option<(i64, Source)>,
+    sources: Vec<(i64, Vec<u8>)>,
     lengths: Vec<(i64, i64)>,
     buffered_bytes: usize,
     publication_attributes: Arc<[AttributeKey]>,
@@ -882,7 +904,10 @@ impl ResultIndexWriter {
             .map_err(database)?;
         runtime.block_on(async {
             set_page_limit(&mut connection, &reservation.space).await?;
-            sqlx::raw_sql("CREATE TABLE matches (sequence INTEGER PRIMARY KEY, pattern INTEGER NOT NULL, document INTEGER NOT NULL, sentence INTEGER NOT NULL, payload BLOB NOT NULL); CREATE INDEX match_pattern_order ON matches(pattern, sequence); CREATE INDEX match_document_order ON matches(pattern, document, sequence); CREATE TABLE documents (pattern INTEGER NOT NULL, document INTEGER NOT NULL, first_sequence INTEGER NOT NULL, first_sentence INTEGER NOT NULL, matches INTEGER NOT NULL, PRIMARY KEY(pattern, document)) WITHOUT ROWID; CREATE INDEX document_order ON documents(pattern, first_sequence); CREATE TABLE lengths (document INTEGER PRIMARY KEY, tokens INTEGER NOT NULL); BEGIN IMMEDIATE;").execute(&mut connection).await
+            sqlx::raw_sql("CREATE TABLE sources (source_id INTEGER PRIMARY KEY, source BLOB NOT NULL);
+                CREATE TABLE matches (sequence INTEGER PRIMARY KEY, pattern INTEGER NOT NULL, document INTEGER NOT NULL, sentence INTEGER NOT NULL, source_id INTEGER NOT NULL, payload BLOB NOT NULL);
+                CREATE VIEW occurrences AS SELECT matches.*, source FROM matches JOIN sources USING(source_id);
+                CREATE INDEX match_pattern_order ON matches(pattern, sequence); CREATE INDEX match_document_order ON matches(pattern, document, sequence); CREATE TABLE documents (pattern INTEGER NOT NULL, document INTEGER NOT NULL, first_sequence INTEGER NOT NULL, first_sentence INTEGER NOT NULL, matches INTEGER NOT NULL, PRIMARY KEY(pattern, document)) WITHOUT ROWID; CREATE INDEX document_order ON documents(pattern, first_sequence); CREATE TABLE lengths (document INTEGER PRIMARY KEY, tokens INTEGER NOT NULL); BEGIN IMMEDIATE;").execute(&mut connection).await
         }).map_err(database)?;
         Ok(Self {
             connection,
@@ -891,6 +916,8 @@ impl ResultIndexWriter {
             runtime,
             sequence: 0,
             buffered: Vec::with_capacity(BUFFER_ROWS),
+            last_source: None,
+            sources: Vec::new(),
             lengths: Vec::new(),
             buffered_bytes: 0,
             publication_attributes,
@@ -923,32 +950,55 @@ impl ResultIndexWriter {
         row: &mut ResultOccurrence,
     ) -> Result<(), ResultIndexError> {
         row.sequence = self.sequence;
+        // Consecutive hits usually share a source. Keep one previous value even
+        // across flushes, without assuming that metadata is constant per document.
+        let source = (
+            std::mem::take(&mut row.source_name),
+            row.source_metadata.take(),
+        );
         let mut bytes = LimitedBytes(Vec::new());
         // Nested graph and interpretation records can omit fields. Keep their names
         // so an omitted value never shifts the remaining fields in a positional record.
-        if row.reference.interpretations.is_empty()
-            && !row
-                .reference
-                .graph_bindings
-                .iter()
-                .any(|binding| matches!(binding, lingrep_core::fsm::GraphBinding::Document { .. }))
-        {
-            rmp_serde::encode::write(&mut bytes, row)
-        } else {
-            rmp_serde::encode::write_named(&mut bytes, row)
+        let encoded =
+            if row.reference.interpretations.is_empty()
+                && !row.reference.graph_bindings.iter().any(|binding| {
+                    matches!(binding, lingrep_core::fsm::GraphBinding::Document { .. })
+                })
+            {
+                rmp_serde::encode::write(&mut bytes, row)
+            } else {
+                rmp_serde::encode::write_named(&mut bytes, row)
+            };
+        (row.source_name, row.source_metadata) = source;
+        encoded.map_err(|_| ResultIndexError::BudgetExceeded)?;
+        let sequence = integer(self.sequence)?;
+        let previous = self.last_source.as_ref().filter(|(_, (name, metadata))| {
+            *name == row.source_name && *metadata == row.source_metadata
+        });
+        let source_id = previous.map_or(sequence, |(id, _)| *id);
+        let mut new_source = LimitedBytes(Vec::new());
+        if previous.is_none() {
+            rmp_serde::encode::write(&mut new_source, &(&row.source_name, &row.source_metadata))
+                .map_err(|_| ResultIndexError::BudgetExceeded)?;
         }
-        .map_err(|_| ResultIndexError::BudgetExceeded)?;
-        if self.buffered.len() >= BUFFER_ROWS || self.buffered_bytes + bytes.0.len() > BUFFER_BYTES
-        {
+        let added = bytes.0.len() + new_source.0.len();
+        if self.buffered.len() >= BUFFER_ROWS || self.buffered_bytes + added > BUFFER_BYTES {
             self.flush()?;
         }
-        let sequence = integer(self.sequence)?;
-        self.buffered_bytes += bytes.0.len();
+        self.buffered_bytes += added;
+        if source_id == sequence {
+            self.last_source = Some((
+                source_id,
+                (row.source_name.clone(), row.source_metadata.clone()),
+            ));
+            self.sources.push((source_id, new_source.0));
+        }
         self.buffered.push(BufferedRow {
             sequence,
             document: integer(row.document_ordinal)?,
             sentence: integer(row.reference.sentence_index)?,
             pattern: row.reference.pattern_key.index() as i64,
+            source_id,
             payload: bytes.0,
         });
         self.sequence += 1;
@@ -999,7 +1049,7 @@ impl ResultIndexWriter {
             return Ok(());
         }
         let mut matches = QueryBuilder::<Sqlite>::new(
-            "INSERT INTO matches (sequence, pattern, document, sentence, payload) ",
+            "INSERT INTO matches (sequence, pattern, document, sentence, source_id, payload) ",
         );
         matches.push_values(&self.buffered, |mut values, row| {
             values
@@ -1007,6 +1057,7 @@ impl ResultIndexWriter {
                 .push_bind(row.pattern)
                 .push_bind(row.document)
                 .push_bind(row.sentence)
+                .push_bind(row.source_id)
                 .push_bind(&row.payload);
         });
         let mut documents = QueryBuilder::<Sqlite>::new(
@@ -1031,6 +1082,18 @@ impl ResultIndexWriter {
                     (2 * bytes) as u64,
                 )
                 .await?;
+                if !self.sources.is_empty() {
+                    let mut sources =
+                        QueryBuilder::<Sqlite>::new("INSERT INTO sources (source_id, source) ");
+                    sources.push_values(self.sources.drain(..), |mut values, (id, data)| {
+                        values.push_bind(id).push_bind(data);
+                    });
+                    sources
+                        .build()
+                        .persistent(false)
+                        .execute(&mut self.connection)
+                        .await?;
+                }
                 matches
                     .build()
                     .persistent(false)
@@ -1388,6 +1451,12 @@ mod tests {
                 }
                 if bits & 16 != 0 { hit.captures[0].span = 3..4; }
                 let mut row = ResultOccurrence::from_reference(i as u64 / 12,hit);
+                row.source_name = format!("book-{}", i / 12).into();
+                if bits & 2 != 0 {
+                    row.source_metadata = Some(Arc::new(serde_json::Map::from_iter([
+                        ("chapter".into(), serde_json::json!(i / 5))
+                    ])));
+                }
                 row.sequence = i as u64;
                 row.pattern_ordinal = ordinals[pattern];
                 ordinals[pattern] += 1;
@@ -1785,6 +1854,27 @@ mod tests {
             Err(ResultIndexError::InvalidPosition)
         ));
         assert!(index.reference(600).await.unwrap().is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn repeated_sources_fit_across_batches_without_losing_metadata() {
+        let (index, last) = tokio::task::spawn_blocking(|| {
+            let mut writer = ResultIndexWriter::new(Arc::from([]), &test_budget()).unwrap();
+            let mut row = ResultOccurrence::from_reference(0, reference(0, 0));
+            row.source_name = "book".into();
+            row.source_metadata = Some(Arc::new(serde_json::Map::from_iter([(
+                "title".into(),
+                serde_json::json!("x".repeat(16 * 1024)),
+            )])));
+            for _ in 0..=BUFFER_ROWS {
+                writer.append_occurrence(&mut row).unwrap();
+            }
+            (writer.finish().unwrap(), row)
+        })
+        .await
+        .unwrap();
+        assert!(index.database_path().metadata().unwrap().len() < 1024 * 1024);
+        assert_eq!(index.reference(last.sequence).await.unwrap(), Some(last));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

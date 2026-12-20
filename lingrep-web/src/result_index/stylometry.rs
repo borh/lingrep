@@ -127,7 +127,7 @@ impl ResultIndex {
         }
         if measures && !works.is_empty() {
             let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
-                "SELECT document,payload FROM matches WHERE document IN (",
+                "SELECT payload, source FROM occurrences WHERE document IN (",
             );
             let mut ids = query.separated(",");
             for w in &works {

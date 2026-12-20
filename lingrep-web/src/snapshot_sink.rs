@@ -133,7 +133,7 @@ struct ResultIndexRecorder {
 enum ResultIndexState {
     #[default]
     Absent,
-    Recording(ResultIndexRecorder),
+    Recording(Box<ResultIndexRecorder>),
     Finalized {
         index: Arc<crate::result_index::ResultIndex>,
         preview: Vec<crate::result_index::ResultOccurrence>,
@@ -159,12 +159,12 @@ impl ResultIndexState {
             Arc::clone(&publication_attributes),
             reservation,
         )?;
-        Ok(Self::Recording(ResultIndexRecorder {
+        Ok(Self::Recording(Box::new(ResultIndexRecorder {
             journal,
             preview: Vec::new(),
             preview_bytes: 0,
             publication_attributes,
-        }))
+        })))
     }
 
     fn is_recording(&self) -> bool {

@@ -78,7 +78,7 @@ Options:
       --result-storage-mib <RESULT_STORAGE_MIB>
           Shared disk budget in MiB for temporary result and sort indexes
 [..]
-          [default: 2048]
+          [default: 8192]
 
       --result-cache-dir <RESULT_CACHE_DIR>
           Store completed Question indexes in a private directory for reuse after restart. The cache has a separate disk allowance equal to --result-storage-mib

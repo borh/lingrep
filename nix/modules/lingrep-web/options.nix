@@ -272,7 +272,7 @@
       };
       resultStorageMiB = lib.mkOption {
         type = lib.types.ints.between 1 4294967295;
-        default = 2048;
+        default = 8192;
         description = "Shared disk budget in MiB for temporary result and sort indexes (`--result-storage-mib`).";
       };
       maxRecordBytes = lib.mkOption {

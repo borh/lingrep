@@ -79,9 +79,9 @@ stops the rerun. For a saved question that uses `near`, a word-vector
 mismatch also stops the scan. Use **Search with the current word vectors**
 to accept a different table. Each linked run records its own table digest.
 
-Temporary result and sort indexes share a disk budget of 2 GiB by default.
-Set `--result-storage-mib 8192` or `settings.resultStorageMiB = 8192;` on
-NixOS to allow 8 GiB. Choose a temporary filesystem with enough space.
+Temporary result and sort indexes share a disk budget of 8 GiB by default.
+Set `--result-storage-mib 2048` or `settings.resultStorageMiB = 2048;` on
+NixOS to limit them to 2 GiB. Choose a temporary filesystem with enough space.
 A memory-backed temporary directory uses RAM for these files.
 
 Each index starts with 64 KiB and grows as needed. The server expires older
