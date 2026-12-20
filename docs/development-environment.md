@@ -240,8 +240,9 @@ scripts/run_lingrep_web_layout_e2e.sh
 
 Run the layout tests inside `nix develop`. On Linux, the shell provides
 Chromium and ChromeDriver. On macOS, install Chrome in `/Applications`.
-If the shell's ChromeDriver is incompatible with the installed Chrome, set
-`CHROMEDRIVER` to the path of a compatible driver.
+The runner checks `PATH` and then `~/Library/Caches/lingrep/chromedriver/<major>`
+for a driver matching Chrome's major version. Set `CHROMEDRIVER` to select a
+specific executable instead.
 [ChromeDriver version selection](https://developer.chrome.com/docs/chromedriver/downloads/version-selection)
 
 Tests that require WebDriver are marked `#[ignore]` by default. The layout

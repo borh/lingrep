@@ -323,6 +323,7 @@ for command_name in bash cat dirname rm tee uname mktemp seq sed sleep; do
 done
 original_path=$PATH
 export PATH="$temporary/bin"
+export HOME="$temporary"
 CHROMEDRIVER="$temporary/alternate chromedriver" run_mode --full
 if run_mode --full; then
     echo "full mode must fail when browser prerequisites are absent" >&2

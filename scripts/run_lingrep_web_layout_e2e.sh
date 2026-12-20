@@ -16,8 +16,29 @@ fi
 platform=$(uname -s)
 driver=${CHROMEDRIVER:-chromedriver}
 if [ "$platform" = Darwin ]; then
-    if ! command -v "$driver" >/dev/null; then
-        echo "browser checks on macOS require Chrome and a matching ChromeDriver. Set CHROMEDRIVER to the driver executable." >&2
+    if [[ -z ${CHROMEDRIVER:-} ]]; then
+        chrome=/Applications/Google\ Chrome.app/Contents/Info.plist
+        version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$chrome" 2>/dev/null) || {
+            echo "Browser checks require Google Chrome in /Applications." >&2
+            exit 2
+        }
+        major=${version%%.*}
+        cached="$HOME/Library/Caches/lingrep/chromedriver/$major"
+        driver=
+        while IFS= read -r candidate; do
+            [[ -x $candidate ]] || continue
+            reported=$("$candidate" --version 2>/dev/null) || continue
+            if [[ $reported == "ChromeDriver $major."* ]]; then
+                driver=$candidate
+                break
+            fi
+        done < <(type -ap chromedriver || true; printf '%s\n' "$cached")
+        if [[ -z $driver ]]; then
+            echo "browser checks require ChromeDriver $major for Chrome $version. Set CHROMEDRIVER or install it at $cached." >&2
+            exit 2
+        fi
+    elif ! command -v "$driver" >/dev/null; then
+        echo "CHROMEDRIVER is not executable: $driver" >&2
         exit 2
     fi
 elif ! command -v chromium >/dev/null || ! command -v "$driver" >/dev/null; then

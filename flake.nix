@@ -817,6 +817,7 @@
                   name = "lingrep-darwin-release";
                   runtimeInputs = [
                     pinnedToolchain
+                    pkgs.typescript
                     pkgs.cmake
                     pkgs.git
                     pkgs.pkg-config
