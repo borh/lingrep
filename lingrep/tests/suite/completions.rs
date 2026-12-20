@@ -97,11 +97,24 @@ printf '%s\n' "${COMPREPLY[@]}"
     String::from_utf8(output.stdout).unwrap()
 }
 
-/// The prompt that `completest_pty` configures for Zsh and Elvish; its presence
-/// distinguishes a completion result from a startup timeout (see
-/// [`complete_after_the_shell_is_ready`]).
 #[cfg(unix)]
-const SHELL_PROMPT: &str = "% ";
+#[test]
+fn an_echoed_command_is_not_a_completion() {
+    let input = "ling contr\t\t";
+    assert!(!completion_ready("% ling contr", input));
+    assert!(!completion_ready("ling contr", input));
+    assert!(completion_ready("% ling contracts ", input));
+    assert!(completion_ready("% ling contr\ncontracts", input));
+}
+
+#[cfg(unix)]
+fn completion_ready(screen: &str, input: &str) -> bool {
+    // A cold Zsh can echo the prompt and input before loading the completer.
+    screen.split_once("% ").is_some_and(|(_, response)| {
+        let response = response.trim_end();
+        !response.is_empty() && response != input.trim_end()
+    })
+}
 
 #[cfg(unix)]
 fn complete_after_the_shell_is_ready(
@@ -116,13 +129,13 @@ fn complete_after_the_shell_is_ready(
         let screen = runtime
             .complete(input, term)
             .unwrap_or_else(|error| panic!("running {shell} for {input:?}: {error}"));
-        if screen.contains(SHELL_PROMPT) {
+        if completion_ready(&screen, input) {
             return screen;
         }
     }
     panic!(
-        "{shell} never reached its prompt in {ATTEMPTS} attempts at {input:?}: \
-         the completion harness is timing out during shell startup"
+        "{shell} did not produce a completion in {ATTEMPTS} attempts at {input:?}: \
+         the completion harness saw no response beyond the input"
     );
 }
 
