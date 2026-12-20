@@ -259,25 +259,24 @@ onLocaleChange(() => {
 
 function pointEvent(event: Event) {
   const point =
-    event.target instanceof Element && event.target.closest<SVGGElement>(".correspondence-plot g[data-location]");
+    event.target instanceof Element && event.target.closest<SVGGElement>(".correspondence-plot g[role=button]");
   if (!point) return;
   const figure = point.closest("figure")!;
-  const points = [...figure.querySelectorAll<SVGGElement>("g[data-location]")];
+  const points = [...figure.querySelectorAll<SVGGElement>("g[role=button]")];
   if (event instanceof KeyboardEvent && ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) {
     event.preventDefault();
     const step = ["ArrowRight", "ArrowDown"].includes(event.key) ? 1 : -1;
     points[(points.indexOf(point) + step + points.length) % points.length].focus();
     return;
   }
-  const [x, y] = point.dataset.location!.split(",").map(Number);
-  const labels = [];
+  const leaving = event.type === "pointerout" || event.type === "focusout";
+  if (leaving && !point.classList.contains("active")) return;
+  const active = leaving ? figure.querySelector("g:focus-visible") : point;
   for (const p of points) {
-    const [a, b] = p.dataset.location!.split(",").map(Number);
-    const near = Math.hypot(a - x, b - y) < 7;
-    p.classList.toggle("active", near);
-    if (near) labels.push(p.getAttribute("aria-label"));
-    if (event.type !== "pointerover") p.tabIndex = p === point ? 0 : -1;
+    p.classList.toggle("active", p === active);
+    if (event.type === "focusin" || event.type === "click") p.tabIndex = p === point ? 0 : -1;
   }
-  figure.querySelector("output")!.textContent = labels.join(" · ");
+  figure.querySelector("output")!.textContent = active?.getAttribute("aria-label") ?? "";
 }
-for (const event of ["pointerover", "focusin", "click", "keydown"]) document.addEventListener(event, pointEvent);
+for (const event of ["pointerover", "pointerout", "focusin", "focusout", "click", "keydown"])
+  document.addEventListener(event, pointEvent);

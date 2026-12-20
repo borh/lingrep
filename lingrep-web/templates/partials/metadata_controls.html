@@ -1,0 +1,14 @@
+<div class="metadata-toolbar">
+<select id="metadata-field" aria-label="Metadata field"></select>
+<input type="search" id="metadata-query" placeholder="Find a value…" aria-label="Find a metadata value">
+<label>
+<input type="checkbox" id="metadata-exclude"> <span data-ja="選んだ値を除外">Exclude these values</span></label>
+<button class="btn btn-secondary" id="metadata-close" type="button" data-ja="閉じる">Close</button></div>
+<p id="metadata-state" role="status"></p>
+<p id="metadata-validation" class="error" role="alert" hidden></p>
+<p id="metadata-vocabulary" class="vocabulary" hidden>NDC9: <a href="https://www.jla.or.jp/committees/bunrui/ndc-data/" target="_blank" rel="noopener">JLA / NDL · CC BY</a></p>
+<div id="metadata-values"></div>
+<footer>
+<button class="btn btn-secondary" id="metadata-previous" type="button" data-ja="前の値">Previous values</button>
+<button class="btn btn-secondary" id="metadata-next" type="button" data-ja="次の値">Next values</button>
+<button class="btn btn-secondary" id="metadata-clear" type="button" data-ja="条件を消去">Clear conditions</button></footer>

@@ -365,7 +365,7 @@ async fn query_library_uses_real_indexeddb_and_enhanced_editor() -> WebDriverRes
     submit_source(&driver, "a := [upos=NOUN].").await?;
 
     for _ in 0..100 {
-        if counter.load(Ordering::SeqCst) == 3 {
+        if counter.load(Ordering::SeqCst) == 3 && row_name(&driver).await? == "a" {
             break;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;

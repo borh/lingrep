@@ -25,7 +25,7 @@ export function scopeClause(metadata: Record<string,MetadataCondition>, raw='') 
   return clauses.join(' & ');
 }
 
-export function metadataValueLabel(config: Configuration,field: string,value: MetadataValue,locale: Locale,fallback=String(value)): string {
+export function metadataValueLabel(config: Pick<Configuration,'labels'>,field: string,value: MetadataValue,locale: Locale,fallback=String(value)): string {
   const names=typeof value==='string'?config.labels?.[`@document.${field}`]?.values?.[value]?.labels:undefined;
   const name=names?.[locale];
   return name===undefined?(names?String(value):fallback):name===value?String(value):`${value} ${name}`;
@@ -95,16 +95,15 @@ export function questionSettings(params: URLSearchParams): QuestionSettings {
   return {metadata,raw:params.get('raw')??(params.has('metadata')?'':params.get('where')??''),context:number('context',12,0,24),lines:number('lines',20,1,Number.MAX_SAFE_INTEGER)};
 }
 
-export function initQuestion(config: Configuration, {changed,viewChanged,search,getLocale}: {changed(commit?: boolean | Event): void;viewChanged(field: 'context' | 'lines'): void;search(): void;getLocale(): Locale}, initialParams=new URLSearchParams(location.hash.slice(1))): QuestionControls {
-  const state=questionSettings(initialParams);
-  $<HTMLInputElement>('#where').value=state.raw;
-  state.context=Number.isFinite(state.context)?Math.round(state.context):12;
-  $<HTMLInputElement>('#context-size').value=String(state.context);
-  state.lines=Number.isFinite(state.lines)?Math.max(1,Math.min(Number.MAX_SAFE_INTEGER,Math.round(state.lines))):20;
-  $<HTMLInputElement>('#line-limit').value=String(state.lines);
+export function questionConfig(){
+  return request<Configuration>('api/questions/config');
+}
+
+export function initMetadata(config: Pick<Configuration,'labels'>, state: Pick<QuestionSettings,'metadata'|'raw'>,
+  corpus: HTMLSelectElement|HTMLInputElement, getLocale:()=>Locale, changed:(commit:boolean)=>void, cancelPending?:()=>void){
   const picker = $('#metadata-picker');
+  const captions=[...picker.querySelectorAll<HTMLElement>('[data-ja]')].map(node=>({node,en:node.textContent!}));
   const toggle = $<HTMLButtonElement>('#scope-toggle');
-  const corpus = $<HTMLSelectElement>('#corpus');
   const selector = $<HTMLSelectElement>('#metadata-field');
   const queryBox = $<HTMLInputElement>('#metadata-query');
   const exclude = $<HTMLInputElement>('#metadata-exclude');
@@ -118,20 +117,15 @@ export function initQuestion(config: Configuration, {changed,viewChanged,search,
   let fieldRead: AbortController | undefined;
   let valueRead: AbortController | undefined;
   let valueTimer: ReturnType<typeof setTimeout> | undefined;
-  let searchTimer: ReturnType<typeof setTimeout> | undefined;
   const metadataURL = () => `api/questions/data/${corpus.value}/metadata`;
   const text=(en: string,ja: string)=>getLocale()==='ja'?ja:en;
   function localizeNumberErrors(){
-    for(const [id,en,ja] of [
-      ['reading-validation','Use whole numbers for reading settings.','表示の設定には整数を入力してください。'],
-      ['metadata-validation','Use whole numbers within this field’s bounds, with the minimum no greater than the maximum.','項目の範囲内の整数で、下限が上限を超えない値を入力してください。'],
-    ]){const node=$('#'+id),message=text(en,ja);if(node.textContent!==message)node.textContent=message;}
+    $('#metadata-validation').textContent=text('Use whole numbers within this field’s bounds, with the minimum no greater than the maximum.','項目の範囲内の整数で、下限が上限を超えない値を入力してください。');
   }
   const label=(field: string,locale=getLocale())=>config.labels?.[`@document.${field}`]?.labels?.[locale]??(locale==='en'?field.replaceAll('_',' '):field);
   function changedScope(runSearch=true) {
     state.raw=$<HTMLInputElement>('#where').value;
     renderChips();changed(runSearch);
-    clearTimeout(searchTimer);if(runSearch)searchTimer=setTimeout(search,300);
   }
   function conditions(locale: Locale): [string,string][] {
     const labels: [string,string][]=[];
@@ -153,10 +147,12 @@ export function initQuestion(config: Configuration, {changed,viewChanged,search,
   }
   function renderChips() {
     const active=conditions(getLocale());
-    $('#scope-label').textContent=active.length||state.raw?text('selected documents','条件に合う文書'):text('all documents','すべての文書');
+    const label=toggle.querySelector('#scope-label');
+    if(label)label.textContent=active.length||state.raw?text('selected documents','条件に合う文書'):text('all documents','すべての文書');
     $('#scope-chips').innerHTML=active.map(([key,description])=>`<button type="button" class="scope-chip" data-field="${esc(key)}">${esc(description)}<span aria-hidden="true"> ×</span></button>`).join('');
     for(const button of $('#scope-chips').querySelectorAll<HTMLButtonElement>('button'))button.addEventListener('click',()=>{delete state.metadata[button.dataset.field??''];changedScope();if(button.dataset.field===selector.value)loadValues();});
-    $('#clause-preview').textContent=scopeClause(state.metadata,state.raw)||text('All documents','すべての文書');
+    const preview=picker.querySelector('#clause-preview');
+    if(preview)preview.textContent=scopeClause(state.metadata,state.raw)||text('All documents','すべての文書');
   }
   function renderFields(selected = selector.value) {
     selector.innerHTML = fields.map(f => `<option value="${esc(f.key)}">${esc(label(f.key))} (${f.present.toLocaleString()})</option>`).join('');
@@ -182,7 +178,7 @@ export function initQuestion(config: Configuration, {changed,viewChanged,search,
       fields = data.fields.filter(field => !hiddenMetadataFields.has(field.key) && writableKey(field.key));
       status.textContent = '';
       if (!fields.length) {
-        if (!state.raw) {
+        if (!state.raw || !picker.contains($('#where'))) {
           closePicker();
           toggle.disabled = true;
           toggle.title = text('This corpus has no document metadata to choose from.','このコーパスの文書には、絞り込みに使える情報（メタデータ）がありません。');
@@ -253,7 +249,7 @@ export function initQuestion(config: Configuration, {changed,viewChanged,search,
     }
     function updateRange(dragging=false) {
       lower.max=upper.value||String(max);upper.min=lower.value||String(min);
-      if(!validRange()){clearTimeout(searchTimer);return;}
+      if(!validRange()){cancelPending?.();return;}
       state.metadata[key]={numeric:true,min:lower.value,max:upper.value};
       describeRange();
       changedScope(!dragging);
@@ -332,14 +328,15 @@ export function initQuestion(config: Configuration, {changed,viewChanged,search,
     picker.hidden = true;
     toggle.setAttribute('aria-expanded', 'false');
   }
-  toggle.addEventListener('click', () => {
+  function togglePicker(){
     if (!picker.hidden) return closePicker();
     picker.hidden = false;
     toggle.setAttribute('aria-expanded', 'true');
     if (fieldRead) return;
     if (!fields.length) void loadFields();
     else if (!values.firstElementChild) loadValues();
-  });
+  }
+  toggle.addEventListener('click',togglePicker);
   picker.addEventListener('keydown',event=>{if(event.key!=='Escape')return;event.preventDefault();event.stopPropagation();closePicker();toggle.focus();});
   $('#metadata-close').addEventListener('click',()=>{closePicker();toggle.focus();});
   selector.addEventListener('change', () => {
@@ -358,15 +355,71 @@ export function initQuestion(config: Configuration, {changed,viewChanged,search,
     changedScope();
   });
   $<HTMLInputElement>('#where').addEventListener('input',()=>changedScope());
-  $('#metadata-clear').addEventListener('click',()=>{state.metadata=Object.create(null);state.raw='';$<HTMLInputElement>('#where').value='';changedScope();loadValues();});
-  corpus.addEventListener('change', () => {
-    state.metadata = Object.create(null);
+  function clearSelections(){
+    state.metadata=Object.create(null);
+    state.raw=$<HTMLInputElement>('#where').value;
+    renderChips();
+    loadValues();
+  }
+  $('#metadata-clear').addEventListener('click',()=>{
+    $<HTMLInputElement>('#where').value='';
+    clearSelections();
+    changed(true);
+  });
+  function reset(){
     renderChips();
     void loadFields();
-    clearTimeout(searchTimer);
+  }
+  reset();
+  return {reset,togglePicker,clearSelections,where:()=>scopeClause(state.metadata,$<HTMLInputElement>('#where').value),scopeSummary(locale:Locale){
+    const labels=conditions(locale).map(([,description])=>description);
+    const raw=$<HTMLInputElement>('#where').value.trim();
+    if(raw)labels.push(raw);
+    return labels.join(' · ');
+  },localize(){
+    localizeNumberErrors();
+    renderChips();
+    for(const {node,en} of captions)node.textContent=text(en,node.dataset.ja!);
+    queryBox.placeholder=text('Find a value…','値を検索…');
+    queryBox.setAttribute('aria-label',text('Find a metadata value','メタデータの値を検索'));
+    selector.setAttribute('aria-label',text('Metadata field','メタデータの項目'));
+    picker.setAttribute('aria-label',text('Document metadata','文書のメタデータ'));
+    for(const input of document.querySelectorAll<HTMLElement>('.number-span'))input.title=text('Drag horizontally or type a number. Hold Shift for precise dragging','左右にドラッグ、または数値を入力。Shift キーで細かく調整');
+    if(fields.length){renderFields();firstValues();}
+  }};
+}
+
+export function initQuestion(config: Configuration, {changed,viewChanged,search,getLocale}: {changed(commit?: boolean | Event): void;viewChanged(field: 'context' | 'lines'): void;search(): void;getLocale(): Locale}, initialParams=new URLSearchParams(location.hash.slice(1))): QuestionControls {
+  const state=questionSettings(initialParams);
+  $<HTMLInputElement>('#where').value=state.raw;
+  state.context=Number.isFinite(state.context)?Math.round(state.context):12;
+  $<HTMLInputElement>('#context-size').value=String(state.context);
+  state.lines=Number.isFinite(state.lines)?Math.max(1,Math.min(Number.MAX_SAFE_INTEGER,Math.round(state.lines))):20;
+  $<HTMLInputElement>('#line-limit').value=String(state.lines);
+  const corpus = $<HTMLSelectElement>('#corpus');
+  let searchTimer: ReturnType<typeof setTimeout> | undefined;
+  const cancelPending=()=>clearTimeout(searchTimer);
+  const scope=initMetadata(config,state,corpus,getLocale,runSearch=>{
+    changed(runSearch);
+    cancelPending();
+    if(runSearch)searchTimer=setTimeout(search,300);
+  },cancelPending);
+  const text=(en:string,ja:string)=>getLocale()==='ja'?ja:en;
+  function localizeNumberErrors(){
+    $('#reading-validation').textContent=text('Use whole numbers for reading settings.','表示の設定には整数を入力してください。');
+  }
+  corpus.addEventListener('change', () => {
+    state.metadata = Object.create(null);
+    scope.reset();
+    cancelPending();
     changed();
     search();
   });
+  function readingSentence(){
+    $('#show-context').textContent=text('Show',$('#kwic-line-limit').hidden?'前後':'KWIC');
+    $('#kwic-lines').textContent=text(state.lines===1?'KWIC line,':'KWIC lines,','行、');
+    $('#context-end').textContent=text(state.context===1?'token on each side.':'tokens on each side.','トークンずつ表示。');
+  }
   function validateReadingNumbers(){
     const inputs=[$<HTMLInputElement>('#context-size'),$<HTMLInputElement>('#line-limit')],valid=inputs.every(input=>input.checkValidity());
     for(const input of inputs)input.setAttribute('aria-invalid',String(!input.checkValidity()));
@@ -380,34 +433,25 @@ export function initQuestion(config: Configuration, {changed,viewChanged,search,
       const value=Number(input.value);
       if(state[field]===value)return;
       state[field]=value;
+      readingSentence();
       viewChanged(field);
     },validateReadingNumbers);
   }
-  renderChips();void loadFields();
-  return {state,cancelPendingSearch(){clearTimeout(searchTimer);},setLineLimit(visible:boolean,hasLines:boolean){
+  return {state,cancelPendingSearch:cancelPending,setLineLimit(visible:boolean,hasLines:boolean){
     const label=$('#kwic-line-limit'),input=$<HTMLInputElement>('#line-limit');
     const disabled=!visible||!hasLines;
     if(label.hidden===!visible&&input.disabled===disabled)return;
     if(disabled&&!input.checkValidity()){input.value=String(state.lines);paintNumber(input);}
     label.hidden=!visible;
+    readingSentence();
     input.disabled=disabled;
     validateReadingNumbers();
-  },where:()=>scopeClause(state.metadata,$<HTMLInputElement>('#where').value),scopeSummary(locale:Locale){
-    const labels=conditions(locale).map(([,description])=>description);
-    const raw=$<HTMLInputElement>('#where').value.trim();
-    if(raw)labels.push(raw);
-    return labels.join(' · ');
-  },entries:()=>({metadata:JSON.stringify(state.metadata),raw:$<HTMLInputElement>('#where').value,context:state.context,lines:state.lines}),restore(params:URLSearchParams){
-    clearTimeout(searchTimer);Object.assign(state,questionSettings(params));
+  },where:scope.where,scopeSummary:scope.scopeSummary,entries:()=>({metadata:JSON.stringify(state.metadata),raw:$<HTMLInputElement>('#where').value,context:state.context,lines:state.lines}),restore(params:URLSearchParams){
+    cancelPending();Object.assign(state,questionSettings(params));
+    readingSentence();
     $<HTMLInputElement>('#where').value=state.raw;$<HTMLInputElement>('#context-size').value=String(state.context);$<HTMLInputElement>('#line-limit').value=String(state.lines);
     for(const input of document.querySelectorAll('.number-span'))input.removeAttribute('aria-invalid');
     $('#reading-validation').hidden=true;$('#metadata-validation').hidden=true;
-    renderChips();
-    void loadFields();
-  },localize(){localizeNumberErrors();for(const input of document.querySelectorAll<HTMLElement>('.number-span'))input.title=text('Drag horizontally or type a number. Hold Shift for precise dragging','左右にドラッグ、または数値を入力。Shift キーで細かく調整');renderChips();
-    if (fields.length) {
-      renderFields();
-      firstValues();
-    }
-  }};
+    scope.reset();
+  },localize(){readingSentence();localizeNumberErrors();scope.localize();}};
 }

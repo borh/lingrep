@@ -4062,9 +4062,19 @@ async fn by_work_summary_uses_the_full_result_scope_after_scoped_kwic() -> WebDr
         open_by_work(&driver).await?;
         let all_works = "return document.querySelectorAll('.work-sample-list .document-heading').length === 6 && document.querySelector('.evidence-sentence').textContent.includes('6 of 8 documents')";
         wait_for(&driver, all_works, "the complete cross-work results").await?;
+        let bounds = "const r = document.querySelector('#results').getBoundingClientRect(); return [r.left, r.right]";
+        let work_bounds = driver.execute(bounds, Vec::new()).await?.json().clone();
         let caption = driver.find(By::Css(".evidence-sentence")).await?.text().await?;
         select_question_kwic(&driver).await?;
         wait_for(&driver, "return document.querySelectorAll('.kwic-list > .kwic-row').length === 20", "the unscoped KWIC").await?;
+        observed(&driver, bounds, work_bounds, "switching to KWIC keeps both result edges fixed").await?;
+        observed(
+            &driver,
+            "return !!document.querySelector('#question-sentence #edit-source + #toggle-source') && \
+                    /KWIC lines,\\s+with\\s+tokens on each side\\./.test(document.querySelector('.reading-controls').innerText)",
+            json!(true),
+            "the source action belongs to the definition and reading settings form a sentence",
+        ).await?;
         observed(
             &driver,
             "return !document.querySelector('#line-limit').disabled && document.querySelector('#line-limit').getClientRects().length > 0",
@@ -6351,6 +6361,38 @@ async fn workbench_pages_keep_only_visible_rows_and_inspect_original_ordinals()
           const form = document.querySelector('[data-download-kwic]');
           return Object.fromEntries(new FormData(form, form.querySelector('button')));
         "#, json!({"download":"true","descending":"true","q":"犬"}), "the download includes the whole filtered selection in display order").await?;
+        assert_no_page_errors(&driver).await
+    }.await;
+    driver.quit().await?;
+    served.server.abort();
+    result
+}
+
+#[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
+async fn workbench_combines_document_picker_and_typed_conditions() -> WebDriverResult<()> {
+    let driver = driver().await?;
+    let served = serve_entries().await;
+    let result: WebDriverResult<()> = async {
+        driver.goto(format!("{}workbench", served.base.trim_end_matches("frequencies"))).await?;
+        wait_for(&driver, "return !!document.querySelector('#corpus-editor .cm-content')", "the editor").await?;
+        driver.execute("const source=document.querySelector('#corpus-pattern'); source.value='all := [].'; source.dispatchEvent(new Event('input',{bubbles:true}));",vec![]).await?;
+        driver.find(By::Css("[data-search-scope] summary")).await?.click().await?;
+        driver.find(By::Css("[data-scope-clause]")).await?.send_keys("@document.year >= 1950").await?;
+        driver.find(By::Id("scope-toggle")).await?.click().await?;
+        wait_for(&driver, "return !!document.querySelector('#metadata-field option[value=genre]')", "document fields").await?;
+        driver.execute("const f=document.querySelector('#metadata-field'); f.value='genre'; f.dispatchEvent(new Event('change'));", vec![]).await?;
+        wait_for(&driver, "return !!document.querySelector('#metadata-values input[data-value]')", "genre values").await?;
+        driver.find(By::Css("#metadata-values input[data-value]")).await?.click().await?;
+        let clause = "return JSON.parse(document.querySelector('[data-search-scope-value]').value).clause";
+        let combined = driver.execute(clause, vec![]).await?.json().clone();
+        assert!(combined.as_str().unwrap().starts_with("(@document.year >= 1950) & @document.genre in {"), "{combined}");
+        driver.find(By::Css("[data-search-scope] button[type=submit]")).await?.click().await?;
+        wait_for(&driver, "return !!document.querySelector('[data-scope-clause-applied]')", "applied conditions").await?;
+        assert_eq!(driver.find(By::Css("[data-scope-clause-applied]")).await?.text().await?, combined);
+        driver.find(By::Css("[data-search-scope] summary")).await?.click().await?;
+        driver.find(By::Css("#scope-chips button")).await?.click().await?;
+        observed(&driver, clause, json!("@document.year >= 1950"), "removing a filter preserves typed conditions").await?;
         assert_no_page_errors(&driver).await
     }.await;
     driver.quit().await?;

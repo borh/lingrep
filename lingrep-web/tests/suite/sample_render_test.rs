@@ -45,8 +45,9 @@ fn matched_renders_inline_tokens_and_captures_without_fetch_urls() {
         "the capture bar is rendered: {html}"
     );
     assert!(
-        html.contains("<template id=\"sample-match-0\">")
-            && html.contains("data-sample-capture-row=\"0\""),
+        html.split_once(r#"<template id="sample-match-0" data-pattern-name="v">"#)
+            .and_then(|(_, rest)| rest.split_once("</template>"))
+            .is_some_and(|(detail, _)| detail.contains(r#"data-sample-capture-row="0""#)),
         "the capture's row is rendered in its match's detail: {html}"
     );
     // Inline contract: NO per-token inspect fetch URLs in the sample fragment.

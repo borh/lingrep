@@ -22,7 +22,7 @@
             {% if let Some(caption) = point.caption %}<line class="correspondence-leader" x1="{{ point.x }}" y1="{{ point.y }}" x2="{% if point.section %}510{% else %}170{% endif %}" y2="{{ caption.y }}"/>{% endif %}
           {% endfor %}
           {% for point in plot.points %}
-            <g tabindex="{% if loop.first %}0{% else %}-1{% endif %}" role="button" aria-label="{{ point.label }} · {{ point.coordinate_x }}, {{ point.coordinate_y }}" data-location="{{ point.x }},{{ point.y }}" class="{% if point.section %}correspondence-section{% else %}correspondence-row{% endif %}">
+            <g tabindex="{% if loop.first %}0{% else %}-1{% endif %}" role="button" aria-label="{{ point.label }} · {{ point.coordinate_x }}, {{ point.coordinate_y }}" class="{% if point.section %}correspondence-section{% else %}correspondence-row{% endif %}">
               {% if point.section %}<rect x="{{ point.x }}" y="{{ point.y }}" width="8" height="8" transform="translate(-4 -4)"><title>{{ point.label }}</title></rect>
               {% else %}<circle cx="{{ point.x }}" cy="{{ point.y }}" r="3.5"><title>{{ point.label }}</title></circle>{% endif %}
               {% if let Some(caption) = point.caption %}<text y="{{ caption.y }}" dominant-baseline="central"{% if point.section %} x="516"{% else %} x="164" text-anchor="end"{% endif %}>{{ caption.text }}</text>{% endif %}

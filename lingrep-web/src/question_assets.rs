@@ -31,6 +31,10 @@ pub(crate) fn page(seed: Value, frequency_view: bool) -> Html<String> {
     Html(
         INDEX
             .replace(
+                "<template id=\"metadata-controls\"></template>",
+                include_str!("../templates/partials/metadata_controls.html"),
+            )
+            .replace(
                 "<template id=\"site-routes\"></template>",
                 &site_routes("question"),
             )
@@ -129,6 +133,11 @@ async fn asset(Path(name): Path<String>, headers: HeaderMap) -> Response {
         (
             "site.css",
             include_bytes!("../question-ui/site.css"),
+            "text/css; charset=utf-8",
+        ),
+        (
+            "metadata.css",
+            include_bytes!("../question-ui/metadata.css"),
             "text/css; charset=utf-8",
         ),
         (

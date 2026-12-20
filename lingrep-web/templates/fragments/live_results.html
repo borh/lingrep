@@ -4,7 +4,6 @@
   <p class="muted" data-i18n="results.stopped_note">Counts cover the sentences scanned before you stopped the run. Search again and let the run complete to open its concordance.</p>
   {% else %}
   <h2 data-i18n="results.live_heading">Matches so far</h2>
-  <p class="muted" data-i18n="results.live_note">Counts include all sentences scanned so far and may rise as the search continues.</p>
   {% endif %}
   {% for example in examples %}
   <p class="live-example"><code>{{ example.pattern }}</code> <span>{{ example.left }}<mark>{{ example.hit }}</mark>{{ example.right }}</span></p>

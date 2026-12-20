@@ -347,7 +347,8 @@ async fn the_theme_switch_overrides_the_system_theme_and_is_kept_across_pages()
     let theme = "return [document.documentElement.dataset.theme ?? null, \
                  getComputedStyle(document.documentElement).colorScheme, \
                  getComputedStyle(document.body).backgroundColor, \
-                 document.querySelector('[data-theme-toggle]').getAttribute('aria-label')]";
+                 document.querySelector('[data-theme-toggle]').getAttribute('aria-label'), \
+                 !!document.head.querySelector('meta[name=darkreader-lock]')]";
     let result: WebDriverResult<()> = async {
         emulate_color_scheme(&driver.cdp(), "light").await?;
         driver.goto(&served.base).await?;
@@ -359,7 +360,8 @@ async fn the_theme_switch_overrides_the_system_theme_and_is_kept_across_pages()
                 null,
                 "light dark",
                 "rgb(253, 252, 249)",
-                "Switch to dark theme"
+                "Switch to dark theme",
+                true
             ]),
             "the system theme before any choice",
         )
@@ -370,7 +372,7 @@ async fn the_theme_switch_overrides_the_system_theme_and_is_kept_across_pages()
                 vec![],
             )
             .await?;
-        let dark = json!(["dark", "dark", "rgb(21, 23, 27)", "Switch to light theme"]);
+        let dark = json!(["dark", "dark", "rgb(21, 23, 27)", "Switch to light theme", true]);
         observed(&driver, theme, dark.clone(), "the chosen theme").await?;
         // The question page is a separate document with its own scripts.
         let sample = driver.window().await?;
@@ -536,7 +538,7 @@ async fn a_match_token_and_the_pattern_element_that_consumed_it_highlight_each_o
     let served = serve().await;
     let set = "const field = document.querySelector(arguments[0]); field.value = arguments[1]; \
                field.dispatchEvent(new Event('input', {bubbles: true}));";
-    let pattern = "fragment 動物 := [text=猫].\npattern p := @動物 [text=と] [text=犬].\n";
+    let pattern = "fragment 動物 := [text=猫].\npattern 動物の組 := @動物 [text=と] [text=犬].\n";
     let offset = |needle: &str| {
         pattern
             .find(needle)
@@ -570,13 +572,19 @@ async fn a_match_token_and_the_pattern_element_that_consumed_it_highlight_each_o
                 vec![],
             )
             .await?;
+        let marks = "return [...document.querySelectorAll('.cm-sample-source')].map((mark) => mark.textContent).join('')";
         observed(
             &driver,
-            "return [...document.querySelectorAll('.cm-sample-source')].map((mark) => mark.textContent).join('')",
+            marks,
             json!("[text=猫]@動物"),
             "the fragment element and the reference marked for 猫",
         )
         .await?;
+
+        driver
+            .execute("document.querySelector('button[data-sample-bar]').click()", vec![])
+            .await?;
+        observed(&driver, marks, json!("動物の組"), "the matched pattern definition").await?;
 
         driver
             .execute(place_cursor, vec![json!(offset("@動物 [text=と]").map(|at| at + 1))])
@@ -864,6 +872,15 @@ async fn a_hit_opens_in_the_sample_debugger_with_stored_tokens_until_the_text_is
             .and_clickable()
             .first()
             .await?;
+        driver.execute(
+            "const getItem = localStorage.getItem.bind(localStorage); \
+             Object.defineProperty(window, 'localStorage', {value: {getItem, \
+               setItem(){throw new DOMException('full','QuotaExceededError')}}}); \
+             document.querySelector('[data-theme-toggle]').click();",
+            vec![],
+        ).await?;
+        let theme = "return document.documentElement.dataset.theme";
+        let choice = driver.execute(theme, vec![]).await?.json().clone();
         let workbench = driver.window().await?;
         // A modified click opens the link's own address in a new tab; no
         // script on the Analysis tools page completes it.
@@ -946,6 +963,12 @@ async fn a_hit_opens_in_the_sample_debugger_with_stored_tokens_until_the_text_is
             "stored analysis after restoring the original sentence",
         )
         .await?;
+        observed(&driver, theme, choice.clone(), "the new debugger tab shares the theme").await?;
+        driver.close_window().await?;
+        driver.switch_to_window(workbench).await?;
+        link.click().await?;
+        wait_for(&driver, "return !!document.querySelector('[data-sample-stored]')", "same-tab debugger").await?;
+        observed(&driver, theme, choice, "the debugger keeps the theme without persistent storage").await?;
         Ok(())
     }
     .await;
@@ -1746,6 +1769,42 @@ async fn density_cuts_include_tied_merges_and_the_last_member() -> WebDriverResu
             ["1 a · b", "2 c · d"],
             ["1 a · b · c · d"]
         ])
+    );
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
+async fn correspondence_highlights_one_point_even_at_identical_coordinates() -> WebDriverResult<()>
+{
+    let driver = driver().await?;
+    let served = serve_sectioned(true).await;
+    driver
+        .goto(format!(
+            "{}workbench",
+            served.base.trim_end_matches("sample")
+        ))
+        .await?;
+    let states = driver.execute(r#"
+        const figure = document.createElement('figure');
+        figure.innerHTML = '<output></output><svg class="correspondence-plot">' +
+            ['913','915'].map(label => `<g role="button" tabindex="-1" aria-label="${label}"><circle cx="10" cy="10" r="3"/><text>${label}</text></g>`).join('') + '</svg>';
+        document.body.append(figure);
+        const [first, second] = figure.querySelectorAll('g');
+        const state = () => [figure.querySelector('output').textContent,
+            ...Array.from(figure.querySelectorAll('g.active'), g => g.getAttribute('aria-label'))];
+        first.querySelector('text').dispatchEvent(new PointerEvent('pointerover', {bubbles:true}));
+        const hover = state();
+        first.focus();
+        first.dispatchEvent(new KeyboardEvent('keydown', {key:'ArrowRight',bubbles:true}));
+        const next = state();
+        second.blur();
+        return [hover, next, state()];
+    "#, vec![]).await?;
+    driver.quit().await?;
+    assert_eq!(
+        states.json(),
+        &json!([["913", "913"], ["915", "915"], [""]])
     );
     Ok(())
 }

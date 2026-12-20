@@ -1,6 +1,6 @@
 {% extends "layout.html" %}
 {% block title %}<title data-i18n="title.tools">Analysis tools · lingrep</title>{% endblock %}
-{% block head %}{% include "partials/pattern_editor_assets.html" %}{% endblock %}
+{% block head %}<link rel="stylesheet" href="assets/questions/metadata.css">{% include "partials/pattern_editor_assets.html" %}{% endblock %}
 {% block content %}
 <h1 class="visually-hidden" data-i18n="nav.workbench">Analysis tools</h1>
 <div class="workbench">
@@ -43,7 +43,14 @@
           <div class="scope-options" data-search-scope-options>{% for section in corpus_context.sections() %}<label class="section-scope-option"><input type="checkbox" data-scope-include value="{{ section.label }}"><span>{{ section.label }}</span></label>{% endfor %}</div>
         </fieldset>
         <label class="section-scope-option"><input type="checkbox" data-scope-unlabelled checked><span data-i18n="scope.unlabelled">Include unlabelled text</span></label>
-        <label class="scope-clause"><span data-i18n="scope.clause">Only where</span> <input type="text" data-scope-clause aria-describedby="workbench-scope-help workbench-scope-error" spellcheck="false" autocomplete="off" placeholder="@document.year >= 2010"></label>
+        <div class="document-scope">
+          <button id="scope-toggle" class="btn btn-secondary" type="button" aria-controls="metadata-picker" aria-expanded="false"><span data-i18n="scope.documents">Filter documents</span></button>
+          <span id="scope-chips" class="scope-chips"></span>
+          <section id="metadata-picker" class="metadata-picker" hidden>
+            {% include "partials/metadata_controls.html" %}
+          </section>
+        </div>
+        <label class="scope-clause"><span data-i18n="scope.clause">Only where</span> <input type="text" id="where" data-scope-clause aria-describedby="workbench-scope-help workbench-scope-error" spellcheck="false" autocomplete="off" placeholder="@document.year >= 2010"></label>
         <p class="scope-help" id="workbench-scope-help" data-i18n="scope.clause_help">Filter document or sentence metadata with a --where clause.</p>
         <div id="workbench-scope-error" data-scope-error></div>
         <p class="scope-pending" data-scope-pending hidden data-i18n="scope.pending">Changes not applied</p>

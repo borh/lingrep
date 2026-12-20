@@ -1246,8 +1246,7 @@ function patternTreeSitter(state: Editor, cm: CodeMirror) {
   );
 }
 
-// Marks `state.sampleSource`, the source ranges that consumed the sample token
-// selected in the results. `sample:source` on the textarea sets them.
+// Mark the selected match's definition or the elements that consumed a token.
 function sampleSourceMarks(state: Editor, cm: CodeMirror) {
   const { ViewPlugin, Decoration } = cm;
   const compute = (view: View) => {
@@ -2116,7 +2115,13 @@ async function enhance(textarea: HTMLTextAreaElement, grammar: Grammar, cm: Code
   const refreshDiagram = patternDiagram(state, textarea);
   patternCompare(state, textarea);
   textarea.addEventListener("sample:source", (event) => {
-    state.sampleSource = event.detail?.ranges ?? [];
+    const source = event.detail;
+    if ("definition" in source) {
+      const site = navigationIndexFor(state)?.definitions.get(source.definition);
+      state.sampleSource = site ? [[site.from, site.to]] : [];
+    } else {
+      state.sampleSource = source.ranges;
+    }
     if (!state.view) return;
     const [first] = state.sampleSource;
     state.view.dispatch({});

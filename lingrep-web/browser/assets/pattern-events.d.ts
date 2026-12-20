@@ -1,5 +1,5 @@
 interface HTMLElementEventMap {
-  "sample:source": CustomEvent<{ranges: [number, number][]}>;
+  "sample:source": CustomEvent<{ranges: [number, number][]} | {definition: string}>;
   "pattern:valid": CustomEvent<{source: string; reason?: string; stats?: {definitions: number} | null; tokenKeys?: string[] | null}>;
 }
 interface DocumentEventMap {

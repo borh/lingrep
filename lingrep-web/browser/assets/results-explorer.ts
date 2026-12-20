@@ -517,11 +517,8 @@ function selectSampleBar(results: HTMLElement, id: string | null, { reveal = tru
   if (!detail) return;
   detail.dataset.selectedBar = id ?? "";
   const [match, capture] = (id ?? "").split("-");
-  const body = fillSamplePanel(
-    detail,
-    "explain",
-    id === null ? null : results.querySelector<HTMLTemplateElement>(`template[id="sample-match-${match}"]`),
-  );
+  const template = id === null ? null : results.querySelector<HTMLTemplateElement>(`template[id="sample-match-${match}"]`);
+  const body = fillSamplePanel(detail, "explain", template);
   if (capture !== undefined) {
     body?.querySelector<HTMLElement>(`[data-sample-capture-row="${capture}"]`)?.setAttribute("data-selected", "");
   }
@@ -529,6 +526,8 @@ function selectSampleBar(results: HTMLElement, id: string | null, { reveal = tru
     showSampleTab(detail, "explain");
     keepSelectionVisible(results.querySelector<HTMLElement>("[data-sample-bar][data-selected]"));
   }
+  const definition = template?.dataset.patternName;
+  showSampleSource(detail, "explain", definition ? { definition } : { ranges: [] });
 }
 
 /** Selects the token `index` in `results`, or none for `null`. */
@@ -539,7 +538,6 @@ function selectSampleToken(results: HTMLElement, index: string | null, { reveal 
     button.setAttribute("aria-pressed", String(selected));
     if (selected) ranges = parseSourceRanges(button.dataset.sourceRanges);
   });
-  patternTextarea()?.dispatchEvent(new CustomEvent("sample:source", { detail: { ranges } }));
   const detail = sampleDetailFor(results);
   if (!detail) return;
   detail.dataset.selectedToken = index ?? "";
@@ -551,6 +549,13 @@ function selectSampleToken(results: HTMLElement, index: string | null, { reveal 
   if (index !== null && reveal) {
     showSampleTab(detail, "token");
     keepSelectionVisible(results.querySelector<HTMLElement>('[data-sample-token][aria-pressed="true"]'));
+  }
+  showSampleSource(detail, "token", { ranges });
+}
+
+function showSampleSource(detail: HTMLElement, tab: string, source: HTMLElementEventMap["sample:source"]["detail"]) {
+  if (detail.querySelector(`[data-sample-tab="${tab}"][aria-selected="true"]`)) {
+    patternTextarea()?.dispatchEvent(new CustomEvent("sample:source", { detail: source }));
   }
 }
 

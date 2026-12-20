@@ -139,7 +139,7 @@
   {% for sentence in view.sentences %}
   {% for cell in sentence.tokens %}<template id="sample-token-{{ cell.token.index }}"><p class="sample-detail-head"><span class="sample-match-key" lang="{{ lang }}">{{ cell.token.orth }}</span> <span class="muted" data-i18n="sample.token_of_sentence" data-i18n-args='{"n": {{ loop.index }}, "sentence": {{ sentence.number }}}'>token {{ loop.index }} of sentence {{ sentence.number }}</span></p>{{ cell.token.inspection_html|safe }}</template>{% endfor %}
   {% for m in sentence.matches %}
-  <template id="sample-match-{{ m.render_index }}">
+  <template id="sample-match-{{ m.render_index }}" data-pattern-name="{{ m.pattern_name }}">
     <p class="sample-detail-head"><span class="sample-match-key" lang="{{ lang }}">{{ m.matched_text }}</span> <code>{{ m.pattern_name }}</code>{% for class in m.classes %} <span class="sample-policy-class">{{ class }}</span>{% endfor %} <span class="muted">{% if m.start + 1 == m.end %}<span data-i18n="sample.token_of_sentence" data-i18n-args='{"n": {{ m.end }}, "sentence": {{ sentence.number }}}'>token {{ m.end }} of sentence {{ sentence.number }}</span>{% else %}<span data-i18n="sample.tokens_of_sentence" data-i18n-args='{"start": {{ m.start + 1 }}, "end": {{ m.end }}, "sentence": {{ sentence.number }}}'>tokens {{ m.start + 1 }}–{{ m.end }} of sentence {{ sentence.number }}</span>{% endif %}</span></p>
     {% match m.consumed %}{% when Some with (rows) %}
     <table class="sample-consumed" data-sample-consumed>

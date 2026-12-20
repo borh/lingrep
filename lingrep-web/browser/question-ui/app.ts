@@ -9,7 +9,7 @@ import { mountInspector } from './inspector.js';
 import {ResultNavigation,type Destination,draftFromAddress,defaultView,restoredView,resolvePosition,positionFields,parseView,viewLinks,locationURL,questionFile,savedQuestion,seedParams,catalogParams,resolveCatalog,parseOccurrence,parseEntryLines,frequencyReturn,entryContext} from './location.js';
 import type {WorkOrder, ViewLocation, ResultPosition, ResultLayout,ConcordanceOrder,ConcordanceLocation,HitLocation,OccurrenceTarget,EntryLines} from './location.js';
 import { historyRun, restoreSearch, resultPanels, SearchHistory, resultSelection } from './state.mjs';
-import { initQuestion, questionSettings, scrubNumber } from './document.js';
+import { initQuestion, questionConfig, questionSettings, scrubNumber } from './document.js';
 import { boundOutside } from './dependency.js';
 
 import { element as $, escapeHtml as escape, definitionOffset, errorMessage, runError, parseSnapshot, workExcerpts, sourceSelection, documentTitle, sourceLinks, storedLocale, LOCALE_KEY, diagnosticText } from './model.js';
@@ -29,12 +29,12 @@ function saveSession(key: string, value: string | null) {
 let locale: Locale = storedLocale({getItem: key => localStorage.getItem(key)}, navigator.language);
 const en = Object.fromEntries([...document.querySelectorAll<HTMLElement>('[data-t]')].map(element => [element.dataset.t, element.textContent]));
 const ja: Record<string,string> = {
-  readingOptions:'表示の設定',questionActions:'問いの操作',questionNav:'問い',sampleNav:'サンプルデバッガー',neighborsNav:'類似語',remix:'問いを複製',saveQuestion:'問いを保存',openQuestion:'開く',searchFor:'',among:'の',update:'検索する',exclude:'選んだ値を除外',previousValues:'前の値',nextValues:'次の値',clearConditions:'条件を消去',textClause:'条件式を直接編集',kwicLines:'KWIC の表示行数',contextLabel:'前後の文脈',contextTokens:'トークンずつ',closeAnalysis:'用例を閉じる',tokenHelp:'トークンを選ぶと、属性を確認できます。',remixTest:'条件を追加',showLatest:'新しい結果を表示',prototypeOptions:'検索の設定',searchNav:'検索',incumbentNav:'分析ツール',frequencyNav:'頻度',browseTables:'公開頻度表を開く',compareNav:'比較',helpNav:'ヘルプ',stopReplay:'再生を停止', find:'', in:'', patternSource:'パターンのソース', toSearch:'で検索', draft:'Ctrl+Enter または「検索する」で検索します。',formatSource:'パターンを整形',run:'検索する',where:'文書の条件',edited:'編集済み · 検索して適用',ready:'検索できます。',stop:'検索を停止',retry:'もう一度検索',live:'途中の結果を表示',compare:'前回と今回を並べる',replay:'検索の経過を再生',replayNote:'検索の経過を再生しています。',paragraph:'段落を読む',document:'文書を読む',
+  readingOptions:'表示の設定',questionActions:'問いの操作',questionNav:'問い',sampleNav:'サンプルデバッガー',neighborsNav:'類似語',remix:'問いを複製',saveQuestion:'問いを保存',openQuestion:'開く',searchFor:'',among:'の',update:'検索する',textClause:'条件式を直接編集',withContext:'前後',contextLabel:'前後の文脈',contextTokens:'トークンずつ',closeAnalysis:'用例を閉じる',tokenHelp:'トークンを選ぶと、属性を確認できます。',remixTest:'条件を追加',showLatest:'新しい結果を表示',prototypeOptions:'検索の設定',searchNav:'検索',incumbentNav:'分析ツール',frequencyNav:'頻度',browseTables:'公開頻度表を開く',compareNav:'比較',helpNav:'ヘルプ',stopReplay:'再生を停止', find:'', in:'', patternSource:'パターンのソース', toSearch:'で検索', draft:'Ctrl+Enter または「検索する」で検索します。',formatSource:'パターンを整形',run:'検索する',where:'文書の条件',edited:'編集済み · 検索して適用',ready:'検索できます。',stop:'検索を停止',retry:'もう一度検索',live:'途中の結果を表示',compare:'前回と今回を並べる',replay:'検索の経過を再生',replayNote:'検索の経過を再生しています。',paragraph:'段落を読む',document:'文書を読む',
   current:'今回の結果',previous:'前回の完了した結果',completed:'検索完了',partial:'検索中 · 件数は途中経過',cancelled:'停止済み · 件数は途中経過',failed:'検索に失敗',retained:'表示中の用例',noLines:'このパターンの用例はまだありません。',download:'JSONL で保存',source:'検索条件と CLI コマンド',copy:'CLI コマンドをコピー',copyFull:'検索全体のコマンドをコピー',copied:'コピーしました',savedQuery:'question.json をダウンロード',cliCorpus:'CLI では question.json に記録されたコーパスを使います。',cliVectors:'LINGREP_VECTORS_PATH に検索時と同じ単語ベクトルを指定します。',runNumber:'検索',scope:'文書の条件',all:'すべての文書',soFar:'件が見つかりました',running:'検索しています',notTotal:'検索中の件数は途中経過です。',stopped:'検索を停止しました。途中の件数はコーパス全体の件数ではありません。',failedKeep:'検索に失敗しました。前回の検索結果を表示しています。',errorRetry:'パターンや条件を確認して、もう一度検索してください。',draftRunning:'新しいパターンを編集中です。実行中の検索には影響しません。',keeping:'新しい検索の間、前回の完了した結果を表示しています。',readError:'原文を読み込めませんでした。もう一度開いてください。',tokenContext:'トークンによる前後の文脈',real:'検索',replayed:'記録した検索の再生',unknownProgress:'進捗の割合は不明',dependencies:'係り受け',viewBunsetsu:'文節',viewWords:'語',viewVertical:'全文（縦）',evidenceCaption:'この用例が結び付ける語',evidenceWord:'語番号',evidenceRoles:'役割',evidenceText:'表層形',evidenceLemma:'辞書形',evidencePos:'品詞',evidenceHead:'係り先',evidenceRel:'関係',frequencyReturn:'頻度に戻る',occurrenceMissing:'頻度表の出現をこの検索で開けませんでした。',
 };
-const extra: Record<string,string> = {readingOptions:'Reading options',questionActions:'Question actions',stopReplay:'Stop replay',current:'Current results',previous:'Previous results',completed:'Complete',partial:'Searching · counts are partial',cancelled:'Stopped · counts are partial',failed:'Run failed',retained:'Displayed matches',noLines:'No lines for this pattern yet.',download:'Download JSONL',source:'Query and CLI command',copy:'Copy CLI command',copyFull:'Copy full query command',copied:'Copied',savedQuery:'Download question.json',cliCorpus:'Use the local corpus named in question.json.',cliVectors:'Set LINGREP_VECTORS_PATH to the matching word vectors.',runNumber:'Run',scope:'Document condition',all:'All documents',soFar:'matches found',running:'Searching',notTotal:'Counts are partial until the run finishes.',stopped:'Run stopped. Counts are partial.',failedKeep:'Run failed. Previous results are retained.',errorRetry:'Check the pattern or condition and search again.',draftRunning:'Editing the next pattern. The current run is unchanged.',keeping:'Showing previous results while searching.',readError:'Could not load the original text. Open it again to retry.',tokenContext:'Token context',real:'Live run',replayed:'Recorded run replay',unknownProgress:'Scan percentage unavailable',occurrenceMissing:'Could not open the frequency table occurrence in this run.'};
+const extra: Record<string,string> = {contextLabel:'Context',contextTokens:'tokens on each side',readingOptions:'Reading options',questionActions:'Question actions',stopReplay:'Stop replay',current:'Current results',previous:'Previous results',completed:'Complete',partial:'Searching · counts are partial',cancelled:'Stopped · counts are partial',failed:'Run failed',retained:'Displayed matches',noLines:'No lines for this pattern yet.',download:'Download JSONL',source:'Query and CLI command',copy:'Copy CLI command',copyFull:'Copy full query command',copied:'Copied',savedQuery:'Download question.json',cliCorpus:'Use the local corpus named in question.json.',cliVectors:'Set LINGREP_VECTORS_PATH to the matching word vectors.',runNumber:'Run',scope:'Document condition',all:'All documents',soFar:'matches found',running:'Searching',notTotal:'Counts are partial until the run finishes.',stopped:'Run stopped. Counts are partial.',failedKeep:'Run failed. Previous results are retained.',errorRetry:'Check the pattern or condition and search again.',draftRunning:'Editing the next pattern. The current run is unchanged.',keeping:'Showing previous results while searching.',readError:'Could not load the original text. Open it again to retry.',tokenContext:'Token context',real:'Live run',replayed:'Recorded run replay',unknownProgress:'Scan percentage unavailable',occurrenceMissing:'Could not open the frequency table occurrence in this run.'};
 const t = (key: string) => (locale === 'ja' ? ja[key] : null) ?? en[key] ?? extra[key] ?? key;
-Object.assign(ja,{closeConditions:'閉じる',metadataSummary:'条件を変更すると検索します。件数はコーパス内の文書数です。',catalogChanged:'このリンクを作ったときから、サーバーのパターンが変わっています。今のパターンで検索すると、リンクを作ったときと結果が異なることがあります。',catalogSearch:'今のパターンで検索',catalogDefault:'既定の問いを開く',skipQuestion:'問いへ移動',skip:'検索結果へ移動',noMatches:'このパターンに一致する用例はありません。',partialCount:'途中までの件数',chooseDefinition:'検索する定義を 1 つ選んでください。',occurrenceNotFound:'この検索には、その文で同じ語が同じ役割に入る用例がありません。',occurrenceChanged:'頻度表を作ったときとコーパスまたはパターンが異なるため、用例を特定できません。',analysisChanged:'この問いを保存したときから、コーパスの内容が変わっています。現在のコーパスで検索し直せます。',searchCurrentCorpus:'現在のコーパスで検索',resultLimit:'検索結果をすべて保存できませんでした。件数は途中経過です。他の検索や書き出しが終了してから再試行するか、管理者に保存容量の確認を依頼してください。',current:'用例',previous:'前回の完了した用例',return:'検索結果に戻る',during:'新しい検索の実行中は',keep:'前回の検索結果を表示'});
+Object.assign(ja,{metadataSummary:'条件を変更すると検索します。件数はコーパス内の文書数です。',catalogChanged:'このリンクを作ったときから、サーバーのパターンが変わっています。今のパターンで検索すると、リンクを作ったときと結果が異なることがあります。',catalogSearch:'今のパターンで検索',catalogDefault:'既定の問いを開く',skipQuestion:'問いへ移動',skip:'検索結果へ移動',noMatches:'このパターンに一致する用例はありません。',partialCount:'途中までの件数',chooseDefinition:'検索する定義を 1 つ選んでください。',occurrenceNotFound:'この検索には、その文で同じ語が同じ役割に入る用例がありません。',occurrenceChanged:'頻度表を作ったときとコーパスまたはパターンが異なるため、用例を特定できません。',analysisChanged:'この問いを保存したときから、コーパスの内容が変わっています。現在のコーパスで検索し直せます。',searchCurrentCorpus:'現在のコーパスで検索',resultLimit:'検索結果をすべて保存できませんでした。件数は途中経過です。他の検索や書き出しが終了してから再試行するか、管理者に保存容量の確認を依頼してください。',current:'用例',previous:'前回の完了した用例',return:'検索結果に戻る',during:'新しい検索の実行中は',keep:'前回の検索結果を表示'});
 Object.assign(extra,{frequencyNav:'Frequencies',browseTables:'Browse published tables',compareNav:'Compare',noMatches:'This pattern has no matches.',partialCount:'Count so far',chooseDefinition:'Choose one definition to search.',occurrenceNotFound:'This run has no match in that sentence with the same words in the same roles.',occurrenceChanged:'The corpus or pattern differs from the one the frequency table counted, so the match cannot be located.'});extra.current='Results';extra.resultLimit='The server could not store all matches. Counts are partial. Retry after other searches or exports finish, or ask the server operator to check result storage.';extra.analysisChanged='The corpus has changed since this question was saved. You can search the current corpus instead.';extra.searchCurrentCorpus='Search the current corpus';extra.previous='Previous results';
 let config: Configuration;
 const corpusLang=(dataset:string)=>config?.datasets[dataset]?.language??'und';
@@ -277,21 +277,17 @@ function translate() {
   $('#language').textContent = locale === 'en' ? '日本語' : 'English';
   $('.sentence-period').textContent = locale === 'ja' ? 'を' : '.';
   $('#corpus-join').textContent=locale==='ja'?'':' in ';
-  $('#corpus-comma').textContent='';
-  $('#scope-end').textContent=locale==='ja'?'から ':'';
-  $('.question-sentence').insertBefore($('#edit-source'),locale==='ja'?$('.sentence-period'):$('#corpus-join'));
+  $('#scope-end').textContent=locale==='ja'?' から ':'';
+  $('.question-sentence').insertBefore($('.definition-choice'),locale==='ja'?$('.sentence-period'):$('#corpus-join'));
   // The verb is the button: it opens the English sentence and closes the Japanese one.
   if(locale==='ja')$('.question-sentence').append($('#run'));else $('.question-sentence').prepend($('#run'));
   controls?.localize();
-  $<HTMLInputElement>('#metadata-query').placeholder=locale==='ja'?'値を検索…':'Find a value…';$<HTMLInputElement>('#metadata-query').setAttribute('aria-label',locale==='ja'?'メタデータの値を検索':'Find a metadata value');
   $<HTMLInputElement>('#where').placeholder = locale === 'ja' ? 'すべての文書 · 必要なら --where 条件を入力' : 'All documents · optional --where clause';
   $<HTMLSelectElement>('#corpus').setAttribute('aria-label',locale==='ja'?'コーパス':'Corpus');
-  $<HTMLSelectElement>('#metadata-field').setAttribute('aria-label',locale==='ja'?'メタデータの項目':'Metadata field');
   $('#results').setAttribute('aria-label',locale==='ja'?'検索結果':'Search results');
   $('.search-status').setAttribute('aria-label',locale==='ja'?'今回の検索':'Current run');
   $('#question-actions nav').setAttribute('aria-label',locale==='ja'?'問いのファイル操作':'Question document');
   $('.query').setAttribute('aria-label',locale==='ja'?'研究の問い':'Research question');
-  $('#metadata-picker').setAttribute('aria-label',locale==='ja'?'文書のメタデータ':'Document metadata');
   tokenLab.setAttribute('aria-label',locale==='ja'?'トークンの属性':'Token attributes');
   $('#saved-searches').setAttribute('aria-label',locale==='ja'?'保存した検索':'Saved questions');
   updateCorpus();
@@ -306,6 +302,7 @@ function updateCorpus() {
   if(dataset.sentences!=null)facts.push(`${count(dataset.sentences)} ${locale==='ja'?'文':'sentences'}`);
   if(dataset.readiness!=='ready')facts.push(locale==='ja'?(dataset.readiness==='failed'?'コーパスの準備に失敗しました。検索で再試行できます。':'コーパスを準備しています。検索すると準備の完了を待ちます。'):(dataset.readiness==='failed'?'Corpus preparation failed. Search to retry.':'Corpus preparing · runs wait until it is ready.'));
   $('#corpus-meta').textContent=dataset.readiness==='ready'?'':facts.join(' · ');
+  $('.corpus-choice').dataset.label=dataset.label;
   $('#corpus').title=facts.join(' · ');
   scheduleWorkbenchLink();
   clearTimeout(configRefresh);
@@ -373,14 +370,16 @@ function settleCatalog(){changedCatalog=null;$('#catalog-notice').hidden=true;}
 $('#catalog-search').addEventListener('click',()=>{settleCatalog();$('#question-sentence').focus();void search();});
 $('#catalog-default').addEventListener('click',()=>{window.history.replaceState(null,'',location.pathname+'#fresh=1');location.reload();});
 async function refreshConfiguration(){
-  try{config=await request<Configuration>('api/questions/config');}catch{}
+  try{config=await questionConfig();}catch{}
   updateCorpus();
 }
 
 function showSourceEditor(open:boolean){
   $('#source-editor').hidden=!open;
-  $('#toggle-source').setAttribute('aria-expanded',String(open));
-  $('#toggle-source').textContent=open?(locale==='ja'?'ソースを閉じる':'Hide source'):(locale==='ja'?'ソースを編集':'Edit source');
+  const toggle=$('#toggle-source');
+  toggle.setAttribute('aria-expanded',String(open));
+  toggle.title=open?(locale==='ja'?'ソースを閉じる':'Hide source'):(locale==='ja'?'ソースを編集':'Edit source');
+  toggle.setAttribute('aria-label',toggle.title);
 }
 
 function draftFeedback(){
@@ -1942,7 +1941,7 @@ window.addEventListener('popstate',()=>{
 });
 
 async function init() {
-  config=await request<Configuration>('api/questions/config');
+  config=await questionConfig();
   const seed=document.querySelector<HTMLScriptElement>('#question-seed');
   const open=new URLSearchParams(location.hash.slice(1)).get('open-question');
   const seeded=(hash:string)=>seedParams(seed?JSON.parse(seed.textContent??'null'):null,hash);

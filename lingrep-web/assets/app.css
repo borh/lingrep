@@ -1378,7 +1378,6 @@ td.neighbors-similarity { display: flex; align-items: center; gap: var(--space-3
 .correspondence-plot .correspondence-axis { stroke: var(--text-muted); stroke-dasharray: 3 4; }
 .correspondence-plot text { fill: currentColor; }
 .correspondence-plot circle, .correspondence-plot rect { fill: currentColor; }
-.correspondence-plot g:hover text { text-decoration: underline; }
 .correspondence-axis-label { color: var(--text-muted); }
 .correspondence-row { color: var(--text); }
 .correspondence-section { color: var(--link-color); }
@@ -3035,7 +3034,12 @@ html { scroll-padding-block-start: calc(var(--sticky-top) + var(--space-2)); }
 }
 .neighbors-test { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 
-.search-scope[data-document] :is(fieldset, .section-scope-option, .scope-clause, .scope-help,
+.search-scope .document-scope { margin-block: var(--space-2); }
+.search-scope .metadata-picker button, .search-scope .scope-chip { color: var(--green); cursor: pointer; }
+.search-scope .metadata-picker button:disabled { color: var(--soft); cursor: default; }
+.search-scope .scope-clause { display: flex; align-items: baseline; flex-wrap: wrap; gap: .5rem; }
+.search-scope .scope-clause input { flex: 1 1 14rem; min-width: 0; }
+.search-scope[data-document] :is(.document-scope, fieldset, .section-scope-option, .scope-clause, .scope-help,
   [data-scope-preset="all"], [data-scope-preset="main"]) { display: none; }
 
 .kwic-pager [data-page-jump] { width: 8ch; text-align: end; }
