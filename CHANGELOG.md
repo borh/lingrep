@@ -1,18 +1,29 @@
-# Changelog
+# lingrep changelog
 
-All notable changes to lingrep are recorded in this file.
-
-The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
-and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+We follow [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.14.0]
+
+See the [release notes](docs/release-notes/v0.14.0.md) for installation
+instructions and known advisories for optional analyzers.
+
 ### Upgrade notes
 
-The bundled LX catalogs moved into topic directories. Update script paths
-using the table below. To discover every catalog, search `patterns/`
-recursively. Review definitions before comparing counts across versions,
-as several catalogs also changed their patterns.
+- Update catalog paths in scripts. Search `patterns/` recursively to find
+  every `.lx` file. Some definitions changed, so review them before comparing
+  counts across releases.
+- Install TypeScript (`tsc`) to build the web interface from source. The Nix
+  development shell includes it.
+- Handle these per-sentence limits in JSON output.
+
+| Diagnostic | Search limit |
+|---|---|
+| `candidate_search_limit` | Candidate matches or value bindings. Narrow predicates or repetition ranges before retrying. |
+| `graph_assignment_limit` | Graph searches |
+| `interpretation_limit` | Alternative readings |
 
 <details>
 <summary>Catalog paths relative to <code>patterns/</code></summary>
@@ -51,44 +62,38 @@ as several catalogs also changed their patterns.
 
 </details>
 
-Broad queries can now stop at the sentence search budget. JSON consumers
-should handle `candidate_search_limit` for candidate and value-binding
-limits, `graph_assignment_limit` for graph searches and `interpretation_limit`
-for interpreted readings. Narrow predicates or repetition ranges before
-retrying a candidate search.
-
 ### Added
 
-- The other endpoint of `relation(...)` and the peer of `same_entity(...)`
-  accept a token test, such as `argument:[lemma=本]`, that checks the head
-  word of the linked span, including spans in other sentences of the
-  document. `& referent=著者` selects an edge whose endpoint is that
-  external referent.
-- LX supports named anchors, relation families and regular dependency paths.
-  See the [language reference](docs/pattern-language-reference.md).
-- The web editor supports live search, dependency exploration and inspection
-  of graph bindings. Stop also cancels a search awaiting a server response.
-- `ling matches --dictionary novel` selects an installed UniDic edition.
-- `ling self upgrade` updates installer-managed binaries. Existing installations
-  without a receipt need one run of the new release installer first. Update
-  Nix installations through Nix.
-- Python can read complete LX counts. See the [gravity example](examples/gravity.py).
-- The Japanese adapter helper converts NPCMJ treebank `.psd` files to CoNLL-U
-  with phrase spans and their content-word heads. See
-  [Import NPCMJ treebank trees](docs/cli-usage-guide.md#import-npcmj-treebank-trees).
-- `patterns/phrase-structure/npcmj-constructions.lx` counts NPCMJ clause
-  linkage, argument marking, null arguments, relative-clause gaps, clausal
-  complements and floating quantifiers.
+- Follow regular dependency paths from named anchors, match relation families,
+  test span properties and find sister spans.
+  See the [LX reference](docs/pattern-language-reference.md).
+- Test the head of a linked span across sentences in the same document.
+  Try `argument:[lemma=本]` in `relation(...)` or `peer:[lemma=彼]` in `same_entity(...)`.
+  Use `& referent=著者` in `relation(...)` to select an external referent.
+- Run live searches in the web editor, explore dependencies and inspect
+  graph bindings. **Stop** cancels a search even before the server responds.
+- [Import NPCMJ trees](docs/cli-usage-guide.md#import-npcmj-treebank-trees)
+  from `.psd` files into CoNLL-U with phrase spans and content-word heads.
+  The [NPCMJ catalog](patterns/phrase-structure/npcmj-constructions.lx)
+  covers clause linkage, argument marking, null arguments, relative-clause
+  gaps, clausal complements and floating quantifiers.
+- Select an installed UniDic edition with `ling matches --dictionary novel`.
+- Read complete grouped counts in Python with `lingrep.read_counts`.
+  See the [gravity example](examples/gravity.py).
+- [Upgrade installer-managed copies](docs/installation.md#upgrade-ling) with
+  `ling self upgrade`. If you lack an installation receipt, run the new
+  installer once. For Nix installations, update through Nix.
 
 ### Fixed
 
-- `import-knp --semantic-relations` starts a CoNLL-U document at each rhoknp
-  document ID, so KWJA output covering several documents imports as those
-  documents, each within the 64 MiB limit, and links resolve within their
-  document.
-- Span path queries over long sentences with deeply nested spans, such as
-  `(?<s> []+) where span(K, $s.whole[feature="F"])` or two captures with an
-  unbounded gap, no longer exceed the per-sentence work budget.
+- You can switch languages and resize the editor when the browser blocks site storage.
+- If saving the upgrade receipt fails, the installer restores the executable,
+  manual pages, completions and notices.
+- `import-knp --semantic-relations` splits KWJA output by rhoknp document ID.
+  Links resolve within each document. The 64 MiB limit applies per document.
+- Fixed premature search limits on long sentences with deeply nested spans.
+  Affected queries include `(?<s> []+) where span(K, $s.whole[feature="F"])`
+  and two captures separated by an unbounded gap.
 
 ## [0.13.1] - 2026-12-11
 

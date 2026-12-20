@@ -1,9 +1,8 @@
 # Install ling
 
-`ling` is published for Linux (x86-64 and arm64, glibc 2.35 or newer) and
-macOS (Apple silicon and Intel). On Windows, install it in WSL. Release
-archives contain no dictionary; `ling dictionary install` downloads one (see
-[DICTIONARIES.md](../DICTIONARIES.md)).
+Use `ling` on Linux (x86-64 or arm64, glibc 2.35 or newer), macOS (Apple
+silicon or Intel) or Windows with WSL. For Japanese analysis, download a
+[dictionary](../DICTIONARIES.md) separately with `ling dictionary install`.
 
 ## Install script
 
@@ -12,7 +11,7 @@ curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSLO https://github.com
 sh install.sh
 ```
 
-The homepage mirror supports releases 0.7.1 and later:
+For releases 0.7.1 and later, you can use the homepage mirror.
 
 ```bash
 curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSLo install.sh \
@@ -21,42 +20,39 @@ export LING_DOWNLOAD_BASE=https://nlp.lang.osaka-u.ac.jp/lingrep/releases/downlo
 sh install.sh
 ```
 
-Keep `LING_DOWNLOAD_BASE` exported for subsequent `ling dictionary install`
-and `ling analyzer prepare` commands. `LING_DOWNLOAD_BASE` selects `ling`'s
-release assets; Python runtimes, models, and third-party dependencies use their
-upstream sources.
+Keep `LING_DOWNLOAD_BASE` exported for `ling dictionary install`,
+`ling analyzer prepare` and `ling self upgrade`. Python runtimes, models
+and third-party dependencies still come from their upstream sources.
 
-The script downloads the archive for the host platform from its own release,
-checks the archive against the release's SHA-256 checksum, and installs these
-files for the current user without administrator rights (see
-[scripts/install.sh](../scripts/install.sh)):
+The [installer](../scripts/install.sh) downloads the matching archive for
+your platform and verifies its SHA-256 checksum. You can install it without
+administrator privileges. `XDG_DATA_HOME` defaults to `~/.local/share`.
 
 | File | Location |
 |---|---|
 | `ling` | `$XDG_BIN_HOME`, or `~/.local/bin` when `XDG_BIN_HOME` is unset |
-| Manual pages | `$XDG_DATA_HOME/man/man1`, or `~/.local/share/man/man1` |
+| Manual pages | `$XDG_DATA_HOME/man/man1` |
+| License and notices | `$XDG_DATA_HOME/licenses/lingrep` |
 | Bash completion | `$XDG_DATA_HOME/bash-completion/completions/ling` |
 | fish completion | `$XDG_DATA_HOME/fish/vendor_completions.d/ling.fish` |
 | zsh completion | `$XDG_DATA_HOME/zsh/site-functions/_ling` |
 
-When the directory holding `ling` is not on `PATH`, the script appends a
-marked line to the shell's startup file: `~/.bashrc` (`~/.bash_profile` on
-macOS), `~/.zshrc` (`$ZDOTDIR/.zshrc` when set),
-`$XDG_CONFIG_HOME/fish/conf.d/lingrep.fish`, or `~/.profile` for other shells.
-If you run the script again, it replaces the installed files without adding a
-second line.
+If the install directory is missing from `PATH`, the installer adds it once
+to your shell’s startup file. For Bash, it edits `~/.bashrc` (`~/.bash_profile`
+on macOS). For zsh, it edits `$ZDOTDIR/.zshrc` or `~/.zshrc`. For fish, it
+uses `$XDG_CONFIG_HOME/fish/conf.d/lingrep.fish`. For other shells, it edits
+`~/.profile`. Open a new terminal to pick up the change.
 
 | Variable | Effect |
 |---|---|
-| `LING_VERSION=0.3.2` | Install that release instead of the script's own |
-| `LING_INSTALL_DIR=/path/to/bin` | Install `ling` there; takes precedence over `XDG_BIN_HOME` |
+| `LING_VERSION=0.3.2` | Install the specified version |
+| `LING_INSTALL_DIR=/path/to/bin` | Override `XDG_BIN_HOME` with an absolute path |
 | `LING_NO_MODIFY_PATH=1` | Leave shell startup files unchanged |
 | `LING_DOWNLOAD_BASE=https://host/path` | Download CLI archives and adapter wheels from `https://host/path/v<version>/`, and dictionaries from `https://host/path/unidic-202512/` |
-| `XDG_BIN_HOME`, `XDG_DATA_HOME`, `XDG_CONFIG_HOME` | Move the locations above; a relative path is ignored, as the [XDG Base Directory Specification](https://specifications.freedesktop.org/basedir-spec/latest/) requires |
+| `XDG_BIN_HOME`, `XDG_DATA_HOME`, `XDG_CONFIG_HOME` | Use absolute paths. The installer ignores relative paths, as the [XDG Base Directory Specification](https://specifications.freedesktop.org/basedir-spec/latest/) requires |
 
-Bash and fish load the completions from these locations without further
-setup. zsh does not search `$XDG_DATA_HOME/zsh/site-functions`; to use the zsh
-completion, add this line to `~/.zshrc` before `compinit` runs:
+Bash and fish load completions automatically. For zsh, add the following
+line to `~/.zshrc` before `compinit` runs.
 
 ```zsh
 fpath=("${XDG_DATA_HOME:-$HOME/.local/share}/zsh/site-functions" $fpath)
@@ -64,29 +60,33 @@ fpath=("${XDG_DATA_HOME:-$HOME/.local/share}/zsh/site-functions" $fpath)
 
 ## Upgrade ling
 
+If you use prepared corpora, check the release notes before upgrading.
+Rebuild any incompatible corpora after the upgrade.
+
+If you installed `ling` through Nix, Cargo or a distribution package manager,
+update it through the same tool. For a manual install, [download a new
+archive](#download-an-archive).
+
+If you used `install.sh` and your copy lacks `self upgrade`
+or the `.ling-install` receipt beside the executable, rerun the
+[installer](#install-script) with your original directory settings.
+
 ```bash
 ling self upgrade --check
 ling self upgrade
 ling --version
 ```
 
-The check reports the installed and latest stable versions without changing
-the installation. To upgrade in place, `ling` checks the executable against
-the SHA-256 digest that `install.sh` saved in `.ling-install` beside it.
-It refreshes manual pages, completions, and notices in the recorded data
-directory. It leaves shell startup files and dictionaries unchanged and skips
-equal or older releases. If you use prepared corpora, check the release notes
-before upgrading; incompatible artifacts must be rebuilt.
+`--check` reports the installed and latest stable versions without changing
+files. An upgrade runs only for a newer release. It verifies the executable
+against the SHA-256 digest in the receipt and updates the executable, manual
+pages, completions and notices. Dictionaries and shell startup files stay
+unchanged. To roll back, set `LING_VERSION` when running the installer.
 
-If your version lacks this command or the receipt, rerun the latest
-`install.sh` with your original directory settings. For a rollback, set
-`LING_VERSION` when running the installer. Update Nix, Cargo and distribution
-packages through the original package manager.
-
-For the homepage mirror, keep `LING_DOWNLOAD_BASE` exported. The command
-reads the version line in `releases/latest/download/install.sh` and downloads
-the matching archive and checksum from `releases/download/v<version>/`.
-Use a trusted mirror because it supplies both files.
+Use a trusted mirror because it supplies both the archive and its checksum.
+With the homepage mirror, leave `LING_DOWNLOAD_BASE` set. The upgrade reads
+the version from `releases/latest/download/install.sh` and downloads both
+files from `releases/download/v<version>/`.
 
 ## Download an archive
 
@@ -95,7 +95,7 @@ platform. An archive unpacks to a single directory containing `bin/ling`, shell
 completions, manual pages, the license, and third-party notices.
 
 ```bash
-version=0.13.1
+version=0.14.0
 target=aarch64-apple-darwin  # or x86_64-apple-darwin, x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu
 base=https://github.com/borh/lingrep/releases/download/v$version
 curl -LO "$base/ling-$version-$target.tar.gz"

@@ -1538,36 +1538,42 @@ matches `寝ている。` with `head` on `寝`.
 
 ### Import NPCMJ treebank trees
 
-Convert the bracketed `.psd` files of the
+Use Python to convert bracketed `.psd` files from the
 [NINJAL Parsed Corpus of Modern Japanese](https://repository.ninjal.ac.jp/records/2000284)
-(CC BY 4.0) to CoNLL-U with Python alone. Each file becomes a document
-named by its file stem.
+(CC BY 4.0) to CoNLL-U. Each filename without its extension becomes a document ID.
+Run the commands from the repository root.
 
 ```bash
+adapter=python/japanese-adapters/adapter.py
 unzip -d npcmj NPCMJ-bracketed-tree-kana-version.zip -x /
 python3 "$adapter" import-npcmj npcmj/*.psd > npcmj.conllu
 ling corpus build --output npcmj.lingcorpus npcmj.conllu
 ```
 
-Each overt leaf is a token with the word tag in `xpos`. Leaves that begin
-with `*` (empty categories, `*ICH*` traces, and annotator-inserted words)
-and `COMMENT` nodes do not become tokens. `sent_id` is the complete ID
-node. Every phrase that contains a token becomes an `npcmj.phrase` span.
-The span label is the node label without its `-N` index or `;` sort
-information; the sort information is the span's `memo`. A phrase's
-governor is its parent phrase, so an arrow in a span path means immediate
-dominance. The corpus has no lemma or `upos`.
+Each overt leaf becomes a token with its tag in `xpos`. The importer skips
+`COMMENT` nodes and leaves beginning with `*` (empty categories, `*ICH*`
+traces and words added by annotators). It preserves the full ID as `sent_id`.
+NPCMJ supplies neither lemmas nor `upos`.
 
-A span's `head` is a content word, following KNP's `<文節主辞>`: the
-phrase's rightmost child word outside the particle, auxiliary (`AX`, `AXD`,
-`MD`, `NEG`, `PASS`, `PASS2`), subsidiary and light verb (`VB2`, `VB0`),
-modal formal noun (`FN`: `の`, `わけ`, `はず`), `CONJ`, and punctuation
-tags; else the head of its rightmost child phrase without a function tag
-other than `PRD`. The head of `食べていた` is `食べ`, of `学生だ` is `学生`,
-and of `彼が` is `彼`. A phrase with neither has no head: a `.head` operand
-never matches it, and `.inside` and `.whole` do.
+Each phrase containing a token becomes an `npcmj.phrase` span. Its label
+omits the `-N` index and the sort information after `;`. The span stores the
+sort information in `memo`. An arrow points from parent to child and
+represents immediate dominance.
 
-Each span also carries these `feature` values:
+The importer follows KNP’s `<文節主辞>` convention for content-word heads.
+It selects 食べ in 食べていた, 学生 in 学生だ and 彼 in 彼が.
+
+1. Choose the rightmost eligible child word directly under the phrase.
+   Exclude particles (`P`), auxiliaries
+   (`AX`, `AXD`, `MD`, `NEG`, `PASS`, `PASS2`), subsidiary and light verbs
+   (`VB2`, `VB0`), formal nouns (`FN`, such as の, わけ and はず), conjunctions
+   (`CONJ`), punctuation and symbols.
+2. If no word qualifies, use the head of the rightmost child phrase that
+   has a head and no function tag other than `PRD`.
+3. Otherwise, the span has no head. Use `.inside` or `.whole` to match it.
+   A `.head` test cannot match a headless span.
+
+Use `feature` to query the following annotations.
 
 | Feature | Value |
 |---|---|
@@ -1594,16 +1600,15 @@ rel_head_noun := v:[] []* n:[]
 
 To find subject heads preceding object heads within one matrix clause,
 require both phrases to share a parent. Swap the two captures in the body
-for the reverse order. The `.head` tests need imported head annotations.
-Reimport and rebuild older corpora whose phrases lack heads.
+for the reverse order. If an older import lacks phrase heads, reimport the
+trees and rebuild the corpus before using `.head`.
 
 ```pattern
 subject_before_object := s:[] []* o:[]
   where span(npcmj.phrase, $s.head[feature="function=SBJ"] <- @"IP-MAT" -> $o.head@"PP-OB1").
 ```
 
-For more NPCMJ queries, see
-`patterns/phrase-structure/npcmj-constructions.lx`.
+See the [NPCMJ catalog](../patterns/phrase-structure/npcmj-constructions.lx) for more queries.
 
 ## Prepared V1 corpora
 

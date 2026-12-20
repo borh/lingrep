@@ -1,18 +1,12 @@
 # lingrep
 
-lingrep is a linguistic `grep`: whereas standard `grep` matches characters and
-regular expressions across plain text lines, lingrep searches token sequences
-described by surface form, lemma, part of speech, morphological features, or
-dependency relations. As with `grep`, you can pass patterns directly on the
-command line, explore them interactively, or organize them into catalogs for
-reuse across corpora. The command-line tool, `ling`, tokenizes raw text or reads
-text that is already analyzed, then matches patterns, counts matches, and
-presents matches in context.
+lingrep is a linguistic `grep`. Search word sequences by spelling, lemma,
+part of speech, morphology or dependency relations. Use `ling` to count
+matches, see them in context or explore them interactively.
 
-Japanese is the main focus, and `ling` also reads CoNLL-U so you can search
-Universal Dependencies treebanks and other analyzed data without a parser.
-
-Capabilities:
+Analyze raw Japanese text or search annotated CoNLL-U files in any language.
+Pass a pattern on the command line or save a catalog of patterns to reuse
+across corpora.
 
 - [Pattern language](docs/pattern-language-reference.md) with
   [lookaround](docs/pattern-language-reference.md#lookaround),
@@ -47,25 +41,23 @@ curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSLO https://github.com
 sh install.sh
 ```
 
-The script installs `ling` on Linux and macOS (on Windows, in WSL) into
-`~/.local/bin`, or `$XDG_BIN_HOME` when set. With Nix, run
-`nix run github:borh/lingrep#ling -- --help` instead.
-[Install ling](docs/installation.md) lists the installer options, manual
-download steps, and [upgrade instructions](docs/installation.md#upgrade-ling).
+On Linux, macOS or Windows with WSL, the installer puts `ling` in
+`~/.local/bin` by default. Set `XDG_BIN_HOME` to choose another directory.
+With Nix, run `nix run github:borh/lingrep#ling -- --help`.
+See [installation options](docs/installation.md) and
+[upgrade instructions](docs/installation.md#upgrade-ling).
 
 ## Quick start
 
-Patterns are written in the lingrep patterns language. A bracket matches one
-token by its attributes, a bare word matches one token with that text, and a
-pattern ends with `.`: `[upos=VERB].` matches any verb, and `[upos=NOUN] が.`
-matches a noun followed by が. A catalog is a `.lx` file of definitions,
-reused across corpora.
+In LX, the pattern language for `ling`, brackets test one token and a bare
+word matches its text. End each pattern with a period. For example,
+`[upos=VERB].` matches a verb and `[upos=NOUN] が.` matches a noun followed by が.
 
 ### CoNLL-U
 
-CoNLL-U files already carry tokens and annotations, so matching requires no
-dictionary download. This query over the UD Japanese GSD test set matches a noun
-followed by a token whose dependency relation is `case`:
+CoNLL-U includes tokens and annotations, so you can skip the dictionary
+download. Find nouns followed by a token with the dependency relation
+`case` in the UD Japanese GSD test set.
 
 ```bash
 treebank_dir=$(mktemp -d)
@@ -74,7 +66,7 @@ curl -fL -o "$treebank_dir/ja_gsd-ud-test.conllu" \
 ling matches --pattern '[upos=NOUN] [dep.rel=case].' "$treebank_dir/ja_gsd-ud-test.conllu"
 ```
 
-Matches appear in bold, or in brackets when color is disabled. For example:
+Matches appear in bold or, with color disabled, in brackets.
 
 ```text
 窓から ⟦風が⟧ 入った。
@@ -83,7 +75,7 @@ Matches appear in bold, or in brackets when color is disabled. For example:
 ### Japanese with UniDic
 
 `ling` analyzes Japanese with UniDic by default. Install the dictionary once
-(a 412 MB download):
+(412 MB), then search two sentences for verbs.
 
 ```bash
 ling dictionary install
@@ -96,15 +88,14 @@ ling matches --pattern '[upos=VERB].' sample.txt
 犬が ⟦眠る⟧ 。
 ```
 
-To count matches for every pattern in a catalog, save two patterns as
-`patterns.lx`:
+Save both patterns in a catalog named `patterns.lx`.
 
 ```text
 verb := [upos=VERB].
 subject := [upos=NOUN] が.
 ```
 
-and summarize them:
+Count matches for each pattern.
 
 ```bash
 ling summarize --patterns patterns.lx sample.txt
@@ -124,7 +115,7 @@ spoken, literary and historical Japanese, and their licenses.
 
 `ling` also supports Sudachi. Download a
 [SudachiDict](https://github.com/WorksApplications/SudachiDict/releases)
-dictionary (v20261015 or later), then pass `--analyzer sudachi`:
+dictionary (v20261015 or later), then pass `--analyzer sudachi`.
 
 ```bash
 curl -LO https://github.com/WorksApplications/SudachiDict/releases/download/v20261015/sudachi-dictionary-20261015-core.zip
@@ -160,9 +151,7 @@ or installed. See the [Python guide](docs/python-guide.md).
 
 ## Pattern catalogs
 
-Choose a research question under [patterns/](patterns). Each file is a
-standalone catalog organized under a topic directory with a lowercase,
-hyphen-separated filename.
+Browse [patterns/](patterns) by topic. Each `.lx` file is a standalone catalog.
 
 | Topic | What to search for |
 | --- | --- |
@@ -171,13 +160,14 @@ hyphen-separated filename.
 | [Dependency structure](patterns/dependency-structure) | Crossing edges, subtree shapes, enhanced arguments and propagation |
 | [Discourse](patterns/discourse) | Japanese sentence endings and English comment register |
 | [Lexicon](patterns/lexicon) | N-grams, POS distributions, content words and collocations |
+| [Phrase structure](patterns/phrase-structure) | NPCMJ clause linkage, null arguments and relative-clause gaps |
 | [Processing](patterns/processing) | English agreement environments and Japanese reading predictors |
 | [Diagnostics](patterns/diagnostics) | Smoke tests and bounded counting probes |
 
 ### Three searches on annotated sentences
 
-Run these on the corresponding Universal Dependencies CoNLL-U files.
-Use `--json` to inspect the words bound to each role.
+Run each command with the corresponding Universal Dependencies file.
+Add `--json` to inspect the words bound to each role.
 
 ```sh
 ling matches --input-format conllu --patterns patterns/processing/english-agreement.lx en_ewt-ud-test.conllu
@@ -186,11 +176,11 @@ ling matches --input-format conllu --patterns patterns/argument-structure/japane
 ```
 
 - **Agreement.** In *The key to the rooms fits*, the singular subject
-  and plural intervening noun give `verb_singular_plural`. Compare it with
+  and intervening plural noun match `verb_singular_plural`. Compare
   *The key to the room fits*. The catalog separates finite verbs from
-  auxiliaries and copulas. Some carriers, including modals, have no overt
-  number contrast. These counts describe [environments for agreement
-  attraction](https://doi.org/10.1016/j.jml.2009.04.002), not error rates.
+  auxiliaries and copulas. Some forms, including modals, lack an overt
+  number contrast. The counts measure [environments for agreement
+  attraction](https://doi.org/10.1016/j.jml.2009.04.002). They do not measure error rates.
 - **Relative clauses.** Compare *the book that I read* with *the book I
   read*. In [English UD](https://universaldependencies.org/en/dep/acl-relcl.html),
   *that* can be annotated as the basic object and *book* as the enhanced
@@ -204,20 +194,12 @@ ling matches --input-format conllu --patterns patterns/argument-structure/japane
 
 ## Documentation
 
-- [Pattern language reference](docs/pattern-language-reference.md): writing
-  `.lx` catalogs
-- [CLI usage guide](docs/cli-usage-guide.md): commands, inputs, output
-  formats, and analysis workflows
-- [TUI guide](docs/tui-guide.md): interactive exploration in the terminal
-- [Deployment guide](docs/deployment-guide.md): serving `lingrep-web`, including
-  its NixOS module
-- [N-gram analysis](docs/ngram-analysis.md) and
-  [gravity analysis](docs/gravity-analysis.md): worked corpus analyses
-- [Documentation index](docs/README.md): developer, testing, and performance
-  references
-
-`ling check --help` and `ling-check(1)` are the complete reference for the
-pattern language.
+- [Write LX patterns](docs/pattern-language-reference.md) or consult `ling check --help` and `ling-check(1)` offline.
+- [Choose a CLI workflow](docs/cli-usage-guide.md) and check input and output formats.
+- [Explore matches in the terminal](docs/tui-guide.md).
+- [Serve the web interface](docs/deployment-guide.md), including on NixOS.
+- Follow the [n-gram](docs/ngram-analysis.md) and [gravity](docs/gravity-analysis.md) examples.
+- Browse the [documentation index](docs/README.md) for testing, development and performance guides.
 
 ## Development
 
@@ -227,13 +209,13 @@ nix develop
 ```
 
 The [development environment guide](docs/development-environment.md) covers
-toolchains and setup; [CONTRIBUTING.md](CONTRIBUTING.md) describes the change
-workflow and verification.
+toolchains and setup. See [CONTRIBUTING.md](CONTRIBUTING.md) for how to
+submit and verify changes.
 
 ## License
 
 lingrep is licensed under the [MIT License](LICENSE), except files that state
 another license. In release archives, `THIRD-PARTY-NOTICES.md` lists the
-licenses of the Rust crates compiled into `ling` and of the NDC9 data it embeds;
+licenses of the Rust crates compiled into `ling` and the embedded NDC9 data.
 [lingrep-web/assets/THIRD-PARTY-NOTICES.md](lingrep-web/assets/THIRD-PARTY-NOTICES.md)
 lists the bundled browser libraries.

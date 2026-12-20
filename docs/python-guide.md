@@ -1,7 +1,6 @@
 # Use lingrep from Python
 
-Install `lingrep` to tokenize Japanese with Vibrato and run lingrep patterns
-from Python.
+Use `lingrep` to tokenize Japanese with Vibrato and search with LX patterns.
 
 ```bash
 python -m pip install lingrep
@@ -116,8 +115,8 @@ Use the capture’s token indices with `sentence[i]`,
 
 ## Search a corpus with the full CLI
 
-Install the matching version of `ling` to use `Ling.search` and `Ling.check`.
-[CLI installation](installation.md)
+To use `Ling.search` and `Ling.check`, [install the version of `ling`](installation.md)
+that matches your Python package.
 
 ```python
 from lingrep import Ling
@@ -134,15 +133,16 @@ publication policy. Pass `Ling(path)` to select the executable by path. Use
 and `search(corpus=...)` for a prepared artifact. `source_metadata=` accepts
 the CLI's selectors. Set `analyzer_config=` to the path of an analyzer
 configuration file.
+
 After iteration, `results.diagnostics` contains the warnings from `ling`.
 The Python package also emits them through `warnings`. A failed run raises
 `SearchError`, a `subprocess.CalledProcessError` that includes the reported errors.
 
 ## Read grouped counts
 
-Run `ling --json summarize --top all` with a catalog that declares scalar
-keys and save the output to `summary.jsonl`. To count occurrences by pattern,
-consume the entire stream before using the totals.
+Use a catalog that declares scalar keys. Save the output of
+`ling --json summarize --top all` to `summary.jsonl`. Read the entire stream
+before using the totals. If iteration fails, discard partial counts.
 
 ```python
 from collections import Counter
@@ -155,19 +155,18 @@ with open("summary.jsonl", "rb") as source:
 print(totals)
 ```
 
-Each key is a tuple of strings in catalog order. Pass
-`keys={"word": ("text",)}` to accept only rows with that pattern and
-projection. At the final `complete` event, `read_counts` checks coverage,
-record counts, and whether every match contributed to a group. Discard
-intermediate results if iteration fails. The [gravity example](gravity-analysis.md)
-joins several patterns in SQLite and supplies a reducer for overlapping match spans.
+Each key is a tuple of strings in catalog order. To accept only the
+`word` pattern grouped by `text`, pass `keys={"word": ("text",)}`.
+At the final `complete` event, `read_counts` checks coverage, record counts
+and whether every match contributed to a group. The
+[gravity example](gravity-analysis.md) joins counts in SQLite and handles
+overlapping matches with a custom reducer.
 
-For a saved match stream or a summary whose definitions and provenance you
-need, iterate over `lingrep.read_export(source)`. It yields pairs of event type
-and data, including the initial `run` and final `complete`. Wait for the
-validated `complete` event before publishing results. The
-[occurrence comparison](../examples/compare_occurrences.py) uses this reader
-to check that both inputs cover the same analysis and scope.
+For saved matches or summaries with definitions and provenance, use
+`lingrep.read_export(source)`. It yields pairs of event type and data
+from `run` through `complete`. Wait for a validated `complete` event before
+publishing results. The [occurrence comparison](../examples/compare_occurrences.py)
+checks that both inputs cover the same analysis and scope.
 
 ## Count features in each unit
 
