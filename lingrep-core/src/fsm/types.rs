@@ -83,7 +83,7 @@ pub struct Witness {
 }
 
 /// A basic tree edge with zero-based sentence token indices.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BasicDependency {
     pub head: usize,
     pub dependent: usize,

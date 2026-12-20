@@ -2,7 +2,7 @@ import { clearReading, loadReading, readerHistory, readingScope, readingTarget }
 import { currentLocale, onLocaleChange, t } from "./i18n.js";
 import { createConditionPicker } from "./condition-picker.js";
 import { count as num, fixed, places } from "./numbers.js";
-import { api, copyCommand, conditionText, encodedConditions, countTablePair, esc, fieldName, fullStop, hashHolds, isAny, latestRequest, loadMeta, pager, phrase, reasonText, redrawKeepingFocus, resolveCountTableSelection, scopeDocuments, catalogOptions, fitRoles, select, showCorpus, validConditions } from "./views.js";
+import { tableLinks, api, copyCommand, conditionText, encodedConditions, countTablePair, esc, fieldName, fullStop, hashHolds, isAny, latestRequest, loadMeta, pager, phrase, reasonText, redrawKeepingFocus, resolveCountTableSelection, scopeDocuments, catalogOptions, fitRoles, select, showCorpus, validConditions } from "./views.js";
 
 import type { Condition, Conditions, EntryGroup, Reply, TableMeta } from "./views.js";
 import type { Locale } from "./i18n.js";
@@ -19,6 +19,7 @@ interface FrequencyState {
   entry: string | null;
   read: string | null;
   scope: string | null;
+  comparison: string | null;
   bad: boolean;
 }
 type Figures = {count: number; works: number};
@@ -58,7 +59,7 @@ type Unit = string | {open: string; items: Unit[]; close: string};
 const PAGE = 100;
 const LINES = 50;
 const REST = 120;
-const KEYS = ["corpus", "catalog", "pattern", "w", "where", "sort", "q", "k", "entry", "read", "scope"] as const;
+const KEYS = ["corpus", "catalog", "pattern", "w", "where", "sort", "q", "k", "entry", "read", "scope", "comparison"] as const;
 
 export const pctOf = (x: number, y: number) =>
   !y ? "0" : x && x / y < 0.01 ? "<1" : x < y && Math.round((x / y) * 100) === 100 ? (Math.floor((x / y) * 1000) / 10).toFixed(1) : String(Math.round((x / y) * 100));
@@ -72,7 +73,7 @@ const TABLE_HEADS = ["frequency.head_value", "views.head_occurrences", "views.he
 
 export function readState(hash: string) {
   const h = new URLSearchParams(hash.replace(/^#/, ""));
-  const s: FrequencyState = { corpus: h.get("corpus"), catalog: h.get("catalog"), pattern: h.get("pattern"), w: {}, where: h.get("where"), sort: h.get("sort") || "count", q: h.get("q") || "", k: {}, entry: h.get("entry"), read: h.get("read"), scope: h.get("scope"), bad: false };
+  const s: FrequencyState = { corpus: h.get("corpus"), catalog: h.get("catalog"), pattern: h.get("pattern"), w: {}, where: h.get("where"), sort: h.get("sort") || "count", q: h.get("q") || "", k: {}, entry: h.get("entry"), read: h.get("read"), scope: h.get("scope"), comparison:h.get("comparison"), bad: false };
   if (h.get("k")) {
     try {
       const k = JSON.parse(h.get("k")!);
@@ -275,6 +276,7 @@ export function mountFrequency(root: HTMLElement) {
   }
 
   function set(patch: Partial<FrequencyState>) {
+    if ("where" in patch || "w" in patch || "pattern" in patch) s.comparison = null;
     Object.assign(s, patch);
     persist();
     load();
@@ -358,6 +360,10 @@ export function mountFrequency(root: HTMLElement) {
   }
 
   function renderClause() {
+    const params = new URLSearchParams(stateEntries(s));
+    const saved = new URLSearchParams(s.comparison ?? "");
+    const original = saved.get("corpus") === s.corpus && saved.get("catalog") === s.catalog && saved.get("pattern") === s.pattern;
+    tableLinks(root, pair(), s.pattern, answer?.clause, original ? saved : params);
     if (editing) {
       clauseEl.innerHTML = `<div class="edit"><textarea data-c="text" aria-label="--where" spellcheck="false">${esc(s.where ?? answer?.clause ?? "")}</textarea><div class="actions"><button data-c="apply">${esc(t("views.apply"))}</button><button data-c="cancel">${esc(t("views.cancel"))}</button></div></div>`;
       return;
@@ -431,7 +437,7 @@ export function mountFrequency(root: HTMLElement) {
     const share = docs ? r.works / docs : 0;
     const pm = tokens ? (r.count * 1e6) / tokens : 0;
     const subset = answer.subset ? `<td class="fig r" title="${esc(`${num(r.count)} / ${num(answer.subset.occurrences)}`)}">${answer.subset.occurrences ? ((r.count / answer.subset.occurrences) * 100).toFixed(1) : "0.0"}%</td>` : "";
-    return `<tr${s.where == null ? ` data-i="${i}"` : ""}><td class="fig r">${num(r.rank)}</td><td class="entry-cell">${s.where == null ? `<button class="open-entry" data-i="${i}">${esc(r.text)}</button>` : esc(r.text)}${glossHtml(r.group)}</td><td class="fig r"><b>${num(r.count)}</b></td>${subset}<td class="fig r">${num(r.works)}</td><td class="spread" title="${share > 0 && share < 0.001 ? "&lt;0.1" : (share * 100).toFixed(1)}%"><span><i style="width:${Math.max(1, share * 100).toFixed(1)}%"></i></span></td><td class="fig r pm" data-v="${pm}"></td></tr>`;
+    return `<tr data-i="${i}"><td class="fig r">${num(r.rank)}</td><td class="entry-cell"><button class="open-entry" data-i="${i}">${esc(r.text)}</button>${glossHtml(r.group)}</td><td class="fig r"><b>${num(r.count)}</b></td>${subset}<td class="fig r">${num(r.works)}</td><td class="spread" title="${share > 0 && share < 0.001 ? "&lt;0.1" : (share * 100).toFixed(1)}%"><span><i style="width:${Math.max(1, share * 100).toFixed(1)}%"></i></span></td><td class="fig r pm" data-v="${pm}"></td></tr>`;
   }
   /** The table's terms, explained in a disclosure under it: the exact-value fields when the key has them, the field names `names`, and the two rate columns. */
   function legend(names: string[] | null) {
@@ -545,14 +551,14 @@ export function mountFrequency(root: HTMLElement) {
     picker.refresh();
   });
 
-  const entering = () => s.entry != null && s.where == null;
+  const entering = () => s.entry != null;
   const groupWords = (g: EntryGroup) => (g.kind === "key" ? g.fields.map((f) => (f.kind === "list" ? f.values.join(",") : f.value)) : [g.value]);
   const groupText = (g: EntryGroup) => groupWords(g).join(" ");
   const valueName = (v: string | null) => v ?? t("frequency.no_value");
   const ems = (text: string) => [...text].reduce((w, c) => w + (c.charCodeAt(0) > 0x2e7f ? 1 : 0.6), 0);
   const barsOf = (c: Categorical) => [...c.bars, ...(c.none ? [{ ...c.none, value: null }] : [])];
   const span = (x: Column) => (String(x.lo) === String(x.hi) ? String(x.lo) : `${x.lo}–${x.hi}`);
-  const entryParams = (w: Conditions) => ({ corpus: s.corpus, catalog: s.catalog, pattern: s.pattern, entry: s.entry, w: Object.keys(w).length ? JSON.stringify(w) : undefined });
+  const entryParams = (w: Conditions) => ({ corpus: s.corpus, catalog: s.catalog, pattern: s.pattern, entry: s.entry, where: s.where, w: s.where == null ? encodedConditions(w) : undefined });
   const opened = new Set<string>();
   let readout: {key: string; v: string | null; lo: string | null} | null = null;
 
@@ -675,6 +681,7 @@ export function mountFrequency(root: HTMLElement) {
       <p class="fq-entry-figures" data-e="figures">${esc(figuresText(profile))}</p>
       <div class="fq-profile" data-e="profile">${profile.charts.map(chartHtml).join("")}</div>
       <section class="fq-lines" data-e="lines">${linesHtml(lined, false)}</section>`;
+    if (s.where != null) entryEl.querySelectorAll<HTMLButtonElement>(".fq-chart button").forEach(button => button.disabled = true);
     fitLabels();
     showReadout();
     if (at) {
@@ -948,7 +955,6 @@ export function mountFrequency(root: HTMLElement) {
     renderSource();
     renderTable();
     if (!entering() || profile?.entry !== s.entry) renderEntry();
-    if (s.entry != null && s.where != null) stateEl.textContent = t("frequency.entry_needs_controls");
     return r;
   }
   function sentenceFallback() {
@@ -986,7 +992,7 @@ export function mountFrequency(root: HTMLElement) {
     if (reply.status === "ok") {
       answer = reply;
       shown = reply.rows.length;
-      stateEl.textContent = s.entry != null && s.where != null ? t("frequency.entry_needs_controls") : "";
+      stateEl.textContent = "";
     } else {
       answer = null;
       queryMessage = () => reply.status === "unsupported" ? reasonText(reply) : t("views.unavailable", { catalog: s.catalog, corpus: s.corpus });
@@ -1030,7 +1036,7 @@ export function mountFrequency(root: HTMLElement) {
   };
 
   return (async () => {
-    const loaded = await loadMeta(stateEl);
+    const loaded = await loadMeta(stateEl,s.catalog);
     if (!loaded) return;
     meta = loaded;
     onLocaleChange(relocalize);

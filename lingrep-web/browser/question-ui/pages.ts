@@ -158,11 +158,14 @@ export class DocumentView {
     const {order, limit, document, controller} = view;
     const params = new URLSearchParams({pattern: this.pattern, order, start: String(start), limit: String(limit)});
     if (document != null) params.set('document', String(document));
+    if (view.filter) params.set('q', view.filter);
     return request<SortedPage>(`api/questions/runs/${this.id}/sorted-documents?${params}`, {signal: controller.signal});
   }
 
   syncLines(limit: number, refresh: Refresh, retry = false) {
-    const order = views.get(this.id)?.order;
+    const reading = resultView(this.id);
+    if (reading.filter && !reading.order) reading.order = 'original';
+    const order = reading.order;
     if (order) return this.#loadSorted(order, limit, refresh, {retry});
     if (!retry) return this.ensure(limit,refresh);
     return this.load(limit, this.#attempt?.target ?? {document:this.page?.document, after:this.page?.after}, refresh);
@@ -172,13 +175,14 @@ export class DocumentView {
               {offset, retry}: {offset?: number; retry?: boolean}) {
     const previous = this.#sorted;
     const document = this.scopeDocument;
-    const sameScope = previous?.document === document && previous.order === order;
+    const filter = resultView(this.id).filter;
+    const sameScope = previous?.document === document && previous.order === order && previous.filter === filter;
     const start = offset ?? (sameScope ? previous.start : 0);
     if (!retry && sameScope && previous.limit === limit &&
         (previous.start === start || previous.page?.start === start)) return previous.task;
     this.clearSort();
     const view: SortedView = {
-      document, order, start, limit, controller: new AbortController(), task: null, page: null, error: null,
+      document, order, filter, start, limit, controller: new AbortController(), task: null, page: null, error: null,
     };
     this.#sorted = view;
     view.task = receivePage(this.#requestSorted(view, start), view.controller.signal, ({page, error}) => {
@@ -466,6 +470,7 @@ export function documentView(run: RunSnapshot, pattern: string): DocumentView {
 type SortedPage = Pick<DocumentPage,'rows'|'after'|'start'|'matches_total'|'previous'|'next'|'document'>;
 
 interface SortedView {
+  readonly filter: string;
   readonly document: number | null;
   readonly order: ConcordanceOrder;
   readonly limit: number;

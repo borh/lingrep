@@ -68,7 +68,7 @@ EXPECTED_FILE = Path(__file__).resolve().with_name("student-scenario.expected.js
 EXPECTED = json.loads(EXPECTED_FILE.read_text(encoding="utf-8"))
 QUESTION_CORPUS = "natsume"
 QUESTION_PATTERN = "npv_adjacent"
-COMPOUND_LIMIT_MESSAGES = ["Derive compounds", "Too many results to retain"]
+COMPOUND_LIMIT_MESSAGES = ["Derive compounds", "The server could not store all matches"]
 STREAM_DEADLINE_SECONDS = 300
 
 

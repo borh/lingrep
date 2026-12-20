@@ -10,7 +10,14 @@ fn server_entry_point_distinguishes_runtime_failures_from_usage_errors() {
     let directory = tempfile::tempdir().unwrap();
     let dictionary = lingrep_core::testing::MiniDictionary::new();
     for (arguments, expected) in [
-        (vec!["--input", "missing-source.txt"], 1),
+        (
+            vec!["--input", "missing-source.txt", "--result-storage-mib", "1"],
+            1,
+        ),
+        (
+            vec!["--input", "missing-source.txt", "--result-storage-mib", "0"],
+            2,
+        ),
         (vec!["--corpus", "invalid-declaration"], 2),
     ] {
         let output = std::process::Command::new(env!("CARGO_BIN_EXE_lingrep-web"))

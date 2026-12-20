@@ -83,12 +83,13 @@
         <div id="tools-options" role="tabpanel" aria-labelledby="tab-options" data-run-options>
             <div class="run-options-panel">
             <span class="compound-control-group">
-            <label class="retained-control"><span data-i18n="editor.retained">Concordance lines kept</span>
+            <label class="retained-control"><span data-i18n="editor.retained">Concordance</span>
                 <select name="retained" data-retained-select>
-                {% for option in retained_options %}<option value="{{ option }}"{% if self.is_default_retention(option) %} selected{% endif %}{% if loop.last %} data-i18n="editor.retained_all" data-i18n-args='{"n": {{ option }}}'>All up to {{ option }}{% else %}>{{ option }}{% endif %}</option>{% endfor %}
+                <option value="0"{% if retained_default == 0 %} selected{% endif %} data-i18n="editor.all_matches">All matches</option>
+                {% for option in retained_options %}<option value="{{ option }}"{% if self.is_default_retention(option) %} selected{% endif %}>{{ option }}</option>{% endfor %}
                 </select>
             </label>
-            <small class="compound-help" data-i18n="editor.retained_help">Keep all matches up to this limit per pattern. Larger results are sampled randomly.</small>
+            <small class="compound-help" data-i18n="editor.retained_help">Choose a number for a reproducible random sample per pattern.</small>
             </span>
             <span class="compound-control-group" title="“Keep overlaps” skips resolve statements; other policy statements still apply. “Longest only” adds longest-match resolution only when the catalog has no resolve statements." data-i18n-title="editor.overlaps_help">
                 <label class="retained-control"><span data-i18n="editor.overlaps">Overlapping matches</span>
@@ -120,12 +121,6 @@
                     <span data-i18n="editor.document_reach">Count documents reached</span>
                 </label>
                 <small class="compound-help" data-i18n="editor.document_reach_help">Counts, per pattern, how many documents it occurs in and how much its largest documents contribute.</small>
-            </span>
-            <span class="compound-control-group">
-                <label class="retained-control"><input type="checkbox" name="index_results" value="true">
-                    <span data-i18n="editor.index_overlaps">Compare published overlaps</span>
-                </label>
-                <small class="compound-help" data-i18n="editor.index_overlaps_help">Store complete results for exact comparisons between two patterns.</small>
             </span>
             </div>
         </div>
@@ -201,7 +196,6 @@
 <script type="module" src="assets/dependency-explorer.js"></script>
 <script type="module" src="assets/query-library.js"></script>
 <script type="module" src="assets/search-scope.js"></script>
-<script type="module" src="assets/editor-sizing.js"></script>
 </div>
 <dialog class="editor-help-dialog" data-editor-outline aria-labelledby="editor-outline-title">
     <h2 id="editor-outline-title" data-i18n="editor.outline">Find a definition</h2>
@@ -241,6 +235,8 @@
             data-i18n="editor.help_close">Close</button>
 </dialog>
 
+<div class="pane-divider" data-resize="editor" role="separator" aria-orientation="vertical" tabindex="0"
+     aria-label="Editor width" data-i18n-aria-label="panes.editor_width"></div>
 <div class="workbench-results">
 <div class="band-head">
 <div id="search-status"></div>

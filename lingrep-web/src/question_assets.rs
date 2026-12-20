@@ -32,7 +32,15 @@ pub(crate) fn page(seed: Value, frequency_view: bool) -> Html<String> {
         INDEX
             .replace(
                 "<template id=\"site-routes\"></template>",
-                &site_routes("question", frequency_view),
+                &site_routes("question"),
+            )
+            .replace(
+                "<template id=\"published-tables\"></template>",
+                if frequency_view {
+                    r#" <a href="frequencies" data-t="browseTables">Browse published tables</a>"#
+                } else {
+                    ""
+                },
             )
             .replace(
                 "</body>",
@@ -44,12 +52,16 @@ pub(crate) fn page(seed: Value, frequency_view: bool) -> Html<String> {
 }
 
 /// The header's route links, the same on every page, with `current` marked
-/// as the current page. Frequencies and Compare are offered only when a
-/// count table is served, and Similar Words only with word vectors.
+/// as the current page. Frequencies and Compare belong to Question.
+/// Similar Words requires word vectors.
 ///
 /// The Sample debugger opens in a new tab from every page but its own, so
 /// that following the link keeps the page's unsaved state.
-pub(crate) fn site_routes(current: &str, frequency_view: bool) -> String {
+pub(crate) fn site_routes(current: &str) -> String {
+    let current = match current {
+        "compare" | "frequencies" => "question",
+        page => page,
+    };
     let link = |href: &str, page: &str, question_key: &str, key: &str, label: &str, extra: &str| {
         let marked = if page == current {
             r#" aria-current="page""#
@@ -79,24 +91,6 @@ pub(crate) fn site_routes(current: &str, frequency_view: bool) -> String {
         "Analysis tools",
         "",
     );
-    if frequency_view {
-        routes += &link(
-            "frequencies",
-            "frequencies",
-            "frequencyNav",
-            "nav.frequencies",
-            "Frequencies",
-            "",
-        );
-        routes += &link(
-            "compare",
-            "compare",
-            "compareNav",
-            "nav.compare",
-            "Compare",
-            "",
-        );
-    }
     if crate::patterns::has_word_vectors() {
         routes += &link(
             "neighbors",
@@ -192,15 +186,15 @@ mod tests {
     }
 
     #[test]
-    fn the_header_routes_to_frequencies_and_compare_only_when_a_count_table_is_served() {
+    fn quantitative_views_belong_to_the_question() {
         let header = |frequency_view| {
             let html = page(serde_json::json!({}), frequency_view).0;
             let (_, routes) = html.split_once("<nav class=\"routes\"").unwrap();
             routes.split_once("</nav>").unwrap().0.to_owned()
         };
         let served = header(true);
-        assert!(served.contains(r#"<a href="frequencies" data-t="frequencyNav""#));
-        assert!(served.contains(r#"<a href="compare" data-t="compareNav""#));
+        assert!(!served.contains(r#"href="frequencies""#));
+        assert!(!served.contains(r#"href="compare""#));
         assert!(served.contains(r#"<a href="help""#));
         let plain = header(false);
         assert!(!plain.contains("frequencies"));

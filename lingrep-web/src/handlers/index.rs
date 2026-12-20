@@ -527,7 +527,6 @@ fn render_index(
         search_scope: landing.search_scope,
         workbench_id: WorkbenchId::random().as_str().to_owned(),
         current_page: "corpus",
-        frequency_view: !store.frequency.is_empty(),
         seed_pattern: landing.seed_pattern,
         auto_run: landing.auto_run,
         run_when_ready: landing.run_when_ready,
@@ -538,7 +537,7 @@ fn render_index(
         corpora: CorpusOption::list(&store.corpora, &corpus_context.corpus_key),
         corpus_context,
         catalog_keys: store.catalogs.keys().map(str::to_owned).collect(),
-        retained_default: crate::state::link_retention(&retained_options, landing.retained),
+        retained_default: landing.retained.map_or(0, |n| crate::state::link_retention(&retained_options, Some(n))),
         retained_options,
         run_controls: landing.run_controls,
     }

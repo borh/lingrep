@@ -12,7 +12,7 @@ export type QueryParams = Record<string, string | number | boolean | null | unde
 type Labels = Partial<Record<Locale, string>>;
 export interface TableMeta {
   pairs: {
-    corpus: string; corpus_name: string; catalog: string; source: string;
+    corpus: string; corpus_name: string; analysis_identity: string; catalog: string; source: string;
     default_pattern: string | null; workbench: string | null;
     patterns: { name: string; source: string | null; key_fields: string[] }[];
   }[];
@@ -100,6 +100,27 @@ export function scopeDocuments(items: {name: string; any: boolean; html: string}
   return phrase(runs.at(-1)!.any ? "views.scope_documents_any_last" : "views.scope_documents", { conditions });
 }
 
+export function tableLinks(root: HTMLElement, pair: TableMeta["pairs"][number] | undefined, pattern: string | null, clause: string | undefined, params: URLSearchParams) {
+  const question = root.querySelector<HTMLAnchorElement>("[data-table-question]")!;
+  const other = root.querySelector<HTMLAnchorElement>("[data-table-switch]")!;
+  if (!pair || !pattern || clause == null) {
+    question.removeAttribute("href");
+    other.removeAttribute("href");
+    return;
+  }
+  const {corpus, catalog, source, analysis_identity: analysis} = pair;
+  question.href = `./#${new URLSearchParams({corpus,source,analysis,pattern,raw:clause,fresh:"1",run:"1"})}`;
+  const target = new URLSearchParams({corpus,catalog,pattern});
+  for (const key of ["w","v","where","versus"]) if (params.has(key)) target.set(key, params.get(key)!);
+  const comparing = root.hasAttribute("data-compare");
+  if (comparing) {
+    target.set("comparison", target.toString());
+    target.delete("v");
+    target.delete("versus");
+  }
+  other.href = `${comparing ? "frequencies" : "compare"}#${target}`;
+}
+
 export function countTablePair(meta: TableMeta, selection: Selection) {
   return meta.pairs.find((pair) => pair.corpus === selection.corpus && pair.catalog === selection.catalog);
 }
@@ -170,9 +191,9 @@ export function latestRequest() {
 }
 
 /** The count-table metadata, or null once the failure's message is in `stateEl`. */
-export async function loadMeta(stateEl: HTMLElement) {
+export async function loadMeta(stateEl: HTMLElement, catalog?: string | null) {
   try {
-    return await api<TableMeta>("frequency/meta", {});
+    return await api<TableMeta>("frequency/meta", {catalog});
   } catch (error) {
     stateEl.textContent = (error as Error).message;
     return null;
@@ -273,7 +294,10 @@ export type EntryGroup =
 
 export function catalogOptions({pairs}: TableMeta): [string, string][] {
   const multiple = pairs.some(pair => pair.corpus !== pairs[0].corpus);
-  return pairs.map(x => [`${x.corpus}\n${x.catalog}`, multiple ? `${x.catalog} (${x.corpus_name})` : x.catalog]);
+  return pairs.map(x => {
+    const name = /^question-[0-9a-f]{32}\.lx$/.test(x.catalog) ? t("nav.question") : x.catalog;
+    return [`${x.corpus}\n${x.catalog}`, multiple ? `${name} (${x.corpus_name})` : name];
+  });
 }
 
 export const select = (b: string, label: string, options: readonly (readonly [string, string])[], value: string | null) =>

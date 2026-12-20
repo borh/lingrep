@@ -138,7 +138,7 @@ impl FrequencyPair {
         cancellation: &CancellationFlag,
     ) -> Result<Result<ContrastAnswer, ScopeUnsupported>, QueryError> {
         let pattern = self.pattern_index(&query.pattern)?;
-        let past_end = self.past_last_entry(pattern, query.offset)?;
+        let past_end = query.offset >= self.table.pattern_range(pattern)?.len();
         let mut clauses = [String::new(), String::new()];
         let mut resolved = [None, None];
         for (index, scope) in query.scopes.iter().enumerate() {
@@ -168,11 +168,33 @@ impl FrequencyPair {
         } else {
             query.limit.min(MAX_PAGE_ROWS)
         };
-        let kept = if past_end { 0 } else { query.offset + limit };
-        let ranked = self
-            .table
-            .contrast_top(pattern, &scopes, kept, cancellation)?;
-        let page = ranked.rows.get(query.offset..).unwrap_or_default();
+        let (entries, page) = if !past_end && query.offset > MAX_QUERY_ITEMS {
+            // Skip deep offsets in the spillable ranking instead of keeping
+            // every preceding row in the top-N heap.
+            let mut ranked = self.table.ranked_contrast_rows(
+                pattern,
+                &scopes,
+                super::SPILL_POLICY,
+                std::sync::Arc::new(super::TempBudget::new(super::MAX_TEMP_BYTES)),
+                cancellation,
+            )?;
+            for row in ranked.by_ref().take(query.offset) {
+                row?;
+            }
+            (
+                ranked.entries,
+                ranked.take(limit).collect::<Result<Vec<_>, _>>()?,
+            )
+        } else {
+            let kept = if past_end { 0 } else { query.offset + limit };
+            let ranked = self
+                .table
+                .contrast_top(pattern, &scopes, kept, cancellation)?;
+            (
+                ranked.entries,
+                ranked.rows.into_iter().skip(query.offset).collect(),
+            )
+        };
         let mut projection = ProjectionBudget::default();
         let rows = page
             .iter()
@@ -235,7 +257,7 @@ impl FrequencyPair {
                 ScopeRelation::Overlapping => "overlapping",
                 ScopeRelation::Identical => "identical",
             },
-            entries: ranked.entries,
+            entries,
             rows,
         }))
     }

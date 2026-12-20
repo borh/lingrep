@@ -19,7 +19,7 @@ impl PatternKey {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum PatternMetadataValue {
     String(String),
     Number(String),
@@ -77,7 +77,7 @@ pub fn overlaps_of_form(value: Option<&str>) -> Overlaps {
 
 /// Where a published pattern came from. A compound is identified by its
 /// ordered component keys; its `複合項目〔A ＋ B〕` name is a label.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum PatternOrigin {
     /// A definition the run's catalog declares.
     Authored {
@@ -97,7 +97,7 @@ pub enum PatternOrigin {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PatternDescriptor {
     pub key: PatternKey,
     pub name: String,
@@ -152,7 +152,7 @@ impl CaptureKey {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CaptureDescriptor {
     pub key: CaptureKey,
     pub pattern_key: PatternKey,
@@ -168,7 +168,7 @@ pub struct CaptureSpanRef {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MatchRef {
-    #[serde(skip)]
+    #[serde(default)]
     pub basic_dependency: Option<Box<lingrep_core::fsm::BasicDependency>>,
     pub sentence_index: u64,
     pub span: Range<usize>,
@@ -176,7 +176,7 @@ pub struct MatchRef {
     pub captures: Box<[CaptureSpanRef]>,
     #[serde(with = "crate::result_index::bindings")]
     pub graph_bindings: Box<[lingrep_core::fsm::GraphBinding]>,
-    #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
+    #[serde(default)]
     pub interpretations: Box<[lingrep_core::fsm::Interpretation]>,
     pub lexical: Option<LexicalMatchRef>,
     /// Whether this match is a component of a derived chain. `false` for a
@@ -239,7 +239,7 @@ pub struct UnavailableAttributes {
     pub schema: Box<str>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DocumentReach {
     /// Distinct documents with at least one occurrence.
     pub documents: u64,
@@ -247,7 +247,7 @@ pub struct DocumentReach {
     pub top_counts: Box<[u64]>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DocumentSummary {
     /// Documents with at least one scanned sentence.
     pub documents_scanned: u64,

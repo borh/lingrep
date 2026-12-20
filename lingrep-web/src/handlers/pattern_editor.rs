@@ -33,6 +33,7 @@ struct DiagramRequest {
     definition: String,
     #[serde(default)]
     expand: bool,
+    columns: Option<usize>,
 }
 
 #[derive(Serialize)]
@@ -70,7 +71,7 @@ async fn diagram(
                 CompileLimits::default(),
             )?
             .diagram(&request.definition, request.expand)?
-            .render_embedded_svg(DIAGRAM_COLUMNS)
+            .render_embedded_svg(request.columns.unwrap_or(DIAGRAM_COLUMNS).clamp(32, 240))
         })
         .await;
     match rendered {

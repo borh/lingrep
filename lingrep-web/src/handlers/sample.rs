@@ -186,7 +186,6 @@ struct SamplePage {
     opened_unavailable: bool,
     seed_pattern: String,
     current_page: &'static str,
-    frequency_view: bool,
     catalog_keys: Vec<String>,
     corpus: Option<String>,
     analyzer_choice: bool,
@@ -264,7 +263,6 @@ async fn sample_page(
                 .to_owned()
         }),
         current_page: "sample",
-        frequency_view: !store.frequency.is_empty(),
         catalog_keys: store.catalogs.keys().map(str::to_owned).collect(),
     }
     .render().map_or_else(|_| {

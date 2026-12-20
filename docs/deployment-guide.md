@@ -79,11 +79,40 @@ stops the rerun. For a saved question that uses `near`, a word-vector
 mismatch also stops the scan. Use **Search with the current word vectors**
 to accept a different table. Each linked run records its own table digest.
 
-Each result or sort index is capped at 128 MiB. The server reserves that space
-while building an index and charges the final file size until the last reader
-releases it. The shared limit is 2 GiB. The server expires older idle results
-to free space. If a run fills its index, narrow the pattern or scope. If
-the server reaches its limit, retry after other runs or exports finish.
+Temporary result and sort indexes share a disk budget of 2 GiB by default.
+Set `--result-storage-mib 8192` or `settings.resultStorageMiB = 8192;` on
+NixOS to allow 8 GiB. Choose a temporary filesystem with enough space.
+A memory-backed temporary directory uses RAM for these files.
+
+Each index starts with 64 KiB and grows as needed. The server expires older
+idle results to free space. Active readers and exports keep their indexes.
+If the budget fills, retry after active runs or exports finish, or increase
+the budget. A failed search never reports its partial counts as complete.
+
+Analysis tools opens the full concordance by default. Choose a sample size
+under **Run options** to keep a reproducible random sample per pattern.
+The sampler uses the fixed seed `0x56475F5245535631`. Keep the same corpus,
+catalog order and search settings to reproduce a sample.
+
+In Question, filtering a completed concordance searches all matching lines
+in the current pattern and document scope. The filter matches literal text
+in the match and up to 24 tokens on either side. **Download selection (JSONL)**
+follows the current sort order. The run header records the selection.
+The whole-run download ignores view filters.
+
+To reuse completed Question searches after a restart, pass
+`--result-cache-dir /var/lib/lingrep-web/results`. This is off by default.
+Use a dedicated private directory (mode `0700` on Unix) on a local disk.
+It holds corpus evidence. Only one server can use the directory at a time.
+Allow up to another `--result-storage-mib` of disk space for saved indexes.
+
+The server uses a 30-day browser cookie to separate saved indexes. Anyone
+using the same browser profile shares that cache. Each search gets a fresh
+run ID. Changes to the executable, corpus, word vectors, catalog or search
+options trigger a new scan. The server discards the oldest saved indexes
+first. Active runs keep a separate copy. To clear saved results, stop the
+server and remove the dedicated cache directory.
+
 Use concordance pages beyond the 4 MiB preview.
 An oversized preview row keeps its position and links to JSONL.
 `lingrep.question-results/v2` exports all indexed matches. Export memory
@@ -91,6 +120,12 @@ depends on the largest matched sentence. A match record has the fields of a
 `ling --json matches` record. Its `left_context` and `right_context` are the
 tokens next to `span`, in order and without an `index`; a context token whose
 `text` equals its `surface` includes only `surface`.
+
+In Analysis tools, choose **All matches** and use **Save JSONL** beside
+the concordance sort controls. The file includes every filtered row in
+display order, across all pages. Each row includes the full sentence split
+into `left`, `match` and `right`, section labels and the indexed match.
+Add one to `pattern_ordinal` to find its original number in the concordance.
 
 ## Configure live analysis for the Sample debugger
 
@@ -125,7 +160,20 @@ the service can read and execute. Use configuration files you control.
 
 ## Frequencies view
 
-Build a table with the same release as the server. Declare its artifact
+In Question, choose **Frequencies** or **Compare** to count the current
+pattern across the selected documents. Select an entry or a comparison
+count to see the occurrences behind it. Tables use the catalog’s overlap
+policy. A single-document run or an overlap override stays in Question.
+
+Without a matching published table, the server runs the companion `ling`
+binary to count the catalog on demand. The first request scans the whole
+corpus. Document conditions apply when reading the table. The server
+keeps up to four temporary tables and charges their retained files to
+the result storage budget. Anyone with a temporary table link can read
+its LX source while the table is available. Save the question to repeat
+the analysis after eviction or restart.
+
+To publish a table, build it with the same release as the server. Declare its artifact
 and catalog. The server binds by analysis identity, catalog fingerprint,
 and matcher revision. Rebuild after those inputs change.
 

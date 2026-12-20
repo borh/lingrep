@@ -1,5 +1,4 @@
 #![allow(clippy::unwrap_used)]
-use crate::v6_support::RevisionTestExt;
 use axum::{Router, body::Body, http::Request};
 use http_body_util::BodyExt;
 use lingrep_core::token_match::TokenInfo;
@@ -23,14 +22,32 @@ async fn body_string(response: axum::response::Response) -> String {
 }
 
 async fn complete(store: &RequestStore, workbench: &WorkbenchId, source: &str) -> RevisionId {
+    run(store, workbench, source, false).await
+}
+
+async fn run(
+    store: &RequestStore,
+    workbench: &WorkbenchId,
+    source: &str,
+    indexed: bool,
+) -> RevisionId {
     let slot = store
         .corpora
         .resolve(None)
         .expect("a validated configuration declares a default corpus");
     let revision = store
         .coordinators
-        .accept_next_revision(workbench.clone(), slot, source.into())
-        .await;
+        .accept_revision(
+            workbench.clone(),
+            slot,
+            lingrep_web::coordinator::RevisionRequest {
+                source: source.into(),
+                index_results: indexed,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
             if store
@@ -200,7 +217,7 @@ async fn pattern_detail_projects_one_ordered_sample_for_distribution_and_kwic() 
         .unwrap();
     assert_eq!(response.status(), axum::http::StatusCode::OK);
     let body = body_string(response).await;
-    assert!(body.contains("3 retained matches"));
+    assert!(body.contains("3 corpus matches"));
     assert_eq!(body.matches("class=\"kwic-row\"").count(), 3);
     // The wired path cross-tabulates, so the variation list reports the corpus
     // rather than the retained sample.
@@ -270,15 +287,21 @@ async fn concordance_pages_filter_before_slicing_and_keep_revision_ordinals() {
             .map(|i| {
                 vec![
                     TokenInfo::default()
-                        .with_orth(if i % 2 == 0 { "猫" } else { "犬" })
+                        .with_orth(if i == 204 {
+                            "猫末"
+                        } else if i % 2 == 0 {
+                            "猫"
+                        } else {
+                            "犬"
+                        })
                         .with_pos("NOUN"),
                 ]
             })
             .collect(),
     );
-    let store = store_over(runtime, 1000);
+    let store = store_over(runtime, 2);
     let id = WorkbenchId::new("pages");
-    let rev = complete(&store, &id, "n := [upos=NOUN].").await;
+    let rev = run(&store, &id, "n := [upos=NOUN].", true).await;
     let app = lingrep_web::handlers::pattern_detail::routes().with_state(store.clone());
     let path = format!("/pattern-detail/pages/{}/0", rev.0);
     let page = |query: &'static str| {
@@ -291,10 +314,50 @@ async fn concordance_pages_filter_before_slicing_and_keep_revision_ordinals() {
     };
     let first = get(&app, path.clone()).await;
     assert_eq!(first.matches("class=\"kwic-row\"").count(), 100);
-    assert!(first.contains("205 retained matches"));
+    assert!(first.contains("data-retained-count=\"205\""));
+    let hit = get(&app, format!("/hit-detail/pages/{}/0/204", rev.0)).await;
+    assert!(hit.contains("猫"));
+    assert!(first.contains("data-download-kwic"));
+    let download = async |query| {
+        let response = page(query).await.unwrap();
+        assert_eq!(
+            response.headers()["content-type"],
+            "application/x-ndjson; charset=utf-8"
+        );
+        assert!(
+            response.headers()["content-disposition"]
+                .to_str()
+                .unwrap()
+                .contains("attachment")
+        );
+        body_string(response)
+            .await
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let late = download("download=true&q=%E6%9C%AB").await;
+    assert_eq!(late.len(), 1);
+    assert_eq!(late[0]["pattern_ordinal"], 204);
+    assert_eq!(late[0]["match"], "猫末");
+    assert_eq!(late[0]["reference"]["sentence_index"], 204);
+    let tied =
+        download("download=true&q=%E7%8A%AC&sort=match&descending=true&page=1&size=50").await;
+    assert_eq!(
+        tied.iter()
+            .map(|row| row["pattern_ordinal"].as_u64().unwrap())
+            .collect::<Vec<_>>(),
+        (1..205).step_by(2).collect::<Vec<_>>()
+    );
+    let all = download("download=true").await;
+    assert_eq!(all.len(), 205);
+    assert_eq!(all[204], late[0]);
     let last = body_string(page("page=2&size=100").await.unwrap()).await;
     assert_eq!(last.matches("class=\"kwic-row\"").count(), 5);
     assert!(last.contains("data-hit-ordinal=\"204\""));
+    let sorted = body_string(page("page=0&size=50&sort=match").await.unwrap()).await;
+    assert!(sorted.contains("data-total=\"205\""));
+    assert_eq!(sorted.matches("class=\"kwic-row\"").count(), 50);
     let filtered = body_string(
         page("page=1&size=100&q=%E7%8C%AB&descending=true")
             .await

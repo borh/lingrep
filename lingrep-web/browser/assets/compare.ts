@@ -1,7 +1,7 @@
 import { currentLocale, onLocaleChange, t } from "./i18n.js";
 import { createConditionPicker } from "./condition-picker.js";
 import { count as num, fixed, places, significant } from "./numbers.js";
-import { api, copyCommand, conditionText, encodedConditions, countTablePair, esc, fieldName, fullStop, hashHolds, isAny, latestRequest, loadMeta, pager, phrase, reasonText, redrawKeepingFocus, resolveCountTableSelection, scopeDocuments, catalogOptions, fitRoles, select, showCorpus, validConditions } from "./views.js";
+import { tableLinks, api, copyCommand, conditionText, encodedConditions, countTablePair, esc, fieldName, fullStop, hashHolds, isAny, latestRequest, loadMeta, pager, phrase, reasonText, redrawKeepingFocus, resolveCountTableSelection, scopeDocuments, catalogOptions, fitRoles, select, showCorpus, validConditions } from "./views.js";
 
 import type {Conditions, EntryGroup, Reply, TableMeta} from "./views.js";
 
@@ -181,6 +181,7 @@ export function mountCompare(root: HTMLElement) {
   }
 
   function renderClause() {
+    tableLinks(root, pair(), s.pattern, answer?.where.clause, new URLSearchParams(stateEntries(s)));
     if (editing) {
       const text = (scope: Scope) => esc(s[scope] ?? answer?.[scope]?.clause ?? "");
       clauseEl.innerHTML = `<div class="edit cmp-edit">${SCOPES.map((scope) => `<label><span class="cmp-swatch" data-scope="${scope}" aria-hidden="true"></span>${esc(t(ROLE[scope]))} <code>--${scope}</code><textarea data-c="${scope}" aria-label="--${scope}" spellcheck="false">${text(scope)}</textarea></label>`).join("")}<div class="actions"><button data-c="apply">${esc(t("views.apply"))}</button><button data-c="cancel">${esc(t("views.cancel"))}</button></div></div>`;
@@ -256,10 +257,18 @@ export function mountCompare(root: HTMLElement) {
     const g2places = places(entries.map((r) => r.g2 ?? 0));
     const fmt = (n: number | null, p: number) => (n == null ? "–" : fixed(n, p));
     const wide = !narrow.matches;
-    const side = (r: ContrastRow, scope: Scope, i: number) =>
-      wide
-        ? `<td class="fig r" data-scope="${scope}">${num(r[scope].count)}</td><td class="fig r"><b>${fmt(r[scope].per_million, pms[i])}</b></td><td class="fig r">${num(r[scope].works)}</td>`
-        : `<td class="fig r" data-scope="${scope}"><b>${fmt(r[scope].per_million, pms[i])}</b></td>`;
+    const side = (r: ContrastRow, scope: Scope, i: number) => {
+      const {count, works, per_million} = r[scope];
+      const rate = `<b>${fmt(per_million, pms[i])}</b>`;
+      const link = new URLSearchParams({corpus:s.corpus!, catalog:s.catalog!, pattern:s.pattern!, entry:JSON.stringify(r.group),comparison:new URLSearchParams(stateEntries(s)).toString()});
+      if (s[scope] != null) link.set("where", s[scope]);
+      else if (Object.keys(conds(scope)).length) link.set("w", JSON.stringify(conds(scope)));
+      const value = wide ? num(count) : rate;
+      const label = `${r.text} · ${t(ROLE[scope])} · ${num(count)} ${t("views.head_occurrences")}`;
+      const cell = count ? `<a href="frequencies#${esc(link.toString())}" aria-label="${esc(label)}">${value}</a>` : value;
+      return `<td class="fig r" data-scope="${scope}">${cell}</td>` +
+        (wide ? `<td class="fig r">${rate}</td><td class="fig r">${num(works)}</td>` : "");
+    };
     const group = (scope: Scope) => `<th colspan="${wide ? 3 : 1}" class="cmp-group" data-scope="${scope}"><span class="cmp-swatch" data-scope="${scope}" aria-hidden="true"></span>${esc(t(ROLE[scope]))}</th>`;
     const sub = wide ? `<th class="r">${esc(t("views.head_occurrences"))}</th><th class="r">${esc(t("compare.head_per_million"))}</th><th class="r">${esc(t("views.head_documents"))}</th>` : `<th class="r">${esc(t("compare.head_per_million"))}</th>`;
     const names = (g: EntryGroup) => (g.kind === "key" && g.fields.length > 1 ? g.fields.map((f) => f.name).join(" ") : "");
@@ -404,7 +413,7 @@ export function mountCompare(root: HTMLElement) {
   };
 
   return (async () => {
-    const loaded = await loadMeta(stateEl);
+    const loaded = await loadMeta(stateEl,s.catalog);
     if (!loaded) return;
     meta = loaded;
     onLocaleChange(relocalize);

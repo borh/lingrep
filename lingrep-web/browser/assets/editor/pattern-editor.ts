@@ -879,7 +879,9 @@ function patternDiagram(state: Editor, textarea: HTMLTextAreaElement) {
       if (!body.firstChild) say("editor.diagram_none");
       return;
     }
-    const key = JSON.stringify([source, definition, expand.checked]);
+    // The SVG grid has nine pixels per column and two margin columns.
+    const columns = Math.max(32, Math.min(240, Math.floor(body.clientWidth / 9) - 2));
+    const key = JSON.stringify([source, definition, expand.checked, columns]);
     if (key === shown) {
       panel.removeAttribute("data-stale");
       say(null);
@@ -890,7 +892,7 @@ function patternDiagram(state: Editor, textarea: HTMLTextAreaElement) {
       const response = await fetch("api/pattern/diagram", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ source, definition, expand: expand.checked }),
+        body: JSON.stringify({ source, definition, expand: expand.checked, columns }),
         signal: controller.signal,
       });
       const result: {status: "rendered"; svg: string} | {status: "unavailable"; reason: string} | {status: "invalid" | "bad_request"} = await response.json();
@@ -919,10 +921,17 @@ function patternDiagram(state: Editor, textarea: HTMLTextAreaElement) {
   };
   panel.addEventListener("toggle", load);
   expand.addEventListener("change", load);
-  return () => {
+  const schedule = () => {
     clearTimeout(timer);
     timer = setTimeout(load, CHECK_DELAY_MS);
   };
+  let width = body.clientWidth;
+  new ResizeObserver(() => {
+    if (width === body.clientWidth) return;
+    width = body.clientWidth;
+    schedule();
+  }).observe(body);
+  return schedule;
 }
 
 // Compile facts for the status line. Returns null when the server sent none —

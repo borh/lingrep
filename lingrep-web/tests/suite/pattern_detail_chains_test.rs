@@ -128,6 +128,7 @@ fn render(snapshot: &CompletedSnapshot, pattern: usize) -> String {
         exact_total_label: descriptor.exact_total.to_string(),
         exact_total: descriptor.exact_total,
         retained_count: 2,
+        indexed: false,
         projection: &projection,
         workbench_id: "wb",
         revision: 1,

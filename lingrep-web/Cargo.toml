@@ -15,6 +15,7 @@ testing = []
 
 [dependencies]
 sqlx.workspace = true
+rmp-serde.workspace = true
 icu_collator = "~2.4.0"
 icu_locale = "~2.4.0"
 unicode-segmentation = "1.14"

@@ -108,6 +108,7 @@ async fn create_permalink(
     // this server would not itself have run.
     let retained = form
         .retained
+        .filter(|n| *n != 0)
         .map(|asked| asked.clamp(1, store.config.detail_limits.max_kwic));
     match permalink::encode_query_only(
         &form.pattern,

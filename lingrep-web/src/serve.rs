@@ -419,13 +419,25 @@ async fn store_in(
         .await?
         .with_labels(labels),
     );
-    let store =
-        RequestStore::with_corpus_set_capacity(config, context, corpus_set, max_active_sessions)
-            .with_default_pattern(default_pattern)
-            .with_sample_seed(sample_seed)
-            .with_catalogs(catalogs)
-            .with_frequency(frequency)
-            .with_reading_sidecars(reading_sidecars);
+    let coordinators = CoordinatorRegistry::with_limits(
+        config.detail_limits.max_kwic,
+        max_active_sessions,
+        crate::coordinator::DEFAULT_SCAN_CONCURRENCY,
+        u64::from(args.result_storage_mib) * 1024 * 1024,
+    );
+    let coordinators = if let Some(path) = &args.result_cache_dir {
+        coordinators
+            .with_result_cache(path)
+            .map_err(|error| format!("Cannot open the result cache: {error}"))?
+    } else {
+        coordinators
+    };
+    let store = RequestStore::with_registry(config, context, corpus_set, coordinators)
+        .with_default_pattern(default_pattern)
+        .with_sample_seed(sample_seed)
+        .with_catalogs(catalogs)
+        .with_frequency(frequency)
+        .with_reading_sidecars(reading_sidecars);
     let store = RequestStore {
         sample_analyzers,
         ..store

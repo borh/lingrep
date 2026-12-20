@@ -61,7 +61,6 @@ pub struct IndexPage {
     pub search_scope: Option<crate::search_scope::SearchScope>,
     pub workbench_id: String,
     pub current_page: &'static str,
-    pub frequency_view: bool,
     pub seed_pattern: String,
     pub auto_run: bool,
     /// The seeded query is queued rather than abandoned: the corpus is still
@@ -353,6 +352,7 @@ pub struct PatternDetailFragment<'a> {
     pub exact_total: u64,
     pub exact_total_label: String,
     pub retained_count: usize,
+    pub indexed: bool,
     pub projection: &'a crate::pattern_detail::PatternDetailProjection,
     pub workbench_id: &'a str,
     pub revision: u64,
@@ -365,7 +365,7 @@ impl PatternDetailFragment<'_> {
     }
 
     fn paged(&self) -> bool {
-        self.projection.hits.len() > crate::pattern_detail::FIRST_PAGE
+        self.indexed || self.retained_count > crate::pattern_detail::FIRST_PAGE
     }
 
     fn has_sections(&self) -> bool {
@@ -619,6 +619,7 @@ mod tests {
             exact_total: 72_730,
             exact_total_label: "72,730".into(),
             retained_count: 2,
+            indexed: false,
             projection: &projection,
             workbench_id: "wb",
             revision: 7,
@@ -671,6 +672,7 @@ mod tests {
             exact_total: 25,
             exact_total_label: "25".into(),
             retained_count: 25,
+            indexed: false,
             projection: &projection,
             workbench_id: "wb",
             revision: 7,
@@ -704,7 +706,6 @@ mod tests {
             corpora: vec![],
             workbench_id: "test-tab".into(),
             current_page: "corpus",
-            frequency_view: false,
             seed_pattern: String::new(),
             auto_run: false,
             run_when_ready: false,
@@ -811,7 +812,7 @@ mod tests {
         );
         let form = band.split_once("data-corpus-search").expect("the form").1;
         assert!(form.contains("name=\"retained\""));
-        assert!(form.contains("All up to 10000"));
+        assert!(form.contains("All matches"));
         assert!(form.contains("<option value=\"20\">20</option>"));
         assert!(form.contains("<option value=\"1000\" selected>1000</option>"));
         assert!(form.contains("name=\"document_reach\" value=\"true\" checked"));

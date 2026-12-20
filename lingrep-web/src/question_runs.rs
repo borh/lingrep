@@ -3,6 +3,7 @@ use std::convert::Infallible;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::coordinator::IndexReservation;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response, Sse, sse::Event};
@@ -14,7 +15,6 @@ use lingrep_cli_common::protocol::diagnostic::{
     DiagnosticData, DiagnosticEnvelope, DiagnosticEvent,
 };
 use lingrep_cli_common::protocol::query::QuerySelection;
-use lingrep_core::spill::TempReservation;
 use lingrep_core::token_match::BoundTokenSentence;
 use serde::{Deserialize, Serialize};
 use serde_json::value::{RawValue, to_raw_value};
@@ -108,8 +108,9 @@ struct Submission {
 }
 async fn submit(
     State(store): State<RequestStore>,
+    headers: axum::http::HeaderMap,
     body: std::result::Result<Json<Submission>, axum::extract::rejection::JsonRejection>,
-) -> Result<Json<Value>> {
+) -> Result<Response> {
     let Json(body) = body.map_err(|_| {
         invalid("The run request could not be read. Check the pattern and document conditions.")
     })?;
@@ -137,6 +138,7 @@ async fn submit(
         &json!({"clause":if clause.trim().is_empty(){None}else{Some(clause)},"document":body.document}).to_string(),
     ))
     .map_err(invalid)?;
+    let cache_namespace = store.coordinators.cache_namespace(&headers);
     let id = uuid::Uuid::new_v4().simple().to_string();
     store
         .coordinators
@@ -154,6 +156,7 @@ async fn submit(
                 },
                 search_scope: scope,
                 index_results: true,
+                cache_namespace,
                 expected_vectors_blake3,
                 expected_analysis_identity: body
                     .expected_analysis_identity
@@ -174,7 +177,16 @@ async fn submit(
                 },
             )
         })?;
-    Ok(Json(json!({"id":id})))
+    let mut response = Json(json!({"id":id})).into_response();
+    if let Some(namespace) = cache_namespace {
+        response.headers_mut().insert(
+            axum::http::header::SET_COOKIE,
+            format!("lingrep-results={namespace}; HttpOnly; SameSite=Strict; Max-Age=2592000")
+                .parse()
+                .expect("UUID cookies contain only ASCII header characters"),
+        );
+    }
+    Ok(response)
 }
 
 /// The `phase` of a question run as the question page reads it.
@@ -385,7 +397,7 @@ async fn project_run_with_cache(
                 SentenceProjection::new(ready, index.publication_attributes(), INSPECTION_BYTES)?;
             for pattern in &snapshot.patterns {
                 let occurrences = index
-                    .scan_after(pattern.key, None, -1, 30)
+                    .at_rank(pattern.key, 0, 30)
                     .await
                     .map_err(unavailable)?;
                 let group: Vec<PreviewRow> = occurrences
@@ -486,6 +498,9 @@ async fn project_run_with_cache(
                     raw_matches: false,..Default::default()
                 },
             });
+            if let Some(omissions) = snapshot.and_then(|s| s.oversized_omissions.as_ref()) {
+                data["omitted_sentences"] = json!(omissions.count);
+            }
             if let Some(overlaps) = crate::snapshot::overlaps_value(attempt.overlaps) {
                 data["overlaps"] = json!(overlaps);
             }
@@ -1154,6 +1169,8 @@ async fn documents(
 
 #[derive(Deserialize)]
 struct SortQuery {
+    #[serde(default)]
+    q: String,
     pattern: String,
     document: Option<u64>,
     order: ConcordanceOrder,
@@ -1180,9 +1197,9 @@ async fn build_sorted_index(
     ready: &ReadyCorpus,
     index: &ResultIndex,
     scope: SortScope,
-    reservation: TempReservation,
+    reservation: IndexReservation,
 ) -> Result<SortedIndex> {
-    let mut sorted = SortedIndex::open(scope, reservation)
+    let mut sorted = SortedIndex::open(scope.clone(), reservation)
         .await
         .map_err(sort_error)?;
     let schema = ready.artifact.token_schema().map_err(unavailable)?;
@@ -1202,6 +1219,7 @@ async fn build_sorted_index(
         let Some(last) = batch.last() else { break };
         after = last.sequence as i64;
         let permit = store.coordinators.acquire_reading_permit().await;
+        let filter = scope.filter.clone();
         let (next_decoder, keys) = tokio::task::spawn_blocking(move || {
             let _permit = permit;
             let decoded =
@@ -1211,25 +1229,38 @@ async fn build_sorted_index(
                 Default::default(),
             )
             .map_err(|error| error.to_string())?;
-            let keys = batch
-                .into_iter()
-                .map(|row| {
-                    let mut key = Vec::new();
-                    if let Some(sentence) = decoded.get(&row.reference.sentence_index) {
-                        let sort_text =
-                            concordance_sort_text(sentence, row.reference.span, scope.order)?;
-                        let Ok(()) = collator.write_sort_key_to(&sort_text, &mut key);
-                    }
-                    Ok((row.sequence, key))
-                })
-                .collect::<std::result::Result<Vec<_>, String>>()?;
+            let mut keys = Vec::with_capacity(batch.len());
+            for row in batch {
+                let sentence = decoded
+                    .get(&row.reference.sentence_index)
+                    .ok_or("missing indexed sentence")?;
+                let span = row.reference.span;
+                if !filter.is_empty()
+                    && !lingrep_core::token_match::display_text(
+                        sentence,
+                        span.start.saturating_sub(24)
+                            ..span.end.saturating_add(24).min(sentence.len()),
+                    )
+                    .contains(&filter)
+                {
+                    continue;
+                }
+                let mut key = Vec::new();
+                if scope.order != ConcordanceOrder::Original {
+                    let text = concordance_sort_text(sentence, span, scope.order)?;
+                    let Ok(()) = collator.write_sort_key_to(&text, &mut key);
+                }
+                keys.push((row.sequence, key));
+            }
             Ok::<_, String>((decoder, keys))
         })
         .await
         .map_err(unavailable)?
         .map_err(unavailable)?;
         decoder = next_decoder;
-        sorted.append(&keys).await.map_err(sort_error)?;
+        if !keys.is_empty() {
+            sorted.append(&keys).await.map_err(sort_error)?;
+        }
     }
     sorted.finish().await.map_err(sort_error)?;
     Ok(sorted)
@@ -1245,6 +1276,7 @@ fn concordance_sort_text(
         return Err("an indexed concordance span is outside its sentence".into());
     }
     Ok(match order {
+        ConcordanceOrder::Original => String::new(),
         ConcordanceOrder::Matched => display_text(sentence, span),
         ConcordanceOrder::Right => display_text(
             sentence,
@@ -1266,6 +1298,46 @@ fn concordance_sort_text(
     })
 }
 
+async fn selection(
+    store: &RequestStore,
+    ready: &ReadyCorpus,
+    index: &ResultIndex,
+    snapshot: &CompletedSnapshot,
+    query: &SortQuery,
+) -> Result<SortedIndex> {
+    if query.q.len() > 4096 {
+        return Err(invalid("Use a shorter concordance filter."));
+    }
+    let pattern = run_pattern(snapshot, &query.pattern)?.key;
+    let scope = SortScope {
+        filter: query.q.clone(),
+        pattern,
+        document: query.document,
+        order: query.order,
+    };
+
+    let mut sorts = index.sorted.lock().await;
+    let hit = sorts.iter().position(|existing| existing.scope == scope);
+    let sorted = if let Some(hit) = hit.and_then(|hit| sorts.remove(hit)) {
+        hit
+    } else {
+        let reservation = loop {
+            if let Some(reservation) = store.coordinators.try_reserve_index_storage() {
+                break reservation;
+            }
+            if sorts.pop_front().is_none() {
+                break store
+                    .coordinators
+                    .reserve_index_storage()
+                    .await
+                    .map_err(sort_error)?;
+            }
+        };
+        build_sorted_index(store, ready, index, scope, reservation).await?
+    };
+    Ok(sorted)
+}
+
 async fn sorted_documents(
     State(store): State<RequestStore>,
     Path(id): Path<String>,
@@ -1273,47 +1345,22 @@ async fn sorted_documents(
 ) -> Result<Json<Value>> {
     let Query(query) = query.map_err(|_| invalid("Choose a supported concordance sort order."))?;
     let (snapshot, ready, index) = completed(&store, &id).await?;
-    let pattern = run_pattern(&snapshot, &query.pattern)?.key;
-    let scope = SortScope {
-        pattern,
-        document: query.document,
-        order: query.order,
-    };
-    let page = {
+    let mut sorted = selection(&store, &ready, &index, &snapshot, &query).await?;
+    let page = sorted
+        .page(
+            &index,
+            query.start.unwrap_or_default(),
+            query.limit.unwrap_or(20).clamp(1, MAX_DOCUMENT_PAGE_ROWS),
+        )
+        .await
+        .map_err(sort_error)?;
+    {
         let mut sorts = index.sorted.lock().await;
-        let hit = sorts.iter().position(|existing| existing.scope == scope);
-        let sorted = if let Some(hit) = hit.and_then(|hit| sorts.remove(hit)) {
-            hit
-        } else {
-            let reservation = loop {
-                if let Some(reservation) = store.coordinators.try_reserve_index_storage() {
-                    break reservation;
-                }
-                if sorts.pop_front().is_none() {
-                    break store
-                        .coordinators
-                        .reserve_index_storage()
-                        .await
-                        .map_err(sort_error)?;
-                }
-            };
-            build_sorted_index(&store, &ready, &index, scope, reservation).await?
-        };
         if sorts.len() == RETAINED_SORTS_PER_RUN {
             sorts.pop_front();
         }
         sorts.push_back(sorted);
-        sorts
-            .back_mut()
-            .expect("sort is present")
-            .page(
-                &index,
-                query.start.unwrap_or_default(),
-                query.limit.unwrap_or(20).clamp(1, MAX_DOCUMENT_PAGE_ROWS),
-            )
-            .await
-            .map_err(sort_error)?
-    };
+    }
     let _permit = store.coordinators.acquire_reading_permit().await;
     let rows = project_occurrences(
         &ready,

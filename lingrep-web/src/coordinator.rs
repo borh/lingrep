@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::num::NonZeroUsize;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use lingrep_core::execution::{CancellationFlag, ExecutionProgress};
@@ -18,6 +18,7 @@ use crate::revision::{
 };
 use crate::snapshot::{CompletedSnapshot, RunOptions};
 
+mod reuse;
 mod scan;
 
 #[cfg(test)]
@@ -36,6 +37,7 @@ pub struct RevisionRequest {
     /// Restricts the published results to this name after applying policy.
     pub pattern: Option<String>,
     pub index_results: bool,
+    pub cache_namespace: Option<uuid::Uuid>,
     pub expected_analysis_identity: Option<String>,
     pub expected_vectors_blake3: Option<blake3::Hash>,
     /// Defaults to 1,000 lines and respects the server ceiling.
@@ -230,9 +232,54 @@ struct RegistryInner {
     entries: Mutex<HashMap<WorkbenchId, Arc<Entry>>>,
     budgets: ConcurrencyBudgets,
     index_budget: Arc<TempBudget>,
+    cache: Option<Arc<reuse::Cache>>,
     max_refs: usize,
     max_entries: NonZeroUsize,
     tick: AtomicU64,
+}
+
+#[derive(Debug)]
+pub(crate) struct IndexReservation {
+    pub(crate) space: TempReservation,
+    registry: Weak<RegistryInner>,
+}
+
+#[cfg(test)]
+impl From<TempReservation> for IndexReservation {
+    fn from(space: TempReservation) -> Self {
+        Self {
+            space,
+            registry: Weak::new(),
+        }
+    }
+}
+
+impl IndexReservation {
+    pub(crate) async fn grow_to(&mut self, needed: u64) {
+        let held = self.space.held_bytes();
+        if needed <= held {
+            return;
+        }
+        let extra = needed - held;
+        let growth = extra.max(held.min(DISK_BUDGET));
+        while let Err(error) = self.space.try_grow(growth) {
+            let remaining = error.budget().headroom_bytes();
+            if remaining < extra
+                && needed <= error.budget().limit_bytes()
+                && let Some(inner) = self.registry.upgrade()
+                && (CoordinatorRegistry { inner })
+                    .reclaim_idle_index(extra)
+                    .await
+            {
+                continue;
+            }
+            // SQLite may fit the batch even if the estimate included extra page splits.
+            if remaining > 0 {
+                let _ = self.space.try_grow(remaining);
+            }
+            break;
+        }
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -255,7 +302,8 @@ pub enum AdmitError {
 
 // `.unwrap()` in const position needs Rust 1.83+; this toolchain is Rust 2024.
 const DEFAULT_MAX_ENTRIES: NonZeroUsize = NonZeroUsize::new(256).unwrap();
-const DEFAULT_SCAN_CONCURRENCY: NonZeroUsize = NonZeroUsize::new(1).unwrap();
+const INITIAL_INDEX_BYTES: u64 = 64 * 1024;
+pub(crate) const DEFAULT_SCAN_CONCURRENCY: NonZeroUsize = NonZeroUsize::new(1).unwrap();
 
 #[derive(Clone)]
 pub struct CoordinatorRegistry {
@@ -284,11 +332,26 @@ impl CoordinatorRegistry {
         max_entries: NonZeroUsize,
         scan_concurrency: NonZeroUsize,
     ) -> Self {
+        Self::with_limits(
+            max_refs,
+            max_entries,
+            scan_concurrency,
+            crate::result_index::SERVER_DISK_BUDGET,
+        )
+    }
+
+    pub(crate) fn with_limits(
+        max_refs: usize,
+        max_entries: NonZeroUsize,
+        scan_concurrency: NonZeroUsize,
+        index_bytes: u64,
+    ) -> Self {
         Self {
             inner: Arc::new(RegistryInner {
                 entries: Mutex::new(HashMap::new()),
                 budgets: ConcurrencyBudgets::new(scan_concurrency),
-                index_budget: Arc::new(TempBudget::new(crate::result_index::SERVER_DISK_BUDGET)),
+                cache: None,
+                index_budget: Arc::new(TempBudget::new(index_bytes)),
                 max_refs,
                 max_entries,
                 tick: AtomicU64::new(0),
@@ -515,53 +578,83 @@ impl CoordinatorRegistry {
         self.inner.budgets.acquire_reading_permit().await
     }
 
-    pub(crate) fn try_reserve_index_storage(&self) -> Option<TempReservation> {
-        self.inner.index_budget.try_reserve(DISK_BUDGET).ok()
+    pub(crate) fn try_reserve_index_storage(&self) -> Option<IndexReservation> {
+        let space = self
+            .inner
+            .index_budget
+            .try_reserve(INITIAL_INDEX_BYTES)
+            .ok()?;
+        Some(IndexReservation {
+            space,
+            registry: Arc::downgrade(&self.inner),
+        })
     }
 
-    pub(crate) async fn reserve_index_storage(&self) -> Result<TempReservation, ResultIndexError> {
-        loop {
-            if let Some(reservation) = self.try_reserve_index_storage() {
-                return Ok(reservation);
-            }
-            let mut entries = self.inner.entries.lock().await;
-            if let Some(reservation) = self.try_reserve_index_storage() {
-                return Ok(reservation);
-            }
-            let mut victim = None;
-            for (id, entry) in entries.iter() {
-                if Arc::strong_count(entry) != 1 || entry.view_tx.receiver_count() != 0 {
-                    continue;
-                }
-                let state = entry.state.lock().await;
-                if !state.evictable() {
-                    continue;
-                }
-                let Some(snapshot) = state.coordinator.displayed_snapshot_arc() else {
-                    continue;
-                };
-                // The coordinator and its watch value hold the baseline references.
-                // A request can keep the snapshot or its index alive after eviction.
-                if Arc::strong_count(snapshot) != 2
-                    || snapshot
-                        .result_index
-                        .as_ref()
-                        .is_none_or(|index| Arc::strong_count(index) != 1)
-                {
-                    continue;
-                }
-                let touch = entry.last_touch.load(Ordering::Relaxed);
-                if victim.as_ref().is_none_or(|(_, oldest)| touch < *oldest) {
-                    victim = Some((id.clone(), touch));
-                }
-            }
-            let Some((id, _)) = victim else {
-                return Err(ResultIndexError::ServerBudgetExceeded);
-            };
-            let entry = entries.remove(&id);
-            drop(entries);
-            drop(entry);
+    pub(crate) async fn reserve_index_storage(&self) -> Result<IndexReservation, ResultIndexError> {
+        let space = self.reserve_index_bytes(INITIAL_INDEX_BYTES).await?;
+        Ok(IndexReservation {
+            space,
+            registry: Arc::downgrade(&self.inner),
+        })
+    }
+
+    pub(crate) async fn reserve_index_bytes(
+        &self,
+        bytes: u64,
+    ) -> Result<TempReservation, ResultIndexError> {
+        let budget = &self.inner.index_budget;
+        if bytes > budget.snapshot().limit_bytes() {
+            return Err(ResultIndexError::BudgetExceeded);
         }
+        loop {
+            if let Ok(space) = budget.try_reserve(bytes) {
+                return Ok(space);
+            }
+            if !self.reclaim_idle_index(bytes).await {
+                return Err(ResultIndexError::ServerBudgetExceeded);
+            }
+        }
+    }
+
+    async fn reclaim_idle_index(&self, requested: u64) -> bool {
+        let mut entries = self.inner.entries.lock().await;
+        if self.inner.index_budget.snapshot().headroom_bytes() >= requested {
+            return true;
+        }
+        let mut victim = None;
+        for (id, entry) in entries.iter() {
+            if Arc::strong_count(entry) != 1 || entry.view_tx.receiver_count() != 0 {
+                continue;
+            }
+            let state = entry.state.lock().await;
+            if !state.evictable() {
+                continue;
+            }
+            let Some(snapshot) = state.coordinator.displayed_snapshot_arc() else {
+                continue;
+            };
+            // The coordinator and its watch value hold the baseline references.
+            // A request can keep the snapshot or its index alive after eviction.
+            if Arc::strong_count(snapshot) != 2
+                || snapshot
+                    .result_index
+                    .as_ref()
+                    .is_none_or(|index| Arc::strong_count(index) != 1)
+            {
+                continue;
+            }
+            let touch = entry.last_touch.load(Ordering::Relaxed);
+            if victim.as_ref().is_none_or(|(_, oldest)| touch < *oldest) {
+                victim = Some((id.clone(), touch));
+            }
+        }
+        let Some((id, _)) = victim else {
+            return false;
+        };
+        let entry = entries.remove(&id);
+        drop(entries);
+        drop(entry);
+        true
     }
 
     pub async fn cancel(
@@ -706,6 +799,7 @@ impl CoordinatorRegistry {
         let expected_sentence_count = ready.sentence_count().ok();
         let source = Arc::clone(&request.source);
 
+        let cached = self.cache_entry(&entry.corpus, &ready, &request);
         let permit = Arc::new(permit);
         let scan_cancel = cancel.clone();
         let scan = async {
@@ -722,6 +816,32 @@ impl CoordinatorRegistry {
                     sections,
                     provenance,
                 } => {
+                    if let Some(saved) = cached.clone() {
+                        let registry = self.clone();
+                        let ready = ready.clone();
+                        let request = request.clone();
+                        let provenance = Arc::clone(&provenance);
+                        let vectors = crate::patterns::bound_word_vectors(&compiled.matcher);
+                        if let Ok(Some(snapshot)) = tokio::task::spawn_blocking(move || {
+                            saved.restore(
+                                &registry,
+                                &ready,
+                                revision,
+                                &request,
+                                &provenance,
+                                vectors,
+                            )
+                        })
+                        .await
+                        {
+                            drop(sections);
+                            drop(forward);
+                            if let Some(handle) = producer {
+                                let _ = handle.await;
+                            }
+                            return ScanTaskResult::Reused(snapshot);
+                        }
+                    }
                     let index_reservation = if request.index_results {
                         match self.reserve_index_storage().await {
                             Ok(reservation) => Some(reservation),
@@ -776,6 +896,7 @@ impl CoordinatorRegistry {
             }
             scan = &mut scan => (scan, CancelReason::Superseded),
         };
+        let reused = matches!(scan, ScanTaskResult::Reused(_));
         let resolution = resolve_scan(
             scan,
             revision,
@@ -784,6 +905,19 @@ impl CoordinatorRegistry {
             source,
             cancel_reason,
         );
+        if !reused
+            && let Some(saved) = cached.clone()
+            && let CoordinatorEvent::Completed { snapshot, .. } = &resolution.event
+            && snapshot.oversized_omissions.is_none()
+        {
+            let snapshot = Arc::clone(snapshot);
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Err(error) = saved.store(&snapshot) {
+                    tracing::warn!(%error, "could not cache question results");
+                }
+            })
+            .await;
+        }
         entry.terminate(resolution.event, resolution.progress).await;
     }
 
@@ -1009,7 +1143,113 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn indexed_scan_keeps_every_occurrence_without_changing_the_sample() {
+    async fn result_cache_survives_restart_and_rejects_incompatible_or_partial_results() {
+        let (dir, _) = tiny_ready_corpus(41);
+        let context = Arc::new(crate::server_context::ServerContext::new("/tmp/dict").unwrap());
+        let runtime = CorpusRuntime::open(dir.path().join("unit.lingcorpus"), context)
+            .await
+            .unwrap();
+        let slot = CorpusSlot::new(CorpusName::default_key(), Arc::new(runtime), "unit".into());
+        let cache = tempfile::tempdir().unwrap();
+        let open = || {
+            CoordinatorRegistry::new(3)
+                .with_result_cache(&cache.path().join("private"))
+                .unwrap()
+        };
+        let owner = uuid::Uuid::new_v4();
+        let query = RevisionRequest {
+            source: "p := word:[].".into(),
+            index_results: true,
+            cache_namespace: Some(owner),
+            ..Default::default()
+        };
+        let run = async |registry: &CoordinatorRegistry, request: RevisionRequest| {
+            let id = WorkbenchId::new(uuid::Uuid::new_v4().to_string());
+            registry
+                .accept_revision(id.clone(), &slot, request)
+                .await
+                .unwrap();
+            let mut rx = registry.subscribe(&id).await.unwrap();
+            tokio::time::timeout(
+                Duration::from_secs(10),
+                rx.wait_for(|v| v.state.displayed_snapshot().is_some()),
+            )
+            .await
+            .unwrap()
+            .unwrap()
+            .state
+            .displayed_snapshot_arc()
+            .unwrap()
+            .clone()
+        };
+        let initial = open();
+        let first = run(&initial, query.clone()).await;
+        initial.shutdown().await;
+        drop(initial);
+        let file = std::fs::read_dir(cache.path().join("private"))
+            .unwrap()
+            .filter_map(Result::ok)
+            .find(|e| e.path().extension().is_some_and(|s| s == "result"))
+            .unwrap()
+            .path();
+        let registry = open();
+        let (a, b) = tokio::join!(run(&registry, query.clone()), run(&registry, query.clone()));
+        let cache = registry.inner.cache.as_ref().unwrap();
+        let hits = || cache.hits.load(Ordering::Relaxed);
+        assert_eq!(hits(), 2);
+        for result in [&a, &b] {
+            assert_eq!(result.match_refs, first.match_refs);
+            assert_eq!(result.patterns, first.patterns);
+            assert_eq!(result.capture_catalog, first.capture_catalog);
+            assert_eq!(result.sections, first.sections);
+        }
+        let mut damaged = std::fs::read(&file).unwrap();
+        *damaged.last_mut().unwrap() ^= 1;
+        std::fs::write(&file, damaged).unwrap();
+        run(&registry, query.clone()).await;
+        std::fs::write(file, b"incomplete").unwrap();
+        run(&registry, query.clone()).await;
+        let mut changed = query.clone();
+        changed.cache_namespace = Some(uuid::Uuid::new_v4());
+        run(&registry, changed).await;
+        let mut changed = query.clone();
+        changed.source = "changed := [].".into();
+        run(&registry, changed).await;
+        let mut changed = query.clone();
+        changed.pattern = Some("p".into());
+        run(&registry, changed).await;
+        let mut changed = query.clone();
+        changed.search_scope = crate::search_scope::SearchScope::Document(0);
+        run(&registry, changed).await;
+        let mut changed = query.clone();
+        changed.run_options.overlaps = Overlaps::Keep;
+        run(&registry, changed).await;
+        assert_eq!(hits(), 2);
+        run(&registry, query.clone()).await;
+        assert_eq!(hits(), 3);
+        cache.make_room(cache.limit).unwrap();
+        run(&registry, query).await;
+        assert_eq!(hits(), 3);
+        let key = PatternKey::new(0).unwrap();
+        assert_eq!(
+            a.result_index
+                .as_ref()
+                .unwrap()
+                .at_rank(key, 40, 1)
+                .await
+                .unwrap(),
+            first
+                .result_index
+                .as_ref()
+                .unwrap()
+                .at_rank(key, 40, 1)
+                .await
+                .unwrap()
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn indexed_scan_keeps_every_occurrence_without_a_second_sample() {
         let (_dir, ready) = tiny_ready_corpus(90);
         let (plain, indexed, preview) = tokio::task::spawn_blocking(move || {
             let scan = |indexed| {
@@ -1031,6 +1271,7 @@ mod tests {
                         Arc::new(TempBudget::new(DISK_BUDGET))
                             .try_reserve(DISK_BUDGET)
                             .unwrap()
+                            .into()
                     }),
                 )
                 .unwrap()
@@ -1045,7 +1286,7 @@ mod tests {
                 indexed_live.publication_attributes,
                 indexed.publication_attributes()
             );
-            assert_eq!(plain.refs(), indexed.refs());
+            assert!(indexed.refs().is_empty());
             assert_eq!(plain.patterns(), indexed.patterns());
             assert_eq!(plain.capture_catalog(), indexed.capture_catalog());
             assert!(plain.result_index().is_none());
@@ -1075,6 +1316,10 @@ mod tests {
         assert_eq!(plain.len(), 2);
         assert_eq!(indexed.count(key, None).await.unwrap(), 90);
         assert_eq!(preview.len(), 30);
+        let last = indexed.at_rank(key, 89, 10).await.unwrap();
+        assert_eq!(last.len(), 1);
+        assert_eq!(last[0], indexed.reference(89).await.unwrap().unwrap());
+        assert!(indexed.at_rank(key, 90, 1).await.unwrap().is_empty());
         for (sequence, row) in preview.into_iter().enumerate() {
             assert_eq!(row.sequence, sequence as u64);
             assert_eq!(indexed.reference(sequence as u64).await.unwrap(), Some(row));
@@ -1387,17 +1632,14 @@ mod tests {
     }
 
     #[test]
-    fn result_budget_failure_tells_the_user_to_narrow_the_query() {
+    fn result_budget_failure_explains_partial_counts_and_server_recovery() {
         let error = ExecutionError::SinkLimit(
             crate::result_index::ResultIndexError::BudgetExceeded.to_string(),
         );
         let failure = classify_execution_error(&error);
         assert_eq!(failure.category, ErrorCategory::ResultLimit);
-        assert!(
-            failure
-                .message
-                .contains("Narrow the pattern or document conditions")
-        );
+        assert!(failure.message.contains("Counts are partial"));
+        assert!(failure.message.contains("--result-storage-mib"));
     }
 
     #[test]
@@ -2349,6 +2591,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_small_server_can_open_an_index_and_sort_it() {
+        let mut registry = CoordinatorRegistry::new(5);
+        let budget = Arc::new(TempBudget::new(1 << 20));
+        Arc::get_mut(&mut registry.inner).unwrap().index_budget = Arc::clone(&budget);
+        let reservation = registry.reserve_index_storage().await.unwrap();
+        let index = tokio::task::spawn_blocking(move || {
+            crate::result_index::ResultIndexWriter::open(Arc::from([]), reservation)
+                .unwrap()
+                .finish()
+                .unwrap()
+        })
+        .await
+        .unwrap();
+        let sort = registry.reserve_index_storage().await.unwrap();
+        assert!(matches!(
+            registry.reserve_index_bytes((1 << 20) + 1).await,
+            Err(ResultIndexError::BudgetExceeded)
+        ));
+        assert!(budget.used_bytes() <= 1 << 20);
+        drop((sort, index));
+        assert_eq!(budget.used_bytes(), 0);
+    }
+
+    #[tokio::test]
     async fn index_storage_expires_idle_results_but_preserves_active_exports() {
         let mut registry = CoordinatorRegistry::new(5);
         let budget = Arc::new(TempBudget::new(2 * DISK_BUDGET));
@@ -2359,7 +2625,7 @@ mod tests {
         let entry = registry.admit(&id, &test_slot()).await.unwrap();
         let reservation = budget.try_reserve(DISK_BUDGET).unwrap();
         let index = tokio::task::spawn_blocking(move || {
-            crate::result_index::ResultIndexWriter::open(Arc::from([]), reservation)
+            crate::result_index::ResultIndexWriter::open(Arc::from([]), reservation.into())
                 .unwrap()
                 .finish()
                 .unwrap()
@@ -2369,17 +2635,23 @@ mod tests {
 
         for order in [ConcordanceOrder::Left, ConcordanceOrder::Right] {
             let scope = SortScope {
+                filter: String::new(),
                 pattern: PatternKey::new(0).unwrap(),
                 document: None,
                 order,
             };
-            let mut sort = SortedIndex::open(scope, budget.try_reserve(DISK_BUDGET).unwrap())
-                .await
-                .unwrap();
+            let mut sort =
+                SortedIndex::open(scope, budget.try_reserve(DISK_BUDGET).unwrap().into())
+                    .await
+                    .unwrap();
             sort.finish().await.unwrap();
             index.sorted.lock().await.push_back(sort);
         }
-        let _other_index = budget.try_reserve(DISK_BUDGET).unwrap();
+        let mut other_index = registry.reserve_index_storage().await.unwrap();
+        other_index
+            .space
+            .try_grow(budget.snapshot().headroom_bytes())
+            .unwrap();
 
         let mut published = Arc::try_unwrap(snapshot(&id, revision)).unwrap();
         published.result_index = Some(index);
@@ -2406,13 +2678,15 @@ mod tests {
             registry.reserve_index_storage().await,
             Err(ResultIndexError::ServerBudgetExceeded)
         ));
+        let needed = 2 * DISK_BUDGET;
+        other_index.grow_to(needed).await;
+        assert!(other_index.space.held_bytes() < needed);
         assert!(registry.snapshot(&id).await.is_some());
         drop(reading);
-
-        let reservation = registry.reserve_index_storage().await.unwrap();
-        assert_eq!(reservation.held_bytes(), DISK_BUDGET);
+        other_index.grow_to(needed).await;
+        assert_eq!(other_index.space.held_bytes(), needed);
         assert!(registry.snapshot(&id).await.is_none());
-        assert_eq!(budget.used_bytes(), 2 * DISK_BUDGET);
+        assert_eq!(budget.used_bytes(), needed);
     }
 
     #[test]

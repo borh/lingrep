@@ -60,11 +60,12 @@ async fn context(
             Err(error) => return super::inspection_response(error),
         };
     let provenance = super::BoundProvenance::open_or_degrade(&ready).await;
-    let reference = PatternKey::new(pattern_key)
-        .and_then(|key| snapshot.match_ref(key, reference_ordinal))
-        .cloned();
-    let Some(reference) = reference else {
-        return super::inspection_response(super::EndpointInspectionError::UnknownReference);
+    let Some(key) = PatternKey::new(pattern_key) else {
+        return super::inspection_response(super::EndpointInspectionError::UnknownPattern);
+    };
+    let reference = match inspector.reference(key, reference_ordinal).await {
+        Ok(reference) => reference,
+        Err(error) => return super::inspection_response(error.into()),
     };
     let Some(provenance) = provenance else {
         return super::sanitized(

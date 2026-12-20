@@ -56,8 +56,9 @@ async fn hit_detail(
     let Some(key) = PatternKey::new(pattern_key) else {
         return super::inspection_response(EndpointInspectionError::UnknownPattern);
     };
-    let Some(reference) = snapshot.match_ref(key, reference_ordinal) else {
-        return super::inspection_response(EndpointInspectionError::UnknownReference);
+    let reference = &match inspector.reference(key, reference_ordinal).await {
+        Ok(reference) => reference,
+        Err(error) => return super::inspection_response(error.into()),
     };
     let view = match super::inspect_reference(&runtime, &ready, &inspector, reference).await {
         Ok(view) => view,
@@ -227,6 +228,57 @@ pub(super) fn token_data(token: &crate::inspection::InspectedToken) -> KwicToken
     }
 }
 
+struct Context {
+    snapshot: Arc<CompletedSnapshot>,
+    key: PatternKey,
+    runtime: Arc<super::CorpusRuntime>,
+    ready: super::ReadyCorpus,
+    inspector: crate::inspection::SnapshotInspector,
+    provenance: Option<super::BoundProvenance>,
+}
+
+impl Context {
+    async fn text(
+        &self,
+        refs: &[&crate::snapshot::MatchRef],
+    ) -> Result<Vec<RetainedHitText>, Response> {
+        let sentences =
+            match super::decode_refs(&self.runtime, &self.ready, &self.inspector, refs).await {
+                Ok(values) => values,
+                Err(response) => return Err(response),
+            };
+        let sentence_ids = refs
+            .iter()
+            .map(|reference| SentenceId::new(reference.sentence_index))
+            .collect::<Vec<_>>();
+        let provenance_page = super::read_provenance(self.provenance.as_ref(), &sentence_ids).await;
+        let mut hits = Vec::with_capacity(refs.len());
+        for (reference_ordinal, (reference, provenance)) in
+            refs.iter().zip(provenance_page).enumerate()
+        {
+            let Some(tokens) = sentences.get(&reference.sentence_index) else {
+                return Err(super::invalid_provenance_response());
+            };
+            let Ok((left, key, right)) = self.inspector.reference_text(tokens, reference) else {
+                return Err(super::invalid_provenance_response());
+            };
+            hits.push(RetainedHitText {
+                reference_ordinal,
+                left,
+                key,
+                right,
+                section_labels: provenance.map_or_else(
+                    || Box::<[String]>::from([]),
+                    |sentence| section_labels(&sentence.active_regions),
+                ),
+                in_chain: reference.in_chain,
+            });
+        }
+
+        Ok(hits)
+    }
+}
+
 async fn pattern_detail(
     State(store): State<RequestStore>,
     Path((workbench_id, revision, pattern_key)): Path<(String, u64, usize)>,
@@ -245,10 +297,45 @@ async fn pattern_detail(
     let Some(key) = PatternKey::new(pattern_key) else {
         return super::inspection_response(EndpointInspectionError::UnknownPattern);
     };
+    let page_only = query.page.is_some();
+    let provenance = super::BoundProvenance::open_or_degrade(&ready).await;
+    let context = Context {
+        snapshot,
+        key,
+        runtime,
+        ready,
+        inspector,
+        provenance,
+    };
+    let Context {
+        snapshot, ready, ..
+    } = &context;
     let Some(pattern) = snapshot.pattern(key) else {
         return super::inspection_response(EndpointInspectionError::UnknownPattern);
     };
-    let page_only = query.page.is_some();
+    if query.download && snapshot.result_index.is_none() {
+        return axum::response::IntoResponse::into_response(axum::http::StatusCode::BAD_REQUEST);
+    }
+    let indexed = if let Some(index) = &snapshot.result_index {
+        let _permit = store.coordinators.acquire_reading_permit().await;
+        if page_only || query.download {
+            return match query
+                .indexed(context, &store, &workbench_id, revision)
+                .await
+            {
+                Ok(response) | Err(response) => response,
+            };
+        }
+        match index
+            .at_rank(key, 0, crate::pattern_detail::FIRST_PAGE)
+            .await
+        {
+            Ok(rows) => Some(rows),
+            Err(error) => return super::server_error(error),
+        }
+    } else {
+        None
+    };
     let render_page = |rows: Arc<page::Rows>| {
         let lang = ready.language().to_owned();
         let id = workbench_id.clone();
@@ -267,58 +354,29 @@ async fn pattern_detail(
             })
         }
     };
-    if page_only && let Some(rows) = cache.get(&snapshot, key) {
+    if page_only && let Some(rows) = cache.get(snapshot, key) {
         return render_page(rows).await;
     }
-    let provenance = super::BoundProvenance::open_or_degrade(&ready).await;
-    let refs = snapshot
-        .match_refs
-        .iter()
-        .filter(|reference| reference.pattern_key == key)
-        .collect::<Vec<_>>();
-    let sentences = match super::decode_refs(&runtime, &ready, &inspector, &refs).await {
-        Ok(values) => values,
+    let refs: Vec<_> = match &indexed {
+        Some(rows) => rows.iter().map(|row| &row.reference).collect(),
+        None => snapshot
+            .match_refs
+            .iter()
+            .filter(|reference| reference.pattern_key == key)
+            .collect(),
+    };
+    let hits = match context.text(&refs).await {
+        Ok(hits) => hits,
         Err(response) => return response,
     };
-    let sentence_ids = refs
-        .iter()
-        .map(|reference| SentenceId::new(reference.sentence_index))
-        .collect::<Vec<_>>();
-    let provenance_page = super::read_provenance(provenance.as_ref(), &sentence_ids).await;
-    let mut hits = Vec::with_capacity(refs.len());
-    for (reference_ordinal, (reference, provenance)) in refs.iter().zip(provenance_page).enumerate()
-    {
-        let Some(tokens) = sentences.get(&reference.sentence_index) else {
-            return super::invalid_provenance_response();
-        };
-        let Ok((left, key, right)) = inspector.reference_text(tokens, reference) else {
-            return super::invalid_provenance_response();
-        };
-        hits.push(RetainedHitText {
-            reference_ordinal,
-            left,
-            key,
-            right,
-            section_labels: provenance.map_or_else(
-                || Box::<[String]>::from([]),
-                |sentence| section_labels(&sentence.active_regions),
-            ),
-            in_chain: reference.in_chain,
-        });
-    }
     let mut projection = PatternDetailProjection::new(hits, &snapshot.sections, key);
-    let overlaps = match super::overlaps::inspect(
-        &store,
-        &ready,
-        std::sync::Arc::clone(&snapshot),
-        key,
-        &refs,
-    )
-    .await
-    {
-        Ok(overlaps) => overlaps,
-        Err(response) => return response,
-    };
+    let overlaps =
+        match super::overlaps::inspect(&store, ready, std::sync::Arc::clone(snapshot), key, &refs)
+            .await
+        {
+            Ok(overlaps) => overlaps,
+            Err(response) => return response,
+        };
     let mut names = std::collections::BTreeSet::new();
     for (hit, overlaps) in projection.hits.iter_mut().zip(overlaps) {
         hit.has_overlaps = !overlaps.is_empty();
@@ -331,13 +389,13 @@ async fn pattern_detail(
             hits: projection.hits,
             has_sections: projection.has_hit_sections,
         });
-        cache.remember(&snapshot, key, &rows);
+        cache.remember(snapshot, key, &rows);
         rows
     };
     if page_only {
         return render_page(remember(projection)).await;
     }
-    let definition_snapshot = std::sync::Arc::clone(&snapshot);
+    let definition_snapshot = std::sync::Arc::clone(snapshot);
     let definition = match store
         .coordinators
         .pattern_task(move || {
@@ -354,9 +412,9 @@ async fn pattern_detail(
         lang: ready.language(),
         pattern_name: &pattern.name,
         definition,
-        chains: crate::compound_chains::chain_panel(&snapshot, key),
-        chained: crate::compound_chains::chain_share(&snapshot, key),
-        documents: crate::document_reach::document_share(&snapshot, key),
+        chains: crate::compound_chains::chain_panel(snapshot, key),
+        chained: crate::compound_chains::chain_share(snapshot, key),
+        documents: crate::document_reach::document_share(snapshot, key),
         overlap_patterns: (pattern.components().is_none() && snapshot.result_index.is_some()).then(
             || {
                 snapshot
@@ -369,7 +427,12 @@ async fn pattern_detail(
         ),
         exact_total: pattern.exact_total,
         exact_total_label: format_count(pattern.exact_total),
-        retained_count: refs.len(),
+        indexed: indexed.is_some(),
+        retained_count: if indexed.is_some() {
+            pattern.exact_total as usize
+        } else {
+            refs.len()
+        },
         projection: &projection,
         workbench_id: &workbench_id,
         revision,

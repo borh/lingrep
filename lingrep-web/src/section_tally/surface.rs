@@ -1,20 +1,15 @@
-//! Counts sentences per pattern, surface and section slot; patterns exceeding the vocabulary or byte limit are withheld in full.
+//! Counts sentences per pattern, surface and section slot; patterns exceeding the byte limit are withheld in full.
 
 use std::collections::HashMap;
 
 use crate::snapshot::PatternKey;
 
-/// Maximum distinct surfaces per pattern before its cross-tabulation is withheld.
-pub const SURFACE_VOCABULARY_LIMIT: usize = 64;
-
 /// Maximum retained bytes for surface cross-tabulations per workbench.
 pub const SURFACE_CEILING_BYTES: usize = 262_144;
 
 /// Why one pattern has no cross-tabulation.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SurfaceRefusal {
-    /// The pattern carried more than [`SURFACE_VOCABULARY_LIMIT`] surfaces.
-    TooManySurfaces { limit: usize },
     /// [`SURFACE_CEILING_BYTES`] was already spent when this pattern required a
     /// new surface. Order-dependent: the alternative requires predicting
     /// vocabulary in advance.
@@ -80,13 +75,13 @@ impl SurfaceSections<'_> {
 }
 
 /// The retained cross-tabulation: one row per pattern, dense within a row.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SurfaceTally {
     slots: usize,
     rows: Box<[SurfaceRow]>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum SurfaceRow {
     Counted {
         surfaces: Box<[Box<str>]>,
@@ -198,25 +193,11 @@ impl SurfaceTallyBuilder {
     }
 
     fn position_of(&mut self, pattern: PatternKey, surface: &str) -> Option<usize> {
-        let Some(SurfaceRowBuilder::Counted { index, order, .. }) = self.rows.get(pattern.index())
-        else {
+        let Some(SurfaceRowBuilder::Counted { index, .. }) = self.rows.get(pattern.index()) else {
             return None;
         };
-        // Both values are copied out before any mutation: `refuse` below takes
-        // `&mut self`, and the row is borrowed from `self`.
-        let existing = index.get(surface).copied();
-        let saturated = order.len() >= SURFACE_VOCABULARY_LIMIT;
-        if let Some(position) = existing {
+        if let Some(&position) = index.get(surface) {
             return Some(position);
-        }
-        if saturated {
-            self.refuse(
-                pattern,
-                SurfaceRefusal::TooManySurfaces {
-                    limit: SURFACE_VOCABULARY_LIMIT,
-                },
-            );
-            return None;
         }
         let slots = self.slots;
         let cost = surface_cost(slots, surface);
@@ -324,37 +305,15 @@ mod tests {
         ));
     }
 
-    /// Past the limit the row goes away entirely. A truncated vocabulary would
-    /// answer some surfaces and silently zero the rest.
-    #[test]
-    fn a_pattern_past_the_surface_limit_is_refused_whole() {
-        let mut builder = SurfaceTallyBuilder::new(1, 2);
-        for index in 0..=SURFACE_VOCABULARY_LIMIT {
-            builder.record(key(0), &format!("s{index}"), 0);
-        }
-        let tally = builder.finish();
-        assert_eq!(
-            tally.pattern(key(0)),
-            SurfaceSections::Refused(&SurfaceRefusal::TooManySurfaces {
-                limit: SURFACE_VOCABULARY_LIMIT
-            })
-        );
-        assert_eq!(
-            tally.pattern(key(0)).count("s0", 0),
-            None,
-            "a refused row answers nothing, not zero"
-        );
-    }
-
     #[test]
     fn refusing_a_pattern_returns_its_bytes_to_the_budget() {
         let mut builder = SurfaceTallyBuilder::new(2, 2);
-        for index in 0..SURFACE_VOCABULARY_LIMIT {
+        for index in 0..100 {
             builder.record(key(0), &format!("s{index}"), 0);
         }
         let held = builder.charged;
         assert!(held > 0, "the first pattern charged the budget");
-        builder.record(key(0), "one too many", 0);
+        builder.record(key(0), &"a".repeat(SURFACE_CEILING_BYTES), 0);
         assert_eq!(builder.charged, 0, "the refusal released every byte");
         builder.record(key(1), "あ", 0);
         let tally = builder.finish();

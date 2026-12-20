@@ -382,14 +382,21 @@ impl RequestStore {
         corpora: Arc<CorpusSet>,
         max_entries: NonZeroUsize,
     ) -> Self {
-        let coordinators = Arc::new(CoordinatorRegistry::with_max_entries(
-            config.detail_limits.max_kwic,
-            max_entries,
-        ));
+        let coordinators =
+            CoordinatorRegistry::with_max_entries(config.detail_limits.max_kwic, max_entries);
+        Self::with_registry(config, context, corpora, coordinators)
+    }
+
+    pub(crate) fn with_registry(
+        config: Config,
+        context: Arc<ServerContext>,
+        corpora: Arc<CorpusSet>,
+        coordinators: CoordinatorRegistry,
+    ) -> Self {
         Self {
             config,
             corpora,
-            coordinators,
+            coordinators: Arc::new(coordinators),
             default_pattern: Arc::from(""),
             sample_seed: None,
             sample_analyzers: Arc::default(),

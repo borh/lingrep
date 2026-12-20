@@ -54,7 +54,7 @@ async fn inspect(
     reference_ordinal: usize,
     token_index: usize,
 ) -> Result<TokenInspectionFragment, Response> {
-    let (snapshot, inspector, ready, runtime) = bound_inspector(store, &workbench, revision)
+    let (_, inspector, ready, runtime) = bound_inspector(store, &workbench, revision)
         .await
         .map_err(inspection_response)?;
     let pattern = PatternKey::new(pattern_index)
@@ -75,7 +75,7 @@ async fn inspect(
         Err(other) => return Err(inspection_response(other.into())),
     };
     let mut fragment = TokenInspectionFragment::new(inspection);
-    if let Some(reference) = snapshot.match_ref(pattern, reference_ordinal)
+    if let Ok(reference) = inspector.reference(pattern, reference_ordinal).await
         && let Ok(schema) = ready.artifact.token_schema()
         && crate::conllu_fields::RAW
             .iter()

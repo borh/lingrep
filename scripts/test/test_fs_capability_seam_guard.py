@@ -8,6 +8,7 @@ import unittest
 GUARD = pathlib.Path(__file__).resolve().parents[1] / "check-fs-capability-seam.sh"
 ALLOWLISTED = (
     "lingrep-corpus/src/fs_capability.rs",
+    "lingrep-web/src/coordinator/reuse.rs",
     "lingrep-core/src/dictionary.rs",
     "lingrep-perf/src/campaign.rs",
     "lingrep-cli-common/src/packaged_dictionaries.rs",

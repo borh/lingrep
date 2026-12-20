@@ -506,14 +506,12 @@ return rect.left>=0&&rect.right<=innerWidth&&rect.height>0&&[rect.top+4,(rect.to
             .is_empty()
     );
     driver.execute("const sort=document.querySelector('[data-kwic-sort]');sort.value='section';sort.dispatchEvent(new Event('change',{bubbles:true}));const direction=document.querySelector('[data-kwic-sort-direction]');direction.value='descending';direction.dispatchEvent(new Event('change',{bubbles:true}));", vec![]).await?;
-    let order: Vec<String> = driver
-        .execute(
-            "return [...document.querySelectorAll('.kwic-row')].map(row=>row.dataset.hitOrdinal)",
-            vec![],
-        )
-        .await?
-        .convert()?;
-    assert_eq!(order, ["1", "0", "2"]);
+    crate::frequency_e2e_test::wait_for(
+        &driver,
+        "return !document.querySelector('[data-hit-grid][aria-busy]') && [...document.querySelectorAll('.kwic-row')].map(row=>row.dataset.hitOrdinal).join(',') === '1,0,2'",
+        "descending section order from the indexed concordance",
+    )
+    .await?;
     crate::frequency_e2e_test::two_frames(&driver).await?;
     driver
         .find(By::Css(".kwic-row[data-hit-ordinal='1']"))
@@ -1845,7 +1843,6 @@ fn header_help_fixture_html() -> String {
         retained_options: vec![100],
         retained_default: 100,
         run_controls: Default::default(),
-        frequency_view: false,
     }
     .render()
     .unwrap()

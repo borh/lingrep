@@ -160,6 +160,15 @@ pub struct Args {
     #[arg(long, default_value_t = 256)]
     pub max_active_sessions: usize,
 
+    /// Shared disk budget in MiB for temporary result and sort indexes.
+    #[arg(long, default_value_t = crate::result_index::DEFAULT_STORAGE_MIB, value_parser = clap::value_parser!(u32).range(1..))]
+    pub result_storage_mib: u32,
+
+    /// Store completed Question indexes in a private directory for reuse after restart.
+    /// The cache has a separate disk allowance equal to --result-storage-mib.
+    #[arg(long)]
+    pub result_cache_dir: Option<PathBuf>,
+
     /// Maximum bytes accepted for one physical input record: a JSONL document,
     /// or a plaintext or Markdown line. A record larger than this stops the
     /// corpus build, reporting the record and its source.

@@ -270,12 +270,6 @@ export function parseStoredSentence(value:unknown):StoredSentence {
   return value as unknown as StoredSentence;
 }
 
-/** Returns definitions with counts at least half the largest positive count. */
-export function overflowingDefinitions(counts: Readonly<Record<string, number>>): string[] {
-  const largest = Math.max(0, ...Object.values(counts));
-  return largest > 0 ? Object.keys(counts).filter(name => counts[name] * 2 >= largest) : [];
-}
-
 const diagnosticMessages: Readonly<Record<string, Readonly<Record<Locale, string>>>> = {
   'invalid lingrep patterns syntax': {
     en: 'The pattern is not written correctly. Check that every bracket is closed and every definition ends with a period.',

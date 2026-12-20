@@ -863,6 +863,17 @@ class KwicProjection {
       ? parseKwicPageSize(preferences.getItem(KWIC_PAGE_SIZE_KEY))
       : Math.max(1, grid.querySelectorAll<HTMLElement>(".kwic-row").length);
     const detail = grid.closest<HTMLElement>(".pattern-detail");
+    const digits = detail?.dataset.retainedCount?.length;
+    if (digits) grid.style.setProperty("--kwic-digits", digits + "ch");
+    const download = detail?.querySelector<HTMLFormElement>("[data-download-kwic]");
+    if (download && grid.dataset.pageUrl) {
+      download.action = grid.dataset.pageUrl;
+      download.onformdata = event => {
+        for (const [name, value] of new URLSearchParams(this.#loaded)) {
+          if (name !== "page" && name !== "size") event.formData.set(name, value);
+        }
+      };
+    }
     for (const kind of filterKinds) {
       const group = FILTER_GROUPS[kind];
       const pressed = detail?.querySelector<HTMLElement>(`${group.source}[aria-pressed="true"]`);
@@ -916,6 +927,8 @@ class KwicProjection {
     detail.querySelector<HTMLElement>("[data-page-retry]")?.remove();
     if (key === this.#loaded) return;
     const request = new AbortController();
+    const download = detail.querySelector<HTMLButtonElement>("[data-download-kwic] button");
+    if (download) download.disabled = true;
     grid.setAttribute("aria-busy", "true");
     const promise = fetch(grid.dataset.pageUrl, { method: "POST", body, signal: request.signal })
       .then(async response => {
@@ -1519,11 +1532,18 @@ async function applyRowFilters(detail: HTMLElement | null, after?: (rows: HTMLEl
   rows.forEach((row) => { row.tabIndex = -1; });
   if (page.rows[0]) page.rows[0].tabIndex = 0;
   for (const pager of detail.querySelectorAll<HTMLElement>("[data-kwic-pager]")) {
+    const download = pager.querySelector<HTMLButtonElement>("[data-download-kwic] button");
+    if (download) download.disabled = total === 0;
     pager.querySelector<HTMLButtonElement>("[data-page-previous]")!.disabled = page.pageIndex === 0;
     pager.querySelector<HTMLButtonElement>("[data-page-next]")!.disabled =
       page.pageIndex + 1 >= page.pageCount;
-    pager.querySelector<HTMLElement>("[data-page-status]")!.textContent =
-      t("detail.page", { page: page.pageIndex + 1, pages: page.pageCount });
+    const jump = pager.querySelector<HTMLInputElement>("[data-page-jump]");
+    if (jump) {
+      jump.max = String(page.pageCount);
+      jump.value = String(page.pageIndex + 1);
+    }
+    pager.querySelector<HTMLElement>("[data-page-status]")!.textContent = jump
+      ? String(page.pageCount) : t("detail.page", { page: page.pageIndex + 1, pages: page.pageCount });
     pager.querySelector<HTMLSelectElement>("[data-page-size]")!.value = String(controller.projection.pageSize);
   }
   const surfaceLabel = surfaceSelected === "all"
@@ -1707,7 +1727,7 @@ function updateRankedTail(list: HTMLElement) {
   tail.textContent = rankedTailSummary(
     hidden.entryCount,
     hidden.hitCount,
-    Number(detailOf(list)?.dataset.retainedCount ?? 0),
+    entries.reduce((total, entry) => total + Number(entry.dataset.count), 0),
   );
 }
 
@@ -2063,6 +2083,17 @@ if (typeof document !== "undefined") {
 
   document.addEventListener("change", (event) => {
     const origin = event.target;
+    if (origin instanceof HTMLInputElement && origin.matches("[data-page-jump]")) {
+      const detail = detailOf(origin);
+      const grid = detail?.querySelector<HTMLTableElement>("[data-hit-grid]");
+      if (grid && detail) {
+        const projection = controllerFor(grid).projection;
+        const page = Math.max(1,Math.min(Number(origin.max),Math.trunc(origin.valueAsNumber)||1));
+        projection.restore(projection.filters, page - 1);
+        applyRowFilters(detail);
+      }
+      return;
+    }
     if (!(origin instanceof HTMLSelectElement)) return;
     if (origin.matches("[data-chain-sort]")) {
       for (const body of origin.closest<HTMLElement>(".chain-panel")!.querySelectorAll<HTMLTableSectionElement>("[data-chain-neighbours]")) {

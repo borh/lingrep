@@ -2,7 +2,7 @@
 # Filesystem operations whose support differs between filesystems — no-replace
 # rename, symbolic and hard links, no-clobber tempfile persistence, SQLite WAL
 # and locking setup — go through lingrep-corpus/src/fs_capability.rs, where each
-# fallback has fault-injection tests. This rejects direct uses in product
+# fallback has fault-injection tests. This guard rejects direct uses in product
 # source; test modules, test files and the allowlist below are exempt.
 
 set -euo pipefail
@@ -13,6 +13,7 @@ cd "$repo_root"
 # path|operation|reason
 allowlist=$(cat <<'ALLOWLIST'
 lingrep-corpus/src/fs_capability.rs|*|the seam itself
+lingrep-web/src/coordinator/reuse.rs|persist|atomically replaces a regular result file in the same cache directory, including stale entries
 lingrep-core/src/dictionary.rs|rename|replaces a regular cache file in its own directory, which every supported filesystem permits; a failure is a cache miss
 lingrep-perf/src/campaign.rs|rename|replaces a regular campaign file in its own directory, which every supported filesystem permits
 lingrep-cli-common/src/packaged_dictionaries.rs|persist|replaces a regular dictionary file in its own directory, which every supported filesystem permits

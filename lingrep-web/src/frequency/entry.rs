@@ -1,7 +1,7 @@
 //! The entry level of the frequency view: one entry's counts per value of
 //! each condition key, and its occurrences matched from the corpus.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use lingrep_core::execution::{
@@ -681,13 +681,17 @@ impl FrequencyPair {
         dimensions: &[Dimension],
         pattern: &str,
         group: &serde_json::Value,
-        conditions: &BTreeMap<String, Condition>,
+        selection: &super::Scope,
         cancellation: &CancellationFlag,
     ) -> Result<Result<Profile, Unsupported>, QueryError> {
         let Some((_, entry)) = self.find_entry(pattern, group)? else {
             return Ok(Err(Unsupported::UnknownEntry));
         };
-        let scope = match DocumentScope::from_conditions(dimensions, conditions, None) {
+        let scope = match DocumentScope::resolve(
+            dimensions,
+            &selection.conditions,
+            selection.clause.as_deref(),
+        ) {
             Ok(found) => found,
             Err(unsupported) => return Ok(Err(unsupported)),
         };
@@ -732,7 +736,7 @@ impl FrequencyPair {
                     counted.sort_by_key(|slot| std::cmp::Reverse(sums[*slot].count));
                     let distinct = counted.len();
                     if distinct > LISTED_VALUES {
-                        let chosen = match conditions.get(&dimension.key) {
+                        let chosen = match selection.conditions.get(&dimension.key) {
                             Some(Condition::In { v } | Condition::Out { v }) => v
                                 .iter()
                                 .map(|value| self.slot_of(&dimension.key, value))
@@ -839,14 +843,18 @@ impl FrequencyPair {
         dimensions: &[Dimension],
         pattern: &str,
         group: &serde_json::Value,
-        conditions: &BTreeMap<String, Condition>,
+        selection: &super::Scope,
         offset: usize,
         limit: usize,
     ) -> Result<Result<Lines, Unsupported>, QueryError> {
         let Some((_, entry)) = self.find_entry(pattern, group)? else {
             return Ok(Err(Unsupported::UnknownEntry));
         };
-        let scope = match DocumentScope::from_conditions(dimensions, conditions, None) {
+        let scope = match DocumentScope::resolve(
+            dimensions,
+            &selection.conditions,
+            selection.clause.as_deref(),
+        ) {
             Ok(found) => found,
             Err(unsupported) => return Ok(Err(unsupported)),
         };

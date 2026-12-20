@@ -3,7 +3,7 @@ import { addressLimit, questionAnswer, QueryDraft, type QueryRecipe } from './qu
 import type { RunSnapshot, SavedQuestion, Token } from './model.js';
 import { questionSettings, scopeClause } from './document.js';
 export type ResultLayout = 'works' | 'kwic';
-export type ConcordanceOrder = 'left' | 'match' | 'right';
+export type ConcordanceOrder = 'original' | 'left' | 'match' | 'right';
 export interface ConcordanceLocation { readonly kind: 'concordance'; readonly sort?: ConcordanceOrder; readonly layout?: ResultLayout; readonly workOverview?: boolean; readonly workContext?: number; readonly scopeDocument?: number|null; readonly returnAfter?:number; readonly pattern: string; readonly document: number | null; readonly after: number; readonly filter: string; }
 interface HitCoordinates { readonly pattern:string; readonly document:number; readonly sequence:number|null; }
 export interface ExampleLocation extends HitCoordinates { readonly kind:'example'; readonly returnTo:ConcordanceLocation; }
@@ -14,7 +14,7 @@ export const defaultView = (): ConcordanceLocation => ({kind:'concordance',scope
 const record = (value: unknown): value is Record<string,unknown> => typeof value==='object'&&value!==null&&!Array.isArray(value);
 const ordinal = (value: unknown): value is number => typeof value==='number'&&Number.isSafeInteger(value)&&value>=0;
 function concordance(value: unknown): value is ConcordanceLocation {
-  return record(value)&&value.kind==='concordance'&&(value.sort===undefined||value.sort==='left'||value.sort==='match'||value.sort==='right')&&(value.layout===undefined||value.layout==='works'||value.layout==='kwic')&&(value.workOverview===undefined||typeof value.workOverview==='boolean')&&(value.workContext===undefined||ordinal(value.workContext)&&value.workContext<=24)&&typeof value.pattern==='string'&&(value.document===null||ordinal(value.document))&&typeof value.after==='number'&&Number.isSafeInteger(value.after)&&value.after>=-1&&typeof value.filter==='string'&&(value.scopeDocument==null||ordinal(value.scopeDocument))&&(value.returnAfter==null||typeof value.returnAfter==='number'&&Number.isSafeInteger(value.returnAfter)&&value.returnAfter>=-1);
+  return record(value)&&value.kind==='concordance'&&(value.sort===undefined||value.sort==='original'||value.sort==='left'||value.sort==='match'||value.sort==='right')&&(value.layout===undefined||value.layout==='works'||value.layout==='kwic')&&(value.workOverview===undefined||typeof value.workOverview==='boolean')&&(value.workContext===undefined||ordinal(value.workContext)&&value.workContext<=24)&&typeof value.pattern==='string'&&(value.document===null||ordinal(value.document))&&typeof value.after==='number'&&Number.isSafeInteger(value.after)&&value.after>=-1&&typeof value.filter==='string'&&(value.scopeDocument==null||ordinal(value.scopeDocument))&&(value.returnAfter==null||typeof value.returnAfter==='number'&&Number.isSafeInteger(value.returnAfter)&&value.returnAfter>=-1);
 }
 export function parseView(text: string | null): ViewLocation {
   return text ? readView(JSON.parse(text)) : defaultView();

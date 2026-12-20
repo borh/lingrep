@@ -119,6 +119,41 @@ def check_web(binary, corpus, table, catalog, scratch):
 
             answer = frequency(where=SCOPE)
             assert answer["occurrences"] > 0 and answer["documents_admitted"] > 0, answer
+            source = PATTERN + "key: [text]\ncounted := [text=の].\n"
+            request = urllib.request.Request(
+                base + "/api/frequency/build",
+                json.dumps(
+                    {
+                        "corpus": pair["corpus"],
+                        "source": source,
+                        "analysis": pair["analysis_identity"],
+                    }
+                ).encode(),
+                {"Content-Type": "application/json"},
+            )
+            with http.open(request, timeout=600) as response:
+                catalog = json.load(response)["catalog"]
+            assert json.loads(get("/api/frequency/meta")) == meta
+            custom = json.loads(get("/api/frequency/meta?catalog=" + catalog))
+            assert custom["pairs"][0]["source"] == source
+            rebuilt = frequency(catalog=catalog, where=SCOPE)
+            for field in ("occurrences", "documents_admitted", "tokens_admitted", "works", "rows"):
+                assert rebuilt[field] == answer[field], field
+            counted = frequency(catalog=catalog, pattern="counted", where=SCOPE)
+            assert counted["occurrences"] == answer["occurrences"]
+            entry = counted["rows"][0]
+            query = urllib.parse.urlencode(
+                params
+                | {
+                    "catalog": catalog,
+                    "pattern": "counted",
+                    "where": SCOPE,
+                    "entry": json.dumps(entry["group"]),
+                    "offset": entry["count"] - 1,
+                }
+            )
+            page = json.loads(get("/api/frequency/lines?" + query))
+            assert page["total"] == entry["count"] and len(page["lines"]) == 1, page
             total = frequency()["documents_admitted"]
             exclude = json.dumps({"ndc": {"m": "out", "v": ["914"]}})
             start = time.perf_counter()

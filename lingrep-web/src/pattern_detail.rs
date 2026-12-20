@@ -264,6 +264,48 @@ pub struct PatternDetailProjection {
     pub has_hit_sections: bool,
 }
 
+pub(crate) struct HitDimensions<'a> {
+    variations: std::collections::HashMap<&'a str, usize>,
+    sections: std::collections::HashMap<&'a str, usize>,
+}
+impl<'a> HitDimensions<'a> {
+    pub fn new(variations: &'a [SurfaceVariation], sections: &'a [SectionCount]) -> Self {
+        Self {
+            variations: variations
+                .iter()
+                .map(|v| (v.form.as_str(), v.index))
+                .collect(),
+            sections: sections
+                .iter()
+                .map(|v| (v.label.as_str(), v.index))
+                .collect(),
+        }
+    }
+    pub fn project(&self, hits: Vec<RetainedHitText>) -> Vec<ProjectedHit> {
+        hits.into_iter()
+            .map(|hit| ProjectedHit {
+                has_overlaps: false,
+                reference_ordinal: hit.reference_ordinal,
+                variation_index: self
+                    .variations
+                    .get(hit.key.as_str())
+                    .copied()
+                    .unwrap_or(usize::MAX),
+                section_indices: hit
+                    .section_labels
+                    .iter()
+                    .filter_map(|l| self.sections.get(l.as_str()).copied())
+                    .collect(),
+                left: hit.left,
+                key: hit.key,
+                right: hit.right,
+                section_labels: hit.section_labels,
+                in_chain: hit.in_chain,
+            })
+            .collect()
+    }
+}
+
 impl PatternDetailProjection {
     pub fn overview(&self) -> &[SurfaceVariation] {
         &self.variations[..self.overview_len]
@@ -435,11 +477,6 @@ impl PatternDetailProjection {
             .collect::<Vec<_>>();
         ordered_sections
             .sort_by(|left, right| right.4.cmp(&left.4).then_with(|| left.0.cmp(&right.0)));
-        let section_ids = ordered_sections
-            .iter()
-            .enumerate()
-            .map(|(index, (label, ..))| (label.clone(), index))
-            .collect::<HashMap<_, _>>();
         let section_slots = ordered_sections
             .iter()
             .map(|(_, slot, ..)| *slot)
@@ -503,31 +540,7 @@ impl PatternDetailProjection {
             SurfaceSectionMatrix { rows, width }
         });
 
-        let variation_ids = variations
-            .iter()
-            .map(|v| (v.form.as_str(), v.index))
-            .collect::<HashMap<_, _>>();
-        let hits = hits
-            .into_iter()
-            .map(|hit| {
-                let section_indices = hit
-                    .section_labels
-                    .iter()
-                    .filter_map(|label| section_ids.get(label).copied())
-                    .collect::<Box<[usize]>>();
-                ProjectedHit {
-                    has_overlaps: false,
-                    reference_ordinal: hit.reference_ordinal,
-                    variation_index: variation_ids[hit.key.as_str()],
-                    left: hit.left,
-                    key: hit.key,
-                    right: hit.right,
-                    section_labels: hit.section_labels,
-                    section_indices,
-                    in_chain: hit.in_chain,
-                }
-            })
-            .collect();
+        let hits = HitDimensions::new(&variations, &sections).project(hits);
         Self {
             overlap_hits: 0,
             overlap_names: Vec::new(),
@@ -1106,16 +1119,8 @@ mod tests {
     /// falls back to the sample and the panel says which it is showing.
     #[test]
     fn a_pattern_whose_surfaces_were_refused_falls_back_to_the_sample() {
-        use crate::section_tally::SURFACE_VOCABULARY_LIMIT;
-
-        let surfaces = (0..=SURFACE_VOCABULARY_LIMIT)
-            .map(|index| format!("形{index:03}"))
-            .collect::<Vec<_>>();
-        let entries = surfaces
-            .iter()
-            .map(|surface| (surface.as_str(), 1))
-            .collect::<Vec<_>>();
-        let sections = tally_surfaces(&entries);
+        let huge = "a".repeat(crate::section_tally::SURFACE_CEILING_BYTES);
+        let sections = tally_surfaces(&[("形000", 1), (&huge, 1)]);
         let hits = vec![hit_in(0, "形000", &["methods"])];
         let projection = PatternDetailProjection::new(hits, &sections, PatternKey::new(0).unwrap());
         assert!(!projection.variations_are_exact);
@@ -1222,26 +1227,8 @@ mod tests {
     /// worse answer than silence: they read as "this surface occurs nowhere".
     #[test]
     fn a_pattern_past_the_surface_limit_reaches_the_projection_as_a_reason() {
-        use crate::section_tally::SURFACE_VOCABULARY_LIMIT;
-
-        let entries = (0..=SURFACE_VOCABULARY_LIMIT)
-            .map(|index| format!("s{index}"))
-            .collect::<Vec<_>>();
-        let fixture = entries
-            .iter()
-            .enumerate()
-            .map(|(index, surface)| {
-                (
-                    if index == 0 { "methods" } else { "results" },
-                    2u64,
-                    1u64,
-                    surface.as_str(),
-                )
-            })
-            .collect::<Vec<_>>();
-        // One label per entry would blow the section vocabulary, so collapse
-        // the labels and keep the surfaces distinct.
-        let sections = tally_rates(&fixture);
+        let huge = "a".repeat(crate::section_tally::SURFACE_CEILING_BYTES);
+        let sections = tally_rates(&[("methods", 2, 1, "s0"), ("results", 2, 1, &huge)]);
         let projection = PatternDetailProjection::new(
             vec![hit_in(0, "s0", &["methods"])],
             &sections,
@@ -1250,9 +1237,7 @@ mod tests {
         assert!(projection.surface_sections.is_none());
         assert_eq!(
             projection.surface_sections_refused,
-            Some(crate::section_tally::SurfaceRefusal::TooManySurfaces {
-                limit: SURFACE_VOCABULARY_LIMIT
-            })
+            Some(crate::section_tally::SurfaceRefusal::BudgetExhausted)
         );
         assert!(
             !projection.sections.is_empty(),

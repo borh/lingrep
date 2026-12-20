@@ -510,6 +510,62 @@ async fn submitted_runs_stream_bounded_previews_and_page_export_every_complete_m
         scoped["rows"],
         json!((35..42).map(|i| expected_match(i * 2)).collect::<Vec<_>>())
     );
+    let response = request(
+        &app,
+        Method::GET,
+        &format!("/api/questions/runs/{id}/export?pattern=phrase&order=original&document=0"),
+        None,
+    )
+    .await;
+    let direct = parse_export(&response.into_body().collect().await.unwrap().to_bytes());
+    assert_eq!(direct.len(), 37);
+    assert_eq!(direct[35]["data"]["sequence"], 68);
+    assert_eq!(direct[36]["data"]["counters"]["matches_found"], 35);
+    let query = "pattern=phrase&order=original&q=cat%20is&document=1";
+    let selected = json_response(
+        request(
+            &app,
+            Method::GET,
+            &format!("/api/questions/runs/{id}/sorted-documents?{query}&start=5&limit=2"),
+            None,
+        )
+        .await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(selected["matches_total"], 7);
+    assert_eq!(
+        selected["rows"],
+        json!([expected_match(80), expected_match(82)])
+    );
+    let response = request(
+        &app,
+        Method::GET,
+        &format!("/api/questions/runs/{id}/export?{query}"),
+        None,
+    )
+    .await;
+    let records = parse_export(&response.into_body().collect().await.unwrap().to_bytes());
+    assert_eq!(records.len(), 9);
+    assert_eq!(records[0]["data"]["selection"]["q"], "cat is");
+    for (record, seq) in records[1..8].iter().zip((70..84).step_by(2)) {
+        assert_eq!(record["data"]["sequence"], seq);
+    }
+    assert_eq!(records[8]["data"]["counters"]["matches_found"], 7);
+    let empty = json_response(
+        request(
+            &app,
+            Method::GET,
+            &format!(
+                "/api/questions/runs/{id}/sorted-documents?pattern=phrase&order=match&q=absent"
+            ),
+            None,
+        )
+        .await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(empty["matches_total"], 0);
     let bytes = export_bytes(&app, &id).await;
     let records = parse_export(&bytes);
     assert_eq!(records.len(), 86);

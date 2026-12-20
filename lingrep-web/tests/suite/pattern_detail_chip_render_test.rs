@@ -24,6 +24,7 @@ fn render(hits: Vec<RetainedHitText>) -> String {
         exact_total_label: "1".into(),
         exact_total: 1,
         retained_count,
+        indexed: false,
         projection: &projection,
         workbench_id: "wb",
         revision: 1,

@@ -8,7 +8,7 @@ use crate::snapshot::PatternKey;
 pub const RETAINED_CEILING_BYTES: usize = 640 * 1024;
 const CHAIN_CEILING_BYTES: usize = 128 * 1024;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct ChainCounts {
     authored_rows: usize,
     cells: Option<Box<[u64]>>,
@@ -16,7 +16,7 @@ struct ChainCounts {
 
 /// A column of the count table. Explicit rather than positional, so `None`
 /// cannot be mistaken for a label slot by a consumer reading an index.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SectionSlot {
     Label(String),
     /// The sentence carried no label at all.
@@ -24,13 +24,13 @@ pub enum SectionSlot {
 }
 
 /// Reports the label and pattern counts for a rejected exact section projection.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SectionRefusal {
     pub labels: usize,
     pub patterns: usize,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SectionAvailability {
     Available(SectionTally),
     VocabularyTooLarge(SectionRefusal),
@@ -55,7 +55,7 @@ fn retained_bytes(patterns: usize, slots: usize, label_bytes: usize) -> Option<u
 }
 
 /// Section counts remain available when a separate breakdown exceeds its budget.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SectionTally {
     chains: Option<ChainCounts>,
     slots: Box<[SectionSlot]>,

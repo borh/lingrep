@@ -51,7 +51,7 @@ impl SnapshotInspector {
         context: usize,
     ) -> Result<MatchInspection, InspectionError> {
         let (tokens, reference) = self.resolve_match(pattern, reference_ordinal).await?;
-        self.project_reference(&tokens, reference, context)
+        self.project_reference(&tokens, &reference, context)
     }
 
     pub fn reader_clone(&self) -> BoundCorpusReader {
@@ -127,7 +127,7 @@ impl SnapshotInspector {
         context: usize,
     ) -> Result<TokenInspection, InspectionError> {
         let (tokens, reference) = self.resolve_match(pattern, reference_ordinal).await?;
-        self.check_reference(reference, tokens.len(), |_, _| {})?;
+        self.check_reference(&reference, tokens.len(), |_, _| {})?;
         let visible = reference.span.start.saturating_sub(context)
             ..reference.span.end.saturating_add(context).min(tokens.len());
         if !visible.contains(&token_index) {
@@ -136,18 +136,39 @@ impl SnapshotInspector {
         Ok(InspectionProjector::project_token(&tokens[token_index]))
     }
 
+    pub(crate) async fn reference(
+        &self,
+        pattern: PatternKey,
+        ordinal: usize,
+    ) -> Result<MatchRef, InspectionError> {
+        let descriptor = self
+            .snapshot
+            .pattern(pattern)
+            .ok_or(InspectionError::UnknownPattern)?;
+        if ordinal as u64 >= descriptor.exact_total {
+            return Err(InspectionError::UnknownReference);
+        }
+        if let Some(index) = &self.snapshot.result_index {
+            return index
+                .at_rank(pattern, ordinal as u64, 1)
+                .await
+                .map_err(|_| InspectionError::InvalidSpan)?
+                .pop()
+                .map(|row| row.reference)
+                .ok_or(InspectionError::UnknownReference);
+        }
+        self.snapshot
+            .match_ref(pattern, ordinal)
+            .cloned()
+            .ok_or(InspectionError::UnknownReference)
+    }
+
     async fn resolve_match(
         &self,
         pattern: PatternKey,
         reference_ordinal: usize,
-    ) -> Result<(TokenInfoSentence, &MatchRef), InspectionError> {
-        self.snapshot
-            .pattern(pattern)
-            .ok_or(InspectionError::UnknownPattern)?;
-        let reference = self
-            .snapshot
-            .match_ref(pattern, reference_ordinal)
-            .ok_or(InspectionError::UnknownReference)?;
+    ) -> Result<(TokenInfoSentence, MatchRef), InspectionError> {
+        let reference = self.reference(pattern, reference_ordinal).await?;
         let tokens = self
             .reader
             .sentence(reference.sentence_index)

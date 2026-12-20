@@ -589,7 +589,7 @@ async fn the_editor_shows_the_diagram_of_the_definition_at_the_cursor() -> WebDr
         format!(
             "const panel = document.querySelector('[data-pattern-diagram]'); \
              const svg = panel.querySelector('svg.pattern-fsm-svg'); \
-             return !!svg && panel.querySelector('[data-diagram-name]').textContent === '{name}' \
+             return !!svg && svg.clientWidth <= panel.clientWidth && panel.querySelector('[data-diagram-name]').textContent === '{name}' \
                && svg.textContent.includes('猫') === {fragment_body} \
                && panel.hasAttribute('data-stale') === {stale}"
         )
@@ -1288,6 +1288,52 @@ async fn hover_lint_warning(driver: &WebDriver) -> WebDriverResult<()> {
             result => return result,
         }
     }
+}
+
+#[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
+async fn workbench_panes_restore_widths_and_keep_a_visible_pane() -> WebDriverResult<()> {
+    let driver = driver().await?;
+    let served = serve_sectioned(true).await;
+    let result = async {
+        crate::resize(&driver, 1440, 1000).await?;
+        driver.goto(format!("{}workbench", served.base.trim_end_matches("sample"))).await?;
+        wait_for(&driver, "return !!document.querySelector('.cm-content')", "editor").await?;
+        driver.execute("document.querySelector('[data-corpus-search]').requestSubmit()", vec![]).await?;
+        wait_for(&driver, "return !!document.querySelector('.kwic-row')", "concordance").await?;
+        for (pane, selector) in [("editor", ".query-band"), ("patterns", ".pattern-rail")] {
+            let split = driver.find(By::Css(format!("[data-resize={pane}]"))).await?;
+            let width = || async { Ok::<_, WebDriverError>(driver.find(By::Css(selector)).await?.rect().await?.width) };
+            let start = width().await?;
+            split.send_keys(Key::Right).await?;
+            let wider = width().await?;
+            assert!(wider > start, "{pane}");
+            let toggle = driver.find(By::Css(format!("[data-pane={pane}]"))).await?;
+            toggle.click().await?;
+            assert!(!split.is_displayed().await?);
+            toggle.click().await?;
+            assert_eq!(width().await?, wider);
+        }
+        driver.execute(r#"
+            const form = document.querySelector('[data-corpus-search]');
+            window.previousRail = document.querySelector('.pattern-rail');
+            document.querySelector('[data-resize=patterns]').focus();
+            form.dataset.liveSubmitting = '';
+            form.requestSubmit();
+            delete form.dataset.liveSubmitting;
+        "#, vec![]).await?;
+        wait_for(&driver, "return !previousRail.isConnected && !!document.querySelector('.kwic-row')", "live results").await?;
+        observed(&driver, "return document.activeElement.dataset.resize", json!("patterns"), "divider focus after replacement").await?;
+        driver.find(By::Css("[data-pane=detail]")).await?.click().await?;
+        driver.find(By::Css("[data-pane=patterns]")).await?.click().await?;
+        assert!(!driver.find(By::Css("[data-pane=editor]")).await?.is_enabled().await?);
+        driver.find(By::Css("[data-pane-reset]")).await?.click().await?;
+        crate::resize(&driver, 390, 844).await?;
+        observed(&driver, "return [document.querySelectorAll('[data-pane]:checked').length, document.querySelector('.kwic-row').clientWidth>0, document.documentElement.scrollWidth<=innerWidth]", json!([3,true,true]), "stacked panes fit after reset").await
+    }.await;
+    driver.quit().await?;
+    served.server.abort();
+    result
 }
 
 #[tokio::test]

@@ -14,7 +14,7 @@ use super::{
 };
 use crate::coordinator::CoordinatorRegistry;
 use crate::corpus_runtime::ReadyCorpus;
-use crate::result_index::ResultIndex;
+use crate::result_index::{ConcordanceOrder, ResultIndex, SortedIndex};
 use crate::snapshot::CompletedSnapshot;
 use crate::state::RequestStore;
 
@@ -73,12 +73,19 @@ enum Step {
     Done,
 }
 
+enum Selection {
+    Corpus(crate::snapshot::PatternKey, Option<u64>),
+    Ranked(Box<SortedIndex>),
+}
+
 struct Export {
     snapshot: Arc<CompletedSnapshot>,
     ready: ReadyCorpus,
     index: Arc<ResultIndex>,
     coordinators: Arc<CoordinatorRegistry>,
     step: Step,
+    selection: Option<(Value, Selection)>,
+    emitted: u64,
 }
 
 impl Export {
@@ -88,6 +95,12 @@ impl Export {
             Step::Run => {
                 let mut data =
                     json!({"analysis_identity":self.identity(),"source":self.snapshot.source});
+                if let Some((query, _)) = &self.selection {
+                    data["selection"] = query.clone();
+                }
+                if let Some(omissions) = &self.snapshot.oversized_omissions {
+                    data["omitted_sentences"] = json!(omissions.count);
+                }
                 if let Some(vectors) = &self.snapshot.vectors_binding {
                     data["vectors_blake3"] = json!(vectors.digest.to_hex().as_str());
                 }
@@ -104,28 +117,45 @@ impl Export {
         lingrep_corpus::format_identity(self.ready.artifact.analysis_identity().as_bytes())
     }
 
-    async fn matches(&self, mut cursor: i64, bytes: &mut Vec<u8>) -> io::Result<Step> {
+    async fn matches(&mut self, mut cursor: i64, bytes: &mut Vec<u8>) -> io::Result<Step> {
         // Neither the read permit nor the decoded block should outlive this chunk.
         let _permit = self.coordinators.acquire_reading_permit().await;
         let mut decoder =
             SentenceProjection::new(&self.ready, self.index.publication_attributes(), usize::MAX)
                 .map_err(|e| io::Error::other(e.message().to_owned()))?;
         for _ in 0..PAGES_PER_CHUNK {
-            let page = self
-                .index
-                .export_page(cursor, PAGE_ROWS)
-                .await
-                .map_err(io::Error::other)?;
+            let page = match &mut self.selection {
+                Some((_, Selection::Ranked(ranking))) if self.emitted >= ranking.total => {
+                    Vec::new()
+                }
+                Some((_, Selection::Ranked(ranking))) => {
+                    ranking
+                        .page(&self.index, self.emitted, PAGE_ROWS)
+                        .await
+                        .map_err(io::Error::other)?
+                        .rows
+                }
+                Some((_, Selection::Corpus(pattern, document))) => self
+                    .index
+                    .scan_after(*pattern, *document, cursor, PAGE_ROWS)
+                    .await
+                    .map_err(io::Error::other)?,
+                None => self
+                    .index
+                    .export_page(cursor, PAGE_ROWS)
+                    .await
+                    .map_err(io::Error::other)?,
+            };
             let Some(last) = page.last() else {
-                let total: u64 = self.snapshot.patterns.iter().map(|p| p.exact_total).sum();
                 QuestionResultsEvent::Complete(json!({
                     "analysis_identity":self.identity(),
-                    "counters":{"matches_found":total}
+                    "counters":{"matches_found":self.emitted}
                 }))
                 .write(bytes)?;
                 return Ok(Step::Done);
             };
             cursor = last.sequence as i64;
+            self.emitted += page.len() as u64;
             let (rows, _) = project_occurrences_with_provenance(
                 &mut decoder,
                 &page,
@@ -149,17 +179,41 @@ impl Export {
 pub(super) async fn download(
     State(store): State<RequestStore>,
     Path(id): Path<String>,
+    uri: axum::http::Uri,
 ) -> Result<Response> {
     let (snapshot, ready, index) = {
         let _permit = store.coordinators.acquire_reading_permit().await;
         completed(&store, &id).await?
     };
+    let selection = if uri.query().is_some() {
+        let axum::extract::Query(query) =
+            axum::extract::Query::<super::SortQuery>::try_from_uri(&uri)
+                .map_err(|_| super::invalid("Choose a pattern and concordance order."))?;
+        let selection = if query.order == ConcordanceOrder::Original && query.q.is_empty() {
+            Selection::Corpus(
+                super::run_pattern(&snapshot, &query.pattern)?.key,
+                query.document,
+            )
+        } else {
+            Selection::Ranked(Box::new(
+                super::selection(&store, &ready, &index, &snapshot, &query).await?,
+            ))
+        };
+        Some((
+            json!({"pattern":query.pattern,"document":query.document,"q":query.q,"order":query.order}),
+            selection,
+        ))
+    } else {
+        None
+    };
     let export = Export {
+        selection,
         snapshot,
         ready,
         index,
         coordinators: store.coordinators,
         step: Step::Run,
+        emitted: 0,
     };
     let stream = futures::stream::try_unfold(export, Export::next).inspect(move |item| {
         if let Err(error) = item {

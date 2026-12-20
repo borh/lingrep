@@ -539,6 +539,7 @@ fn frequency_rows_equal_summarize_where_for_every_condition_set() {
         json!([{
             "corpus": "default",
             "corpus_name": meta["pairs"][0]["corpus_name"],
+            "analysis_identity": get_json(&server, "/api/questions/config")["datasets"]["default"]["analysis_identity"],
             "catalog": "table.lx",
             "source": CATALOG,
             "patterns": [
@@ -1154,6 +1155,49 @@ fn unsupported_frequency_queries_return_an_explanation() {
         ),
     );
     assert_eq!(status, 400);
+}
+
+#[test]
+fn a_custom_catalog_can_count_and_locate_repeated_hits_without_a_served_table() {
+    let fixture = fixture();
+    let server = served(&fixture, &[]);
+    let source = "key: [text]\nword := [text=猫].";
+    let build = |source: &str| {
+        post_json(
+            &server,
+            "/api/frequency/build",
+            &json!({"corpus":"default","source":source}),
+        )
+    };
+    let (status, reply) = build(source);
+    assert_eq!(build(source).1, reply);
+    assert_ne!(build("word := [text=犬].").1, reply);
+    assert_eq!(status, 200, "{reply}");
+    assert_eq!(get_json(&server, "/api/frequency/meta")["pairs"], json!([]));
+    let params = query(&[
+        ("corpus", "default"),
+        ("catalog", reply["catalog"].as_str().unwrap()),
+        ("pattern", "word"),
+        ("where", "@document.year = 2001"),
+    ]);
+    let answer = get_json(&server, &format!("/api/frequency?{params}"));
+    assert_eq!(answer["occurrences"], 2);
+    assert_eq!(answer["works"], 1);
+    let entry = encode(&answer["rows"][0]["group"].to_string());
+    let page = |offset| {
+        get_json(
+            &server,
+            &format!("/api/frequency/lines?{params}&entry={entry}&offset={offset}&limit=1"),
+        )
+    };
+    let first = page(0);
+    let second = page(1);
+    assert_eq!(first["total"], 2);
+    assert_eq!(
+        first["lines"][0]["sentence"],
+        second["lines"][0]["sentence"]
+    );
+    assert_ne!(first["lines"][0]["start"], second["lines"][0]["start"]);
 }
 
 #[test]

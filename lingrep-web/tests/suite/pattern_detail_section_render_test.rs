@@ -47,6 +47,7 @@ fn render_with(hits: Vec<RetainedHitText>, sections: &SectionAvailability) -> St
         exact_total: retained_count as u64,
         exact_total_label: format!("{retained_count}"),
         retained_count,
+        indexed: false,
         projection: &projection,
         workbench_id: "wb",
         revision: 1,
@@ -147,7 +148,7 @@ fn a_surface_with_no_retained_row_states_why_the_table_is_empty() {
         "the note qualifies a selection and must not show unfiltered: {html}"
     );
     assert!(
-        html.contains("No retained matches have this surface"),
+        html.contains("No matches for this surface"),
         "the note states why the table is empty: {html}"
     );
     assert!(

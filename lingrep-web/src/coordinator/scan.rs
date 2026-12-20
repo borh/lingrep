@@ -2,6 +2,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::coordinator::IndexReservation;
 use lingrep_core::execution::{
     AnalysisBinding, CancellationFlag, ExecutionError, ExecutionLimits, ExecutionProgress,
     ExecutionRun, MatchSink, OversizedSentenceOmissions, PolicySelection, ProgressSink, RunOutcome,
@@ -9,7 +10,6 @@ use lingrep_core::execution::{
 };
 use lingrep_core::fsm::policy_program::Overlaps;
 use lingrep_core::fsm::{BoundCatalog, CompileOutput, CompiledCatalog, SchemaBindError};
-use lingrep_core::spill::TempReservation;
 use lingrep_core::token_match::{AttributeKey, TokenSchema};
 use tokio::sync::watch;
 
@@ -252,6 +252,7 @@ pub(super) fn cache_unavailable_failure() -> AttemptFailure {
 #[allow(clippy::large_enum_variant)]
 #[allow(clippy::type_complexity)]
 pub(super) enum ScanTaskResult {
+    Reused(Arc<crate::snapshot::CompletedSnapshot>),
     Finished(
         Result<(RunOutcome, SnapshotSink, Option<OversizedSentenceOmissions>), AttemptFailure>,
     ),
@@ -272,6 +273,10 @@ pub(super) fn resolve_scan(
     cancel_reason: CancelReason,
 ) -> ScanResolution {
     match result {
+        ScanTaskResult::Reused(snapshot) => ScanResolution {
+            event: CoordinatorEvent::Completed { revision, snapshot },
+            progress: ExecutionProgress::default(),
+        },
         ScanTaskResult::Finished(Ok((RunOutcome::Completed(report), ref sink, ref omissions)))
             if expected_sentence_count.is_some_and(|count| {
                 count
@@ -497,7 +502,7 @@ pub(super) fn run_scan_blocking_with_options(
     provenance: Option<Arc<lingrep_corpus::ProvenanceView>>,
     cancel: &CancellationFlag,
     progress_tx: watch::Sender<Option<ScanProgress>>,
-    index_reservation: Option<TempReservation>,
+    index_reservation: Option<IndexReservation>,
 ) -> Result<(RunOutcome, SnapshotSink, Option<OversizedSentenceOmissions>), AttemptFailure> {
     let (resolved, scope) = match provenance {
         Some(provenance) => {

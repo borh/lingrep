@@ -1,13 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {overflowingDefinitions,diagnosticText} from './model.js';
-import {recipeFromRun,recipeFromAddress,replayQuestion,sameQueryInputs,searchRequest,workbenchLinkRequest} from './query.js';
+import {diagnosticText} from './model.js';
+import {tableAddress,recipeFromRun,recipeFromAddress,replayQuestion,sameQueryInputs,searchRequest,workbenchLinkRequest} from './query.js';
 
-test('overflow recovery selects definitions with counts at least half the maximum',()=>{
-  assert.deepEqual(overflowingDefinitions({nouns:20228,npv:7257,npv_adjacent:4882,pos:85187,tags:85187}),['pos','tags']);
-  assert.deepEqual(overflowingDefinitions({}),[]);
-  assert.deepEqual(overflowingDefinitions({a:0,b:0}),[]);
-});
 
 test('the edited badge compares query choices independently of resolved resource identities', async () => {
   const draft = {source:'noun := [].', dataset:'works', where:'', analysis:null};
@@ -153,4 +148,18 @@ test('draft restoration distinguishes the last run from explicit vector and anal
   assert.deepEqual(draft.recipe(form,noVectors,'configured'),{...form,analysis:'current',overlaps:'keep'});
   const changed=draftFromAddress(new URLSearchParams('corpus=works'),form.source,run,recipe);
   assert.equal(changed.recipe({...form,dataset:'works'}).analysis,null);
+});
+
+test('a frequency link preserves the exact catalog, document clause and entry filter',()=>{
+  const recipe={source:'noun := [].',dataset:'books',where:'@document.year >= 1950',analysis:'a'};
+  const pair={corpus:'books',catalog:'words.lx',source:recipe.source,analysis_identity:'a',patterns:[{name:'noun'}]};
+  const draft=tableAddress([pair],recipe,null);
+  assert.equal(draft.get('catalog'),pair.catalog);
+  assert.equal(draft.has('pattern'),false);
+  const link=(change={},pairs=[pair])=>tableAddress(pairs,{...recipe,...change},'noun','猫');
+  assert.deepEqual(Object.fromEntries(link()),{corpus:'books',catalog:'words.lx',pattern:'noun',where:recipe.where,q:'猫'});
+  for(const change of [{source:'noun := 猫.'},{dataset:'news'},{document:0},{overlaps:'keep'},{analysis:'b'},{vectors_blake3:'v'}]){
+    assert.equal(link(change),undefined);
+  }
+  assert.equal(link({},[{...pair,patterns:[]}]),undefined);
 });

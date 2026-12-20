@@ -57,7 +57,10 @@
 .fq .blank > .role .n { flex: none; color: var(--text); font-variant-numeric: tabular-nums; }
 .fq .blank > .role .n:empty { display: none; }
 
-.fq > h1 { margin: 0 0 var(--space-2); font-size: var(--font-size-h2); font-family: var(--font-sans); }
+.table-views { display:flex; align-items:baseline; flex-wrap:wrap; gap:0 var(--space-3); margin-bottom:var(--space-2); }
+.table-views a { padding-block: .45rem; }
+.table-views a:not([href]) { visibility: hidden; }
+.table-views h1 { margin: 0; font-size: var(--font-size-h2); font-family: var(--font-sans); }
 .fq .blank select, .fq .blank input, .fq .blank .pick {
   font: 600 var(--fq-size)/1.3 var(--font-cjk);
   color: var(--fq-accent);

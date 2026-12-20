@@ -10,7 +10,7 @@ use axum::{
     extract::{Query, State},
     http::StatusCode,
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{get, post},
 };
 use serde::{Deserialize, Serialize};
 
@@ -26,7 +26,6 @@ use crate::state::RequestStore;
 #[template(path = "frequency.html")]
 struct FrequencyPage {
     current_page: &'static str,
-    frequency_view: bool,
 }
 
 pub fn page_routes() -> Router<RequestStore> {
@@ -37,15 +36,15 @@ pub fn routes() -> Router<RequestStore> {
     Router::new()
         .route("/frequency", get(query))
         .route("/frequency/meta", get(meta))
+        .route("/frequency/build", post(build))
         .route("/frequency/values", get(values))
         .route("/frequency/profile", get(profile))
         .route("/frequency/lines", get(lines))
 }
 
-async fn page(State(store): State<RequestStore>) -> Response {
+async fn page() -> Response {
     crate::handlers::render_or_500(FrequencyPage {
         current_page: "frequencies",
-        frequency_view: !store.frequency.is_empty(),
     })
 }
 
@@ -53,6 +52,7 @@ async fn page(State(store): State<RequestStore>) -> Response {
 struct PairMeta<'a> {
     corpus: &'a str,
     corpus_name: &'a str,
+    analysis_identity: String,
     catalog: &'a str,
     source: &'a str,
     patterns: &'a [crate::frequency::PatternSource],
@@ -68,14 +68,131 @@ struct Meta<'a> {
     value_names: &'static serde_json::Value,
 }
 
-async fn meta(State(store): State<RequestStore>) -> Response {
-    let views = &store.frequency;
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Build {
+    source: String,
+    corpus: String,
+    analysis: Option<String>,
+    vectors_blake3: Option<String>,
+}
+
+async fn build(
+    State(store): State<RequestStore>,
+    Json(request): Json<Build>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    use crate::ling_invocation::{LingInvocation, LingOutput, program, run_ling};
+
+    let slot = store
+        .corpora
+        .resolve(Some(&request.corpus))
+        .ok_or_else(|| bad_request("Unknown corpus".into()))?;
+    let ready = crate::frequency::ready_corpus(&slot.runtime)
+        .await
+        .map_err(ApiError::server)?;
+    if request.analysis.is_some_and(|expected| {
+        expected != lingrep_corpus::format_identity(ready.artifact.analysis_identity().as_bytes())
+    }) || request.vectors_blake3.is_some_and(|expected| {
+        crate::patterns::word_vectors().is_none_or(|table| table.digest().to_string() != expected)
+    }) {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "The corpus or word vectors have changed".into(),
+        ));
+    }
+    if let Some(catalog) = store.frequency.custom_catalog(&slot.name, &request.source) {
+        return Ok(Json(serde_json::json!({"catalog":catalog})));
+    }
+    let permit = store.coordinators.acquire_scan_permit().await;
+    let directory = tempfile::tempdir().map_err(ApiError::server)?;
+    let catalog = format!("question-{}.lx", uuid::Uuid::new_v4().simple());
+    std::fs::write(directory.path().join(&catalog), &request.source).map_err(ApiError::server)?;
+    let artifact = ready
+        .artifact
+        .directory()
+        .canonicalize()
+        .map_err(ApiError::server)?;
+    let invocation = LingInvocation::new(["summarize"])
+        .option("--patterns", &catalog)
+        .setting("--write-table", "counts.lingtable")
+        .server_limits()
+        .option("--corpus", &artifact)
+        .vectors();
+    let executable = std::env::current_exe()
+        .and_then(|path| program(&path))
+        .map_err(ApiError::server)?;
+    run_ling(
+        &executable,
+        directory.path(),
+        &invocation,
+        LingOutput::Capture(65536),
+        tokio::time::Instant::now() + std::time::Duration::from_secs(600),
+    )
+    .await
+    .map_err(ApiError::server)?;
+
+    let corpora = Arc::clone(&store.corpora);
+    let declared = [(slot.name.clone(), artifact, slot.display_name.clone())];
+    let (views, directory, bytes) = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        let table = directory.path().join("counts.lingtable");
+        let mut bytes = request.source.len() as u64;
+        for file in std::fs::read_dir(&table).map_err(ApiError::server)? {
+            bytes += file
+                .and_then(|f| f.metadata())
+                .map_err(ApiError::server)?
+                .len();
+        }
+        let catalogs = crate::catalog_index::CatalogIndex::discover(directory.path());
+        let views = tokio::runtime::Handle::current()
+            .block_on(FrequencyViews::bind(
+                &[table],
+                &declared,
+                &corpora,
+                &catalogs,
+                directory.path(),
+            ))
+            .map_err(ApiError::server)?;
+        Ok::<_, ApiError>((views, directory, bytes))
+    })
+    .await
+    .map_err(ApiError::server)??;
+    let storage = loop {
+        match store
+            .coordinators
+            .reserve_index_bytes(bytes + views.metadata_bytes())
+            .await
+        {
+            Ok(storage) => break storage,
+            Err(crate::result_index::ResultIndexError::ServerBudgetExceeded)
+                if store.frequency.evict_idle_table() => {}
+            Err(_) => {
+                return Err(ApiError::new(
+                    StatusCode::INSUFFICIENT_STORAGE,
+                    "Insufficient temporary storage for this frequency table".into(),
+                ));
+            }
+        }
+    };
+    store.frequency.remember(views, directory, storage);
+    Ok(Json(serde_json::json!({"catalog": catalog})))
+}
+
+#[derive(Deserialize)]
+struct MetaQuery {
+    #[serde(default)]
+    catalog: String,
+}
+
+async fn meta(State(store): State<RequestStore>, Query(params): Query<MetaQuery>) -> Response {
+    let views = store.frequency.for_catalog(&params.catalog);
     Json(Meta {
         pairs: views
             .pairs()
             .map(|pair| PairMeta {
                 corpus: pair.corpus.as_str(),
                 corpus_name: &pair.corpus_display,
+                analysis_identity: pair.table.key().analysis_identity.to_string(),
                 catalog: &pair.catalog,
                 source: &pair.source,
                 patterns: pair.patterns(),
@@ -260,7 +377,7 @@ async fn query(
         limit: params.limit,
     };
     Ok(on_pair(
-        Arc::clone(&store.frequency),
+        store.frequency.for_catalog(&params.catalog),
         Arc::clone(&store.coordinators),
         params.corpus,
         params.catalog,
@@ -281,7 +398,7 @@ async fn values(
     let conditions = conditions(params.w.as_deref())?;
     let pattern = params.pattern.clone();
     Ok(on_pair(
-        Arc::clone(&store.frequency),
+        store.frequency.for_catalog(&params.catalog),
         Arc::clone(&store.coordinators),
         params.corpus,
         params.catalog,
@@ -313,6 +430,8 @@ struct EntryParams {
     entry: String,
     #[serde(default)]
     w: Option<String>,
+    #[serde(rename = "where")]
+    clause: Option<String>,
     #[serde(default)]
     offset: usize,
     #[serde(default)]
@@ -327,17 +446,20 @@ async fn profile(
     State(store): State<RequestStore>,
     Query(params): Query<EntryParams>,
 ) -> Result<Response, ApiError> {
-    let conditions = conditions(params.w.as_deref())?;
+    let scope = crate::frequency::Scope {
+        conditions: conditions(params.w.as_deref())?,
+        clause: params.clause,
+    };
     let group = entry_group(&params.entry)?;
     let pattern = params.pattern.clone();
     Ok(on_pair(
-        Arc::clone(&store.frequency),
+        store.frequency.for_catalog(&params.catalog),
         Arc::clone(&store.coordinators),
         params.corpus,
         params.catalog,
         &pattern,
         move |pair, dimensions, cancel| {
-            pair.profile(dimensions, &params.pattern, &group, &conditions, cancel)
+            pair.profile(dimensions, &params.pattern, &group, &scope, cancel)
         },
     )
     .await)
@@ -347,11 +469,14 @@ async fn lines(
     State(store): State<RequestStore>,
     Query(params): Query<EntryParams>,
 ) -> Result<Response, ApiError> {
-    let conditions = conditions(params.w.as_deref())?;
+    let scope = crate::frequency::Scope {
+        conditions: conditions(params.w.as_deref())?,
+        clause: params.clause,
+    };
     let group = entry_group(&params.entry)?;
     let pattern = params.pattern.clone();
     Ok(on_pair(
-        Arc::clone(&store.frequency),
+        store.frequency.for_catalog(&params.catalog),
         Arc::clone(&store.coordinators),
         params.corpus,
         params.catalog,
@@ -362,7 +487,7 @@ async fn lines(
                 dimensions,
                 &params.pattern,
                 &group,
-                &conditions,
+                &scope,
                 params.offset,
                 params.limit,
             )
@@ -433,12 +558,11 @@ mod tests {
         let question = crate::question_assets::page(serde_json::json!({}), true).0;
         let frequencies = FrequencyPage {
             current_page: "frequencies",
-            frequency_view: true,
         }
         .render()
         .expect("page");
         assert!(routes(&question).contains(r#"href="./" aria-current="page""#));
-        assert!(routes(&frequencies).contains(r#"href="frequencies" aria-current="page""#));
+        assert!(routes(&frequencies).contains(r#"href="./" aria-current="page""#));
         let help_dialog =
             r#" data-site-help-open aria-haspopup="dialog" aria-controls="site-help""#;
         assert!(routes(&frequencies).contains(help_dialog));

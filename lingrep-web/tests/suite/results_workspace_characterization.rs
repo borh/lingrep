@@ -34,6 +34,7 @@ fn large_concordance_renders_only_the_first_page_with_lazy_inspection() {
         exact_total: 1_000,
         exact_total_label: "1,000".into(),
         retained_count: 1_000,
+        indexed: false,
         projection: &projection,
         workbench_id: "measurement",
         revision: 1,

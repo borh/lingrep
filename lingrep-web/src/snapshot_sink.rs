@@ -1,10 +1,10 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
+use crate::coordinator::IndexReservation;
 use compact_str::CompactString;
 use lingrep_core::execution::{ExecutionError, MatchSink, SentenceLocation, SinkControl};
 use lingrep_core::fsm::{CompileOutput, DefinitionCoverage, DefinitionHits, RecordView};
-use lingrep_core::spill::TempReservation;
 use lingrep_core::token_match::AttributeKey;
 #[cfg(test)]
 use lingrep_core::token_match::TokenInfo;
@@ -144,7 +144,7 @@ enum ResultIndexState {
 impl ResultIndexState {
     fn open(
         publication_attributes: Arc<[AttributeKey]>,
-        reservation: TempReservation,
+        reservation: IndexReservation,
     ) -> Result<Self, crate::result_index::ResultIndexError> {
         let journal = crate::result_index::ResultIndexWriter::open(
             Arc::clone(&publication_attributes),
@@ -177,6 +177,7 @@ impl ResultIndexState {
             location.document_ordinal,
             reference,
         );
+        occurrence.pattern_ordinal = seen - 1;
         occurrence.document_sentence_ordinal = location.document_sentence_ordinal;
         occurrence.source_name = location.source_name.clone();
         occurrence.source_metadata = location.source_metadata.clone();
@@ -673,7 +674,7 @@ impl SnapshotSink {
         pattern_data: Vec<(String, Box<[(String, PatternMetadataValue)]>)>,
         metadata_conflicts: BTreeMap<String, Box<[String]>>,
         mut sections: SectionScanState,
-        result_index: Option<(Arc<[AttributeKey]>, TempReservation)>,
+        result_index: Option<(Arc<[AttributeKey]>, IndexReservation)>,
         meta: SnapshotSinkMeta,
     ) -> Result<Self, SnapshotSinkInitError> {
         let catalog =
@@ -751,7 +752,7 @@ impl SnapshotSink {
         let reservation = budget
             .try_reserve(crate::result_index::DISK_BUDGET)
             .unwrap();
-        self.result_index = ResultIndexState::open(publication_attributes, reservation)?;
+        self.result_index = ResultIndexState::open(publication_attributes, reservation.into())?;
         Ok(())
     }
 
@@ -983,19 +984,25 @@ impl SnapshotSink {
             self.scratch
                 .stage_surface(pattern_key, sentence, matched.start..matched.end);
         }
-        let slot = self.reservoir.decide(pattern_key, seen);
-        let recording = self.result_index.is_recording();
-        if slot.is_none() && !recording {
+        let slot = if self.result_index.is_recording() {
+            None
+        } else if let Some(slot) = self.reservoir.decide(pattern_key, seen) {
+            Some(slot)
+        } else {
             return Ok(());
-        }
+        };
         let captures = self.captures.intern_spans(pattern_key, matched.captures)?;
-        let mut reference = MatchRef {
+        let reference = MatchRef {
             sentence_index,
             span: matched.start..matched.end,
             pattern_key,
             captures,
             graph_bindings: matched.graph_bindings.into(),
-            basic_dependency: None,
+            basic_dependency: self
+                .dependency_catalog
+                .as_ref()
+                .and_then(|catalog| catalog.basic_dependency_example(sentence, matched))
+                .map(Box::new),
             interpretations: matched.interpretations.into(),
             lexical: matched
                 .lexical
@@ -1010,17 +1017,8 @@ impl SnapshotSink {
             in_chain,
         };
         if let Some(slot) = slot {
-            if recording {
-                self.result_index
-                    .record(location, sentence, reference.clone(), seen, matched)?;
-            }
-            reference.basic_dependency = self
-                .dependency_catalog
-                .as_ref()
-                .and_then(|catalog| catalog.basic_dependency_example(sentence, matched))
-                .map(Box::new);
             self.reservoir.insert(pattern_key, slot, reference);
-        } else if recording {
+        } else {
             self.result_index
                 .record(location, sentence, reference, seen, matched)?;
         }

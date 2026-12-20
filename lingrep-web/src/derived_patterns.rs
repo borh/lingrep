@@ -46,7 +46,7 @@ fn chain_bytes(components: usize) -> usize {
     2 * (size_of::<DerivedMatch>() + components * size_of::<PatternKey>())
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AdjacencyCounts {
     pub(crate) opportunities: u64,
     pub(crate) left: u64,

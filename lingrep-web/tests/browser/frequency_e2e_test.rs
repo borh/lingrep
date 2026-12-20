@@ -1104,6 +1104,89 @@ fn assert_bar_labels(charts: &Value) -> usize {
 
 #[tokio::test]
 #[ignore = "requires a browser and WebDriver"]
+async fn question_modes_keep_the_selected_pattern_and_document_scope() -> WebDriverResult<()> {
+    let driver = driver().await?;
+    let served = serve_entries().await;
+    let clause = "@document.year = 1950";
+    let scope = serde_urlencoded::to_string([("raw", clause)]).unwrap();
+    driver
+        .goto(format!(
+            "{}&{scope}",
+            limited_question(&served.base, ENTRY_CATALOG, true)
+        ))
+        .await?;
+    select_question_kwic(&driver).await?;
+    driver
+        .find(By::Css(".result-layout [data-aggregate=frequencies]"))
+        .await?
+        .click()
+        .await?;
+    wait_for(&driver, ROWS, "scoped frequency table").await?;
+    let selected = "const h = new URLSearchParams(location.hash.slice(1)); return [h.get('pattern'), h.get('where')]";
+    observed(
+        &driver,
+        selected,
+        json!(["noun", clause]),
+        "frequency selection",
+    )
+    .await?;
+    driver
+        .find(By::Css("[data-table-switch]"))
+        .await?
+        .click()
+        .await?;
+    wait_for(
+        &driver,
+        "return !!document.querySelector('[data-cmp-table] td')",
+        "comparison table",
+    )
+    .await?;
+    observed(
+        &driver,
+        selected,
+        json!(["noun", clause]),
+        "comparison selection",
+    )
+    .await?;
+    driver.quit().await?;
+    served.server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
+async fn comparison_sides_open_their_own_scoped_occurrences() -> WebDriverResult<()> {
+    let driver = driver().await?;
+    let served = serve_entries().await;
+    let url = format!(
+        "{}#pattern=noun&where=%40document.year%20%3D%201950&versus=%40document.year%20%3D%201953",
+        served.base.replace("frequencies", "compare")
+    );
+    for (side, lines) in [("where", 1), ("versus", 2)] {
+        open(&driver, &url, ROWS).await?;
+        driver.execute(format!(r#"Array.from(document.querySelectorAll('.cmp-table tbody tr')).find(r=>r.querySelector('.entry-cell').textContent.includes('猫')).querySelector('td[data-scope="{side}"] a').click()"#), vec![]).await?;
+        wait_for(
+            &driver,
+            "return !!document.querySelector('[data-fq-entry]')",
+            "frequency page",
+        )
+        .await?;
+        wait_for(&driver, ENTRY_READY, "scoped lines").await?;
+        observed(
+            &driver,
+            "return document.querySelectorAll('.fq-kwic li[data-i]').length",
+            json!(lines),
+            "contributing occurrences",
+        )
+        .await?;
+    }
+    driver.quit().await?;
+    served.server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn a_double_click_on_the_table_more_button_appends_one_page() -> WebDriverResult<()> {
     let driver = driver().await?;
     let served = serve_entries().await;
@@ -3028,32 +3111,16 @@ async fn an_inspected_line_steps_through_its_entrys_lines() -> WebDriverResult<(
 
 #[tokio::test]
 #[ignore = "requires a browser and WebDriver"]
-async fn the_page_filter_names_the_lines_it_filters_and_links_an_empty_result_to_frequencies()
+async fn the_filter_covers_all_lines_and_links_an_empty_result_to_frequencies()
 -> WebDriverResult<()> {
     let driver = driver().await?;
     let served = serve_entries().await;
     let result: WebDriverResult<()> = async {
-        open(&driver, &format!("{}#pattern=noun", served.base), ROWS).await?;
-        driver
-            .execute("document.querySelector('button.open-entry').click()", Vec::new())
-            .await?;
-        wait_for(&driver, ENTRY_READY, "the entry").await?;
-        driver
-            .find(By::Css(".fq-kwic li[data-i='0'] .fq-inspect"))
-            .await?
-            .click()
-            .await?;
-        wait_for(
-            &driver,
-            "const lab = document.querySelector('#token-lab'); return !!lab && !lab.hidden",
-            "the opened line",
-        )
-        .await?;
-        driver.execute("document.querySelector('[data-clear-limit=entry]').click()", Vec::new()).await?;
+        driver.goto(limited_question(&served.base, ENTRY_CATALOG, true)).await?;
         select_question_kwic(&driver).await?;
         wait_for(
             &driver,
-            "const input = document.querySelector('.line-controls input'); return !!input && !input.parentElement.hidden && input.placeholder !== '' && !document.querySelector('.listing-entry')",
+            "const input = document.querySelector('.line-controls input'); return !!input && !input.parentElement.hidden && input.placeholder === 'Filter all concordance lines' && !document.querySelector('.listing-entry')",
             "the search's lines",
         )
         .await?;
@@ -3065,7 +3132,7 @@ async fn the_page_filter_names_the_lines_it_filters_and_links_an_empty_result_to
         let before = driver
             .execute(&format!("{filter} return r;"), Vec::new()).await?.json().clone();
         let shown = before["placeholder"].as_str().unwrap().to_owned();
-        assert!(shown.starts_with("Filter the ") && shown.ends_with(" lines shown"), "{before}");
+        assert_eq!(shown,"Filter all concordance lines");
         assert_eq!(before["label"], before["placeholder"]);
         driver
             .execute(
@@ -3080,15 +3147,8 @@ async fn the_page_filter_names_the_lines_it_filters_and_links_an_empty_result_to
             "the Frequencies link",
         )
         .await?;
-        let n = shown.trim_start_matches("Filter the ").trim_end_matches(" lines shown");
-        assert!(
-            after["count"].as_str().unwrap().starts_with(&format!("0 of the {n} lines shown · ")),
-            "{after}"
-        );
-        assert!(
-            after["empty"].as_str().unwrap().starts_with(&format!("None of the {n} lines shown contain “犬”.")),
-            "{after}"
-        );
+        assert_eq!(after["count"],"0 matching lines");
+        assert!(after["empty"].as_str().unwrap().starts_with("No concordance lines contain “犬”."),"{after}");
         let link = after["link"].as_str().unwrap();
         let params: std::collections::BTreeMap<String, String> =
             serde_urlencoded::from_str(link.strip_prefix("frequencies#").unwrap()).unwrap();
@@ -5120,6 +5180,7 @@ async fn restoring_a_missing_search_skips_a_loaded_failure() -> WebDriverResult<
         ).await?.json().as_str().unwrap().to_owned();
         driver.goto(address).await?;
         wait_for(&driver, "return window.__probe && document.querySelectorAll('#saved-searches-list li').length === 1 && !document.querySelector('#restore-searches').disabled", "one missing search").await?;
+        observed(&driver, "return document.querySelector('#saved-searches-list').textContent.includes(':=')", json!(false), "saved question shows a label without the catalog").await?;
         driver.find(By::Css("#restore-searches")).await?.click().await?;
         wait_for(&driver, "return __probe.state.current && __probe.state.current.phase !== 'running' && !document.querySelector('#run').hasAttribute('data-running')", "the restore outcome").await?;
         observed(&driver, r#"const reads = performance.getEntriesByType('resource').filter(entry=>entry.name.endsWith('/runs/'+'1'.repeat(32)));
@@ -6226,6 +6287,10 @@ async fn workbench_pages_keep_only_visible_rows_and_inspect_original_ordinals()
         wait_for(&driver,"return document.querySelector('.kwic-row')?.dataset.hitOrdinal === '203' && !document.querySelector('.kwic-row[aria-selected=true]')", "last filter wins").await?;
         driver.execute("document.querySelector('[data-page-next]').click()", vec![]).await?;
         wait_for(&driver,"return document.querySelectorAll('.kwic-row').length === 2 && document.activeElement.dataset.hitOrdinal === '3'", "the filtered last page").await?;
+        observed(&driver, r#"
+          const form = document.querySelector('[data-download-kwic]');
+          return Object.fromEntries(new FormData(form, form.querySelector('button')));
+        "#, json!({"download":"true","descending":"true","q":"犬"}), "the download includes the whole filtered selection in display order").await?;
         assert_no_page_errors(&driver).await
     }.await;
     driver.quit().await?;

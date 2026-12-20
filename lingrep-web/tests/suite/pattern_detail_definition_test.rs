@@ -69,6 +69,7 @@ fn render(definition: Option<PatternDefinitionView>) -> String {
         exact_total_label: "1".into(),
         exact_total: 1,
         retained_count: 1,
+        indexed: false,
         projection: &projection,
         workbench_id: "wb",
         revision: 1,

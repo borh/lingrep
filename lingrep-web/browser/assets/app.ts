@@ -1,3 +1,4 @@
+import { initializePanes } from "./editor-sizing.js";
 import { preferences } from "./preferences.js";
 // Site-wide behavior for lingrep-web pages. Loaded as a module from layout.html;
 // keeping it out of the template lets the CSP forbid inline scripts and lets
@@ -20,13 +21,12 @@ export function matchTotal(counts: readonly string[]) {
     return counts.reduce((total, count) => total + BigInt(count), 0n);
 }
 
-export function runOptionsSummary({ retained, deriveCompounds, documentReach, policyDrops, indexResults, overlaps }: RunOptions, translate: typeof t) {
+export function runOptionsSummary({ retained, deriveCompounds, documentReach, policyDrops, overlaps }: RunOptions, translate: typeof t) {
     return [
-        translate("editor.run_options_retained", { n: retained }),
+        retained === "0" ? translate("editor.all_matches") : translate("editor.run_options_retained", { n: retained }),
         deriveCompounds && translate("editor.derive_compounds"),
         documentReach && translate("editor.document_reach"),
         policyDrops && translate("editor.policy_drops"),
-        indexResults && translate("editor.index_overlaps"),
         overlaps === "keep" && translate("editor.overlaps_keep"),
         overlaps === "longest" && translate("editor.overlaps_longest"),
     ].filter(Boolean).join(" · ");
@@ -89,7 +89,7 @@ export function corpusSwitchOutcome(status: number, payload: unknown): SwitchOut
 export function permalinkRequestBody(pattern: string, corpus?: string, retained?: string, searchScope?: string, runOptions?: RunOptions) {
     const params = new URLSearchParams({ pattern });
     if (corpus) params.set("corpus", corpus);
-    if (retained) params.set("retained", retained);
+    if (retained && retained !== "0") params.set("retained", retained);
     if (runOptions?.deriveCompounds === false) params.set("derive_compounds", "false");
     if (runOptions?.compoundCategory === "source") params.set("compound_category", "source");
     if (runOptions?.documentReach === false) params.set("document_reach", "false");
@@ -102,7 +102,6 @@ export function permalinkRequestBody(pattern: string, corpus?: string, retained?
 function runOptionsOfForm(form: HTMLFormElement | null) {
     return {
         retained: form?.querySelector<HTMLSelectElement>("select[name=retained]")?.value,
-        indexResults: form?.querySelector<HTMLInputElement>("input[name=index_results]")?.checked,
         deriveCompounds: form?.querySelector<HTMLInputElement>("input[name=derive_compounds]")?.checked,
         compoundCategory: form?.querySelector<HTMLSelectElement>("select[name=compound_category]")?.value,
         documentReach: form?.querySelector<HTMLInputElement>("input[name=document_reach]")?.checked,
@@ -696,9 +695,10 @@ if (typeof document !== "undefined") {
             const ws = workspace();
             const toggle = bar();
             if (!ws || !toggle) return;
+            updatePanes?.(collapsed);
             ws.dataset.editorCollapsed = String(collapsed);
             toggle.hidden = !collapsed;
-            if (!collapsed && persist) (ws.querySelector<HTMLElement>(".cm-content") ?? pattern())?.focus();
+            if (!collapsed && persist && !document.activeElement?.closest(".pane-controls")) (ws.querySelector<HTMLElement>(".cm-content") ?? pattern())?.focus();
             toggle.setAttribute("aria-expanded", String(!collapsed));
             if (collapsed) {
                 const preview = toggle.querySelector("[data-editor-preview]");
@@ -709,6 +709,8 @@ if (typeof document !== "undefined") {
             if (persist) preferences.setItem(COLLAPSED_KEY, String(collapsed));
         };
 
+        const bench = workspace()?.closest<HTMLElement>(".workbench");
+        const updatePanes = bench && initializePanes(bench, setCollapsed);
         document.addEventListener("DOMContentLoaded", () => {
             if (workspace()) setCollapsed(preferences.getItem(COLLAPSED_KEY) === "true", { persist: false });
             bar()?.addEventListener("click", () => setCollapsed(false));
@@ -804,6 +806,7 @@ if (typeof document !== "undefined") {
                 if (event.detail.elt !== search) return;
                 pending = false;
                 showResults = !search.hasAttribute("data-live-submitting");
+                if (!showResults) preferred ??= document.querySelector(".pattern-selector[aria-pressed=true]")?.textContent ?? null;
                 posting = true;
                 stopOnArrival = false;
                 const previous = document.getElementById("search-stream");

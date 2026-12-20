@@ -438,7 +438,7 @@ async fn a_retention_above_the_offers_lands_on_the_ceiling() {
     let foreign = lingrep_web::permalink::encode(SEEDED, "default", None, Some(5_000)).unwrap();
     let (_, html) = get_index(store.clone(), &foreign).await;
     assert!(html.contains(r#"<option value="100" selected"#), "{html}");
-    assert!(html.contains(">All up to 100</option>"));
+    assert!(html.contains(">100</option>"));
     let (_, body) = post_permalink(&store, SEEDED, None).await;
     assert!(!body["path"].as_str().unwrap().contains("&r="));
 }

@@ -1,5 +1,13 @@
 <header class="site{% if current_page != "frequencies" && current_page != "compare" %} site-wide{% endif %}">
-    {{ crate::question_assets::site_routes(current_page, frequency_view.clone())|safe }}
+    {{ crate::question_assets::site_routes(current_page)|safe }}
+    {% if current_page == "corpus" %}
+    <div class="pane-controls" role="group" aria-label="Visible panes" data-i18n-aria-label="panes.visible">
+      <label><input type="checkbox" data-pane="editor" checked aria-controls="corpus-editor"><span data-i18n="panes.editor">Editor</span></label>
+      <label><input type="checkbox" data-pane="patterns" checked><span data-i18n="results.patterns">Patterns</span></label>
+      <label><input type="checkbox" data-pane="detail" checked><span data-i18n="panes.detail">Details</span></label>
+      <button type="button" class="link-button" data-pane-reset data-i18n="panes.reset">Reset layout</button>
+    </div>
+    {% endif %}
     <span class="site-tools">
     {% if current_page == "corpus" %}
     <button type="button" class="editor-help-open" data-editor-help-open

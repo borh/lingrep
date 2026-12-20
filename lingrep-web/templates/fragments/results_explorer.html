@@ -51,6 +51,8 @@
   </details>
   {% if !cli_arguments.is_empty() %}<details class="cli-command" data-cli-command><summary data-i18n="results.cli_arguments">Equivalent commands</summary><p><code data-cli-summarize>ling summarize {{ cli_arguments }}{% if policy_drops.is_some() %} --json --policy-drops{% endif %}</code></p><p><code data-cli-matches>ling matches {{ cli_arguments }}</code></p><p data-i18n="results.cli_arguments_context">Save the catalog as query.lx beside the corpus and run the commands there. The commands cover catalog patterns and omit derived compounds.</p></details>{% endif %}
   </div>
+<div class="pane-divider" data-resize="patterns" role="separator" aria-orientation="vertical" tabindex="0"
+     aria-label="Patterns width" data-i18n-aria-label="panes.patterns_width"></div>
   <div class="detail-panel" aria-label="Selected pattern details" data-i18n-aria-label="results.detail_panel">
     {# One tab set over every view of a run, mutually exclusive. Stacked
        disclosures put three catalog-level charts and a two-column

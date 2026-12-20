@@ -283,6 +283,11 @@
         default = 256;
         description = "Maximum number of Analysis tools page sessions retained at once (`--max-active-sessions`).";
       };
+      resultStorageMiB = lib.mkOption {
+        type = lib.types.ints.between 1 4294967295;
+        default = 2048;
+        description = "Shared disk budget in MiB for temporary result and sort indexes (`--result-storage-mib`).";
+      };
       maxRecordBytes = lib.mkOption {
         type = lib.types.ints.positive;
         default = 1024 * 1024;

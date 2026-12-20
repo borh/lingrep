@@ -165,6 +165,8 @@ let
     (toString cfg.settings.maxKwicLinesPerPattern)
     "--max-active-sessions"
     (toString cfg.settings.maxActiveSessions)
+    "--result-storage-mib"
+    (toString cfg.settings.resultStorageMiB)
     "--max-record-bytes"
     (toString cfg.settings.maxRecordBytes)
     "--md-exclude-sections"

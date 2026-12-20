@@ -25,7 +25,7 @@ pub struct SearchForm {
     /// predating the field keeps working unchanged.
     #[serde(default)]
     pub corpus: Option<String>,
-    /// Retained KWIC lines per pattern; defaults to 1,000, clamped to the server ceiling.
+    /// Sample size per pattern. Zero or omission requests the full concordance.
     #[serde(default)]
     pub retained: Option<usize>,
     #[serde(default)]
@@ -127,10 +127,12 @@ pub async fn search(
             RevisionRequest {
                 source: form.pattern.into(),
                 pattern: None,
-                index_results: form.index_results.unwrap_or(false),
+                index_results: form.retained.unwrap_or_default() == 0
+                    || form.index_results.unwrap_or(false),
+                cache_namespace: None,
                 expected_analysis_identity: None,
                 expected_vectors_blake3: None,
-                retained: form.retained,
+                retained: form.retained.filter(|n| *n != 0),
                 run_options: RunOptions {
                     compounds,
                     document_reach: form.document_reach.unwrap_or(false),

@@ -63,7 +63,6 @@ pub struct File {
 #[template(path = "neighbors.html")]
 pub struct NeighborsPage {
     current_page: &'static str,
-    frequency_view: bool,
     pub file: Option<File>,
     pub word: String,
     pub threshold: String,
@@ -76,7 +75,6 @@ pub fn page_routes() -> Router<RequestStore> {
 }
 
 async fn page(State(store): State<RequestStore>, Query(params): Query<Params>) -> Response {
-    let frequency_view = !store.frequency.is_empty();
     let page = store
         .coordinators
         .pattern_task(move || {
@@ -84,7 +82,6 @@ async fn page(State(store): State<RequestStore>, Query(params): Query<Params>) -
                 crate::patterns::word_vectors(),
                 params.word.trim(),
                 params.min.as_deref(),
-                frequency_view,
             )
         })
         .await;
@@ -94,12 +91,7 @@ async fn page(State(store): State<RequestStore>, Query(params): Query<Params>) -
     }
 }
 
-pub fn view(
-    table: Option<&VectorTable>,
-    word: &str,
-    min: Option<&str>,
-    frequency_view: bool,
-) -> NeighborsPage {
+pub fn view(table: Option<&VectorTable>, word: &str, min: Option<&str>) -> NeighborsPage {
     let threshold_text = min.map_or(DEFAULT_THRESHOLD, str::trim);
     let outcome = match (table, SimilarityThreshold::parse(threshold_text)) {
         (None, _) => Outcome::Idle,
@@ -109,7 +101,6 @@ pub fn view(
     };
     NeighborsPage {
         current_page: "neighbors",
-        frequency_view,
         file: table.map(|table| File {
             name: table
                 .path()
@@ -187,7 +178,7 @@ mod tests {
     #[test]
     fn a_word_and_threshold_list_the_values_a_near_test_selects_in_rank_order() {
         let (_directory, table) = table(ROWS);
-        let page = view(Some(&table), "walk", Some("0.6"), false);
+        let page = view(Some(&table), "walk", Some("0.6"));
         let Outcome::Listed {
             test,
             total,
@@ -235,17 +226,17 @@ mod tests {
     fn missing_words_invalid_thresholds_and_unreadable_files_have_distinct_outcomes() {
         let (_directory, table) = table(ROWS);
         assert!(matches!(
-            view(Some(&table), "", None, false).outcome,
+            view(Some(&table), "", None).outcome,
             Outcome::Idle
         ));
         assert!(matches!(
-            view(Some(&table), "swim", Some("0.6"), false).outcome,
+            view(Some(&table), "swim", Some("0.6")).outcome,
             Outcome::NoVector
         ));
         for threshold in ["1.5", "-0.1", "x", "0.1234567"] {
             assert!(
                 matches!(
-                    view(Some(&table), "walk", Some(threshold), false).outcome,
+                    view(Some(&table), "walk", Some(threshold)).outcome,
                     Outcome::InvalidThreshold
                 ),
                 "{threshold}"
@@ -253,10 +244,10 @@ mod tests {
         }
         let (_ragged_directory, ragged) = self::table("walk 1 0\nstroll 1\n");
         assert!(matches!(
-            view(Some(&ragged), "walk", Some("0"), false).outcome,
+            view(Some(&ragged), "walk", Some("0")).outcome,
             Outcome::Unreadable(message) if message.contains("line 2")
         ));
-        let unconfigured = view(None, "walk", Some("0.6"), false).render().unwrap();
+        let unconfigured = view(None, "walk", Some("0.6")).render().unwrap();
         assert!(unconfigured.contains("--vectors PATH"), "{unconfigured}");
         assert!(!unconfigured.contains("neighbors-form"), "{unconfigured}");
     }
@@ -264,8 +255,7 @@ mod tests {
     #[test]
     fn a_negative_similarity_is_listed_at_threshold_zero_only_when_it_rounds_to_zero() {
         let (_directory, table) = table(ROWS);
-        let Outcome::Listed { rows, .. } = view(Some(&table), "walk", Some("0"), false).outcome
-        else {
+        let Outcome::Listed { rows, .. } = view(Some(&table), "walk", Some("0")).outcome else {
             panic!("not listed");
         };
         let values: Vec<&str> = rows.iter().map(|row| row.value.as_str()).collect();

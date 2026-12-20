@@ -21,7 +21,6 @@ use crate::state::RequestStore;
 #[template(path = "compare.html")]
 struct ComparePage {
     current_page: &'static str,
-    frequency_view: bool,
 }
 
 pub fn page_routes() -> Router<RequestStore> {
@@ -32,10 +31,9 @@ pub fn routes() -> Router<RequestStore> {
     Router::new().route("/contrast", get(contrast))
 }
 
-async fn page(State(store): State<RequestStore>) -> Response {
+async fn page() -> Response {
     crate::handlers::render_or_500(ComparePage {
         current_page: "compare",
-        frequency_view: !store.frequency.is_empty(),
     })
 }
 
@@ -94,7 +92,7 @@ async fn contrast(
         offset: params.offset,
         limit: params.limit,
     };
-    let views = Arc::clone(&store.frequency);
+    let views = store.frequency.for_catalog(&params.catalog);
     let (corpus, catalog) = (params.corpus, params.catalog);
     if let Some(reply) = reply_without_scan(&views, &corpus, &catalog, &query.pattern) {
         return Ok(reply);

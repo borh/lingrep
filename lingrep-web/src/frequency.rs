@@ -1,9 +1,9 @@
 //! Binds count tables to served corpora and catalogs, then answers document-metadata queries from those tables.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use lingrep_core::corpus::{Metadata, MetadataScalar, MetadataValue, metadata_from_json};
 use lingrep_core::scope::{DocumentOutcome, ScopeClause, Verdict, document_selector};
@@ -48,6 +48,9 @@ pub struct FrequencyViews {
     dimensions: HashMap<CorpusName, Arc<[Dimension]>>,
     metadata_keys: BTreeSet<String>,
     labels: KeyLabels,
+    recent: Mutex<VecDeque<Arc<Self>>>,
+    temporary: Option<(tempfile::TempDir, lingrep_core::spill::TempReservation)>,
+    metadata_bytes: u64,
 }
 
 /// Queries cap masks at 32 MiB and source strings in returned projections at
@@ -347,6 +350,62 @@ pub enum Outcome {
 }
 
 impl FrequencyViews {
+    // An opaque catalog key grants access to one custom source. Never list
+    // those sources alongside publicly configured catalogs.
+    pub(crate) fn for_catalog(self: &Arc<Self>, catalog: &str) -> Arc<Self> {
+        self.lookup(|pair| pair.catalog == catalog)
+            .unwrap_or_else(|| Arc::clone(self))
+    }
+
+    pub(crate) fn custom_catalog(&self, corpus: &CorpusName, source: &str) -> Option<String> {
+        self.lookup(|pair| &pair.corpus == corpus && pair.source == source)
+            .map(|views| views.pairs[0].catalog.clone())
+    }
+
+    fn recent(&self) -> MutexGuard<'_, VecDeque<Arc<Self>>> {
+        self.recent.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn lookup(&self, matches: impl Fn(&FrequencyPair) -> bool) -> Option<Arc<Self>> {
+        let mut recent = self.recent();
+        let index = recent.iter().position(|views| matches(&views.pairs[0]))?;
+        let found = recent.remove(index)?;
+        recent.push_front(Arc::clone(&found));
+        Some(found)
+    }
+
+    pub(crate) fn evict_idle_table(&self) -> bool {
+        let mut recent = self.recent();
+        let Some(index) = recent
+            .iter()
+            .rposition(|views| Arc::strong_count(views) == 1)
+        else {
+            return false;
+        };
+        let victim = recent.remove(index);
+        drop(recent);
+        drop(victim);
+        true
+    }
+
+    pub(crate) fn metadata_bytes(&self) -> u64 {
+        self.metadata_bytes
+    }
+
+    pub(crate) fn remember(
+        &self,
+        mut views: Self,
+        directory: tempfile::TempDir,
+        storage: lingrep_core::spill::TempReservation,
+    ) {
+        views.pairs[0].command_inputs = None;
+        views.labels = self.labels.clone();
+        views.temporary = Some((directory, storage));
+        let mut recent = self.recent();
+        recent.push_front(Arc::new(views));
+        recent.truncate(4);
+    }
+
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.pairs.is_empty()
@@ -608,6 +667,10 @@ impl FrequencyViews {
                 matcher: Some(matcher),
             });
         }
+        views.metadata_bytes = loaded
+            .values()
+            .map(|documents| documents.budget.used_bytes())
+            .sum();
         Ok(views)
     }
 }
@@ -654,7 +717,9 @@ struct CorpusDocuments {
     dimensions: Arc<[Dimension]>,
 }
 
-async fn load_documents(runtime: &CorpusRuntime) -> Result<CorpusDocuments, String> {
+pub(crate) async fn ready_corpus(
+    runtime: &CorpusRuntime,
+) -> Result<crate::corpus_runtime::ReadyCorpus, String> {
     runtime.start_or_observe().await;
     let mut readiness = runtime.readiness();
     loop {
@@ -670,10 +735,14 @@ async fn load_documents(runtime: &CorpusRuntime) -> Result<CorpusDocuments, Stri
             .await
             .map_err(|_| "the corpus runtime stopped".to_owned())?;
     }
-    let ready = runtime
+    runtime
         .ready()
         .await
-        .ok_or_else(|| "the corpus is no longer ready".to_owned())?;
+        .ok_or_else(|| "the corpus is no longer ready".to_owned())
+}
+
+async fn load_documents(runtime: &CorpusRuntime) -> Result<CorpusDocuments, String> {
+    let ready = ready_corpus(runtime).await?;
     let view = ready
         .provenance()
         .await
@@ -1302,24 +1371,6 @@ impl FrequencyPair {
         }
     }
 
-    /// Whether `offset` is at or past `pattern`'s last entry, read from the
-    /// table's unmasked entry count, so its page is empty under any scope.
-    ///
-    /// # Errors
-    ///
-    /// An offset before the last entry and above [`MAX_QUERY_ITEMS`], which
-    /// would rank that many entries to skip them.
-    fn past_last_entry(&self, pattern: usize, offset: usize) -> Result<bool, QueryError> {
-        let past_end = offset >= self.table.pattern_range(pattern)?.len();
-        if offset > MAX_QUERY_ITEMS && !past_end {
-            return Err(QueryError::ResourceLimit {
-                resource: "offset",
-                limit: MAX_QUERY_ITEMS as u64,
-            });
-        }
-        Ok(past_end)
-    }
-
     /// Answers `query` over `dimensions`, the dimensions of this pair's
     /// corpus.
     ///
@@ -1335,7 +1386,7 @@ impl FrequencyPair {
         cancellation: &CancellationFlag,
     ) -> Result<Outcome, QueryError> {
         let pattern = self.pattern_index(&query.pattern)?;
-        let past_end = self.past_last_entry(pattern, query.offset)?;
+        let past_end = query.offset >= self.table.pattern_range(pattern)?.len();
         let scope =
             match DocumentScope::resolve(dimensions, &query.conditions, query.clause.as_deref()) {
                 Ok(scope) => scope,
@@ -1792,7 +1843,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn contrast_pages_reach_the_offset_limit_and_reject_a_deeper_offset() {
+    fn contrast_pages_across_the_spill_threshold_match_the_full_ranking() {
         let entries = MAX_QUERY_ITEMS + 5;
         let (_directory, pair) = table_pair(
             (0..entries).map(|n| format!("v{n:06}")).collect(),
@@ -1808,7 +1859,7 @@ pub(crate) mod tests {
             };
             pair.contrast(&[], &query, &CancellationFlag::new())
         };
-        for offset in [MAX_QUERY_ITEMS - 8, MAX_QUERY_ITEMS] {
+        for offset in [MAX_QUERY_ITEMS - 8, MAX_QUERY_ITEMS, MAX_QUERY_ITEMS + 1] {
             let Ok(Ok(answer)) = page(offset) else {
                 panic!("contrast page failed");
             };
@@ -1830,17 +1881,10 @@ pub(crate) mod tests {
                     .collect::<Vec<_>>()
             );
         }
-        assert!(matches!(
-            page(MAX_QUERY_ITEMS + 1),
-            Err(QueryError::ResourceLimit {
-                resource: "offset",
-                limit
-            }) if limit == MAX_QUERY_ITEMS as u64
-        ));
     }
 
     #[test]
-    fn a_frequency_offset_inside_the_entries_above_the_limit_is_rejected() {
+    fn frequency_pages_reach_the_last_entry_beyond_the_projection_limit() {
         let entries = MAX_QUERY_ITEMS + 5;
         let (_directory, pair) = table_pair(
             (0..entries).map(|n| format!("v{n:06}")).collect(),
@@ -1854,20 +1898,14 @@ pub(crate) mod tests {
             ..Query::default()
         };
         let never = CancellationFlag::new();
-        let Ok(Outcome::Answer(answer)) = pair.answer(&[], &query(MAX_QUERY_ITEMS), &never) else {
-            panic!("a page at the offset limit is answered");
+        let Ok(Outcome::Answer(answer)) = pair.answer(&[], &query(MAX_QUERY_ITEMS + 1), &never)
+        else {
+            panic!("the last page is reachable");
         };
         assert_eq!(
             answer.rows.iter().map(|row| row.rank).collect::<Vec<_>>(),
-            (MAX_QUERY_ITEMS as u64 + 1..=entries as u64).collect::<Vec<_>>()
+            (MAX_QUERY_ITEMS as u64 + 2..=entries as u64).collect::<Vec<_>>()
         );
-        assert!(matches!(
-            pair.answer(&[], &query(MAX_QUERY_ITEMS + 1), &never),
-            Err(QueryError::ResourceLimit {
-                resource: "offset",
-                limit
-            }) if limit == MAX_QUERY_ITEMS as u64
-        ));
     }
 
     #[test]
@@ -1920,7 +1958,7 @@ pub(crate) mod tests {
                     dimensions,
                     "p",
                     &serde_json::json!({"kind": "surface", "value": "x"}),
-                    &BTreeMap::new(),
+                    &Scope::default(),
                     &raised,
                 )
                 .map(|_| ())
@@ -2100,7 +2138,16 @@ pub(crate) mod tests {
         let cancel = CancellationFlag::new();
         let group = json!({"kind":"surface","value":"x"});
         let profile = pair
-            .profile(&dimensions, "p", &group, &conditions, &cancel)
+            .profile(
+                &dimensions,
+                "p",
+                &group,
+                &Scope {
+                    conditions: conditions.clone(),
+                    clause: None,
+                },
+                &cancel,
+            )
             .expect("profile")
             .expect("supported");
         assert_eq!(

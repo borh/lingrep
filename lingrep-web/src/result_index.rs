@@ -8,6 +8,7 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, S
 use sqlx::{Connection, QueryBuilder, Row, Sqlite, SqliteConnection, SqlitePool};
 use tempfile::TempDir;
 
+use crate::coordinator::IndexReservation;
 use crate::snapshot::{MatchRef, PatternDescriptor, PatternKey};
 #[cfg(test)]
 use lingrep_core::spill::TempBudget;
@@ -15,7 +16,8 @@ use lingrep_core::spill::TempReservation;
 use lingrep_core::token_match::AttributeKey;
 
 pub(crate) const DISK_BUDGET: u64 = 128 * 1024 * 1024;
-pub(crate) const SERVER_DISK_BUDGET: u64 = 2 * 1024 * 1024 * 1024;
+pub(crate) const DEFAULT_STORAGE_MIB: u32 = 2048;
+pub(crate) const SERVER_DISK_BUDGET: u64 = DEFAULT_STORAGE_MIB as u64 * 1024 * 1024;
 const RECORD_BYTES: usize = 1024 * 1024;
 const BUFFER_BYTES: usize = 4 * 1024 * 1024;
 const BUFFER_ROWS: usize = 256;
@@ -25,7 +27,7 @@ const PAGE_BYTES: u64 = 4096;
 #[derive(Debug, thiserror::Error)]
 pub enum ResultIndexError {
     #[error(
-        "Too many results to retain. Narrow the pattern or document conditions and search again."
+        "The server could not store all matches. Counts are partial. Retry after other searches or exports finish, or ask the server operator to check disk space and --result-storage-mib."
     )]
     BudgetExceeded,
     #[error("The server's result storage is full. Try again after other runs or exports finish.")]
@@ -34,6 +36,35 @@ pub enum ResultIndexError {
     Storage(String),
     #[error("The result position is invalid.")]
     InvalidPosition,
+}
+
+async fn set_page_limit(
+    connection: &mut SqliteConnection,
+    reservation: &TempReservation,
+) -> Result<(), sqlx::Error> {
+    let mut limit = QueryBuilder::<Sqlite>::new("PRAGMA max_page_count = ");
+    limit.push((reservation.held_bytes() / PAGE_BYTES).to_string());
+    limit.build().execute(connection).await?;
+    Ok(())
+}
+
+async fn make_room(
+    connection: &mut SqliteConnection,
+    reservation: &mut IndexReservation,
+    additional: u64,
+) -> Result<(), sqlx::Error> {
+    let pages: i64 = sqlx::query_scalar("PRAGMA page_count")
+        .fetch_one(&mut *connection)
+        .await?;
+    let needed = pages as u64 * PAGE_BYTES + additional;
+    let held = reservation.space.held_bytes();
+    if needed > held {
+        reservation.grow_to(needed).await;
+        if reservation.space.held_bytes() > held {
+            set_page_limit(connection, &reservation.space).await?;
+        }
+    }
+    Ok(())
 }
 
 fn retain_database_bytes(
@@ -69,9 +100,9 @@ fn integer(value: u64) -> Result<i64, ResultIndexError> {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResultOccurrence {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub definition: Option<String>,
     pub sequence: u64,
+    pub pattern_ordinal: u64,
     pub document_ordinal: u64,
     pub reference: MatchRef,
     pub document_sentence_ordinal: u64,
@@ -89,6 +120,7 @@ impl ResultOccurrence {
         Self {
             definition: None,
             sequence: 0,
+            pattern_ordinal: 0,
             document_ordinal: document,
             reference,
             document_sentence_ordinal: 0,
@@ -130,44 +162,72 @@ pub struct DocumentPage {
 #[derive(Debug)]
 pub struct ResultIndex {
     pool: SqlitePool,
+    pub(crate) workbench: tokio::sync::Mutex<Option<WorkbenchRanking>>,
     pub(crate) sorted: tokio::sync::Mutex<VecDeque<SortedIndex>>,
     directory: TempDir,
     _reservation: TempReservation,
     publication_attributes: Arc<[AttributeKey]>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum WorkbenchOrder {
+    Match,
+    Left,
+    Right,
+    Section,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Default)]
+#[serde(default)]
+pub(crate) struct WorkbenchQuery {
+    pub download: bool,
+    pub page: Option<usize>,
+    pub size: usize,
+    pub q: String,
+    pub surface: Option<usize>,
+    pub section: Option<String>,
+    pub chained: Option<bool>,
+    pub sort: Option<WorkbenchOrder>,
+    pub descending: bool,
+}
+
+pub(crate) type WorkbenchRanking =
+    Arc<tokio::sync::Mutex<SortedIndex<(PatternKey, WorkbenchQuery)>>>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ConcordanceOrder {
+    Original,
     Left,
     #[serde(rename = "match")]
     Matched,
     Right,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SortScope {
+    pub filter: String,
     pub pattern: PatternKey,
     pub document: Option<u64>,
     pub order: ConcordanceOrder,
 }
 
 #[derive(Debug)]
-pub(crate) struct SortedIndex {
+pub(crate) struct SortedIndex<S = SortScope> {
     connection: SqliteConnection,
     directory: TempDir,
-    reservation: TempReservation,
-    pub scope: SortScope,
-    total: u64,
+    reservation: IndexReservation,
+    pub scope: S,
+    pub(crate) total: u64,
 }
 
-impl SortedIndex {
+impl<S> SortedIndex<S> {
     pub(crate) async fn open(
-        scope: SortScope,
-        reservation: TempReservation,
+        scope: S,
+        reservation: IndexReservation,
     ) -> Result<Self, ResultIndexError> {
-        let directory =
-            tempfile::tempdir().map_err(|error| ResultIndexError::Storage(error.to_string()))?;
+        let directory = ResultIndex::private_directory()?;
         let options = SqliteConnectOptions::new()
             .filename(directory.path().join("sort.sqlite3"))
             .create_if_missing(true)
@@ -179,11 +239,7 @@ impl SortedIndex {
         let mut connection = SqliteConnection::connect_with(&options)
             .await
             .map_err(database)?;
-        let mut limit = QueryBuilder::<Sqlite>::new("PRAGMA max_page_count = ");
-        limit.push((reservation.held_bytes() / PAGE_BYTES).to_string());
-        limit
-            .build()
-            .execute(&mut connection)
+        set_page_limit(&mut connection, &reservation.space)
             .await
             .map_err(database)?;
         sqlx::raw_sql(
@@ -204,6 +260,13 @@ impl SortedIndex {
     }
 
     pub(crate) async fn append(&mut self, rows: &[(u64, Vec<u8>)]) -> Result<(), ResultIndexError> {
+        let bytes = rows
+            .iter()
+            .map(|(_, key)| key.len() as u64 + 32)
+            .sum::<u64>();
+        make_room(&mut self.connection, &mut self.reservation, bytes * 2)
+            .await
+            .map_err(database)?;
         let mut query = QueryBuilder::<Sqlite>::new("INSERT INTO keys (key, sequence) ");
         query.push_values(rows, |mut values, (sequence, key)| {
             values.push_bind(key).push_bind(*sequence as i64);
@@ -219,6 +282,9 @@ impl SortedIndex {
     }
 
     pub(crate) async fn finish(&mut self) -> Result<(), ResultIndexError> {
+        make_room(&mut self.connection, &mut self.reservation, self.total * 24)
+            .await
+            .map_err(database)?;
         sqlx::raw_sql(
             "INSERT INTO ranks (sequence) SELECT sequence FROM keys ORDER BY key, sequence;
              DROP TABLE keys;
@@ -228,7 +294,7 @@ impl SortedIndex {
         .await
         .map_err(database)?;
         retain_database_bytes(
-            &mut self.reservation,
+            &mut self.reservation.space,
             &self.directory.path().join("sort.sqlite3"),
         )
     }
@@ -310,6 +376,26 @@ impl ResultIndex {
     ) -> Result<Vec<ResultOccurrence>, ResultIndexError> {
         self.scan_after(pattern, document, after, SORT_BATCH_ROWS)
             .await
+    }
+
+    pub(crate) async fn at_rank(
+        &self,
+        pattern: PatternKey,
+        start: u64,
+        limit: usize,
+    ) -> Result<Vec<ResultOccurrence>, ResultIndexError> {
+        sqlx::query(
+            "SELECT payload FROM matches WHERE pattern = ? ORDER BY sequence LIMIT ? OFFSET ?",
+        )
+        .bind(pattern.index() as i64)
+        .bind(integer(limit as u64)?)
+        .bind(integer(start)?)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(database)?
+        .into_iter()
+        .map(occurrence)
+        .collect()
     }
 
     pub(crate) async fn scan_after(
@@ -698,7 +784,7 @@ fn result_document(row: sqlx::sqlite::SqliteRow) -> ResultDocument {
 }
 
 fn occurrence(row: sqlx::sqlite::SqliteRow) -> Result<ResultOccurrence, ResultIndexError> {
-    serde_json::from_slice(row.get::<&[u8], _>("payload"))
+    rmp_serde::from_slice(row.get::<&[u8], _>("payload"))
         .map_err(|error| ResultIndexError::Storage(error.to_string()))
 }
 
@@ -715,7 +801,7 @@ struct BufferedRow {
 pub(crate) struct ResultIndexWriter {
     connection: SqliteConnection,
     directory: TempDir,
-    reservation: TempReservation,
+    reservation: IndexReservation,
     runtime: tokio::runtime::Handle,
     sequence: u64,
     buffered: Vec<BufferedRow>,
@@ -726,11 +812,10 @@ pub(crate) struct ResultIndexWriter {
 impl ResultIndexWriter {
     pub(crate) fn open(
         publication_attributes: Arc<[AttributeKey]>,
-        reservation: TempReservation,
+        reservation: IndexReservation,
     ) -> Result<Self, ResultIndexError> {
         let runtime = tokio::runtime::Handle::current();
-        let directory =
-            tempfile::tempdir().map_err(|error| ResultIndexError::Storage(error.to_string()))?;
+        let directory = ResultIndex::private_directory()?;
         let options = SqliteConnectOptions::new()
             .filename(directory.path().join("results.sqlite3"))
             .create_if_missing(true)
@@ -743,9 +828,7 @@ impl ResultIndexWriter {
             .block_on(SqliteConnection::connect_with(&options))
             .map_err(database)?;
         runtime.block_on(async {
-            let mut limit = QueryBuilder::<Sqlite>::new("PRAGMA max_page_count = ");
-            limit.push((reservation.held_bytes() / PAGE_BYTES).to_string());
-            limit.build().execute(&mut connection).await?;
+            set_page_limit(&mut connection, &reservation.space).await?;
             sqlx::raw_sql("CREATE TABLE matches (sequence INTEGER PRIMARY KEY, pattern INTEGER NOT NULL, document INTEGER NOT NULL, sentence INTEGER NOT NULL, payload BLOB NOT NULL); CREATE INDEX match_pattern_order ON matches(pattern, sequence); CREATE INDEX match_document_order ON matches(pattern, document, sequence); CREATE TABLE documents (pattern INTEGER NOT NULL, document INTEGER NOT NULL, first_sequence INTEGER NOT NULL, first_sentence INTEGER NOT NULL, matches INTEGER NOT NULL, PRIMARY KEY(pattern, document)) WITHOUT ROWID; CREATE INDEX document_order ON documents(pattern, first_sequence); BEGIN IMMEDIATE;").execute(&mut connection).await
         }).map_err(database)?;
         Ok(Self {
@@ -769,7 +852,8 @@ impl ResultIndexWriter {
             publication_attributes,
             budget
                 .try_reserve(DISK_BUDGET)
-                .map_err(|_| ResultIndexError::ServerBudgetExceeded)?,
+                .map_err(|_| ResultIndexError::ServerBudgetExceeded)?
+                .into(),
         )
     }
 
@@ -786,7 +870,20 @@ impl ResultIndexWriter {
     ) -> Result<(), ResultIndexError> {
         row.sequence = self.sequence;
         let mut bytes = LimitedBytes(Vec::new());
-        serde_json::to_writer(&mut bytes, &row).map_err(|_| ResultIndexError::BudgetExceeded)?;
+        // Nested graph and interpretation records can omit fields. Keep their names
+        // so an omitted value never shifts the remaining fields in a positional record.
+        if row.reference.interpretations.is_empty()
+            && !row
+                .reference
+                .graph_bindings
+                .iter()
+                .any(|binding| matches!(binding, lingrep_core::fsm::GraphBinding::Document { .. }))
+        {
+            rmp_serde::encode::write(&mut bytes, row)
+        } else {
+            rmp_serde::encode::write_named(&mut bytes, row)
+        }
+        .map_err(|_| ResultIndexError::BudgetExceeded)?;
         if self.buffered.len() >= BUFFER_ROWS || self.buffered_bytes + bytes.0.len() > BUFFER_BYTES
         {
             self.flush()?;
@@ -834,6 +931,13 @@ impl ResultIndexWriter {
             .push(" ON CONFLICT(pattern, document) DO UPDATE SET matches = documents.matches + 1");
         self.runtime
             .block_on(async {
+                let bytes = self.buffered_bytes + 128 * self.buffered.len();
+                make_room(
+                    &mut self.connection,
+                    &mut self.reservation,
+                    (2 * bytes) as u64,
+                )
+                .await?;
                 matches
                     .build()
                     .persistent(false)
@@ -859,15 +963,44 @@ impl ResultIndexWriter {
         self.runtime
             .block_on(self.connection.close())
             .map_err(database)?;
-        let path = self.directory.path().join("results.sqlite3");
-        retain_database_bytes(&mut self.reservation, &path)?;
+        ResultIndex::open(
+            self.directory,
+            self.reservation.space,
+            self.publication_attributes,
+        )
+    }
+}
+
+impl ResultIndex {
+    pub(crate) fn private_directory() -> Result<TempDir, ResultIndexError> {
+        let mut builder = tempfile::Builder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(std::fs::Permissions::from_mode(0o700));
+        }
+        builder
+            .tempdir()
+            .map_err(|error| ResultIndexError::Storage(error.to_string()))
+    }
+
+    pub(crate) fn database_path(&self) -> std::path::PathBuf {
+        self.directory.path().join("results.sqlite3")
+    }
+
+    pub(crate) fn open(
+        directory: TempDir,
+        mut space: TempReservation,
+        publication_attributes: Arc<[AttributeKey]>,
+    ) -> Result<Arc<Self>, ResultIndexError> {
+        let path = directory.path().join("results.sqlite3");
+        retain_database_bytes(&mut space, &path)?;
         let options = SqliteConnectOptions::new()
             .filename(path)
             .read_only(true)
             .pragma("cache_size", "-2048")
             .pragma("query_only", "ON");
-        let pool = self
-            .runtime
+        let pool = tokio::runtime::Handle::current()
             .block_on(
                 SqlitePoolOptions::new()
                     .max_connections(1)
@@ -876,10 +1009,11 @@ impl ResultIndexWriter {
             .map_err(database)?;
         Ok(Arc::new(ResultIndex {
             pool,
+            workbench: Default::default(),
             sorted: tokio::sync::Mutex::new(VecDeque::new()),
-            directory: self.directory,
-            _reservation: self.reservation,
-            publication_attributes: self.publication_attributes,
+            directory,
+            _reservation: space,
+            publication_attributes,
         }))
     }
 }
@@ -1072,7 +1206,11 @@ mod tests {
 
     fn reference(sentence: u64, pattern: usize) -> MatchRef {
         MatchRef {
-            basic_dependency: None,
+            basic_dependency: Some(Box::new(lingrep_core::fsm::BasicDependency {
+                head: 1,
+                dependent: 2,
+                relation: "obj".into(),
+            })),
             sentence_index: sentence,
             span: 2..4,
             pattern_key: PatternKey::new(pattern).unwrap(),
@@ -1131,6 +1269,55 @@ mod tests {
 
     fn test_budget() -> Arc<TempBudget> {
         Arc::new(TempBudget::new(SERVER_DISK_BUDGET))
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config::with_cases(24))]
+        #[test]
+        fn publication_order_survives_paging(
+            choices in proptest::collection::vec(0u8..32, 1..65),
+            size in 1usize..14,
+        ) {
+            use lingrep_core::fsm::{Interpretation, RoleOccurrence};
+            let mut ordinals = [0, 0];
+            let expected: Vec<_> = choices.into_iter().enumerate().map(|(i, bits)| {
+                let pattern = usize::from(bits & 1);
+                let mut hit = reference(i as u64 / 4, pattern);
+                if bits & 2 == 0 { hit.lexical = None; }
+                if bits & 4 == 0 { hit.graph_bindings = Box::default(); }
+                if bits & 8 != 0 {
+                    hit.interpretations = Box::new([Interpretation {
+                        roles: Box::new([RoleOccurrence {role:"object".into(), start:2, end:3, labels: Default::default()}]),
+                        classification: Default::default()
+                    }]);
+                }
+                if bits & 16 != 0 { hit.captures[0].span = 3..4; }
+                let mut row = ResultOccurrence::from_reference(i as u64 / 12,hit);
+                row.sequence = i as u64;
+                row.pattern_ordinal = ordinals[pattern];
+                ordinals[pattern] += 1;
+                row
+            }).collect();
+            tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap().block_on(async {
+                let input = expected.clone();
+                let index = tokio::task::spawn_blocking(move || {
+                    let mut writer = ResultIndexWriter::new(Arc::from([]), &test_budget()).unwrap();
+                    for mut row in input { writer.append_occurrence(&mut row).unwrap(); }
+                    writer.finish().unwrap()
+                }).await.unwrap();
+                for (i, chunk) in expected.chunks(size).enumerate() {
+                    assert_eq!(index.export_page((i*size) as i64-1,size).await.unwrap(),chunk);
+                }
+                for pattern in 0..2 {
+                    let key = PatternKey::new(pattern).unwrap();
+                    let selected:Vec<_> = expected.iter().filter(|r|r.reference.pattern_key==key).cloned().collect();
+                    for (i,chunk) in selected.chunks(size).enumerate() {
+                        assert_eq!(index.at_rank(key,(i*size) as u64,size).await.unwrap(),chunk);
+                    }
+                    assert!(index.at_rank(key,selected.len() as u64,size).await.unwrap().is_empty());
+                }
+            });
+        }
     }
 
     #[tokio::test]
@@ -1256,6 +1443,7 @@ mod tests {
         drop(index);
 
         let scope = SortScope {
+            filter: String::new(),
             pattern: PatternKey::new(0).unwrap(),
             document: None,
             order: ConcordanceOrder::Matched,
@@ -1263,7 +1451,7 @@ mod tests {
         assert!(budget.try_reserve(DISK_BUDGET).is_err());
         drop(reading_export);
         assert_eq!(budget.used_bytes(), 0);
-        let mut sort = SortedIndex::open(scope, budget.try_reserve(DISK_BUDGET).unwrap())
+        let mut sort = SortedIndex::open(scope, budget.try_reserve(DISK_BUDGET).unwrap().into())
             .await
             .unwrap();
         assert_eq!(budget.used_bytes(), DISK_BUDGET);
@@ -1287,13 +1475,17 @@ mod tests {
         .await
         .unwrap();
         let scope = SortScope {
+            filter: String::new(),
             pattern: PatternKey::new(0).unwrap(),
             document: Some(0),
             order: ConcordanceOrder::Matched,
         };
-        let mut ordered = SortedIndex::open(scope, test_budget().try_reserve(DISK_BUDGET).unwrap())
-            .await
-            .unwrap();
+        let mut ordered = SortedIndex::open(
+            scope.clone(),
+            test_budget().try_reserve(DISK_BUDGET).unwrap().into(),
+        )
+        .await
+        .unwrap();
         let mut after = -1;
         loop {
             let rows = index
@@ -1452,7 +1644,14 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn response_limits_and_writer_batch_boundaries_preserve_exact_totals() {
         let index = tokio::task::spawn_blocking(|| {
-            let mut writer = ResultIndexWriter::new(Arc::from([]), &test_budget()).unwrap();
+            let mut writer = ResultIndexWriter::open(
+                Arc::from([]),
+                Arc::new(TempBudget::new(256 * 1024))
+                    .try_reserve(64 * 1024)
+                    .unwrap()
+                    .into(),
+            )
+            .unwrap();
             for sequence in 0..600 {
                 writer.append(sequence, &reference(sequence, 0)).unwrap();
             }
@@ -1461,6 +1660,7 @@ mod tests {
         .await
         .unwrap();
         let p = PatternKey::new(0).unwrap();
+        assert!(index._reservation.held_bytes() > 64 * 1024);
         let page = index.page(p, None, 255, usize::MAX).await.unwrap();
         assert_eq!(page.rows.len(), 344);
         assert_eq!(page.rows.first().unwrap().sequence, 256);
@@ -1491,7 +1691,10 @@ mod tests {
         let path = tokio::task::spawn_blocking(|| {
             let mut writer = ResultIndexWriter::open(
                 Arc::from([]),
-                test_budget().try_reserve(32 * 1024).unwrap(),
+                Arc::new(TempBudget::new(32 * 1024))
+                    .try_reserve(32 * 1024)
+                    .unwrap()
+                    .into(),
             )
             .unwrap();
             let path = writer.directory.path().to_owned();
