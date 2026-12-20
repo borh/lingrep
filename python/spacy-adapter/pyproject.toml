@@ -28,10 +28,10 @@ ginza = [
 electra = ["ja-ginza-electra==5.3.1"]
 bert-large = ["ja-ginza-bert-large==5.3.0"]
 cpu = [
-    # download.pytorch.org publishes the accelerator-suffixed builds for Linux
-    # and Windows only. darwin has a single build, unsuffixed, on PyPI -- so
-    # there the extra names the same torch the default index already serves,
-    # and the `pytorch-cpu` source below is skipped for the same reason.
+    # download.pytorch.org publishes accelerator-suffixed builds for Linux and
+    # Windows only. macOS (darwin) has one unsuffixed build on PyPI, so the
+    # darwin extra selects torch from the default index and skips the
+    # `pytorch-cpu` source below.
     "torch==2.14.1+cpu; sys_platform != 'darwin'",
     "torch==2.14.1; sys_platform == 'darwin'",
 ]

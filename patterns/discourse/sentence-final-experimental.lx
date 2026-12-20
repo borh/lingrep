@@ -24,8 +24,9 @@ end
 # `propositional_end` strips trailing punctuation only; a corpus with
 # parenthesized citations requires a wider `TRAILING_APPARATUS`.
 
-# UniDic assigns `lemma=言う` to the potential 言える, so 言う slots that a
-# potential can reach test `orthbase` against these sets.
+# UniDic assigns `lemma=言う` to the potential 言える, so patterns for 言う
+# slots where a potential can occur test `unidic.orthbase` against `IU` and
+# `IERU`.
 set IU := {言う, いう}.
 set IERU := {言える, いえる}.
 set WAKE := {わけ, 訳}.
@@ -689,11 +690,10 @@ research_classes: ["S1A"]
 group upper_layer := layer in {"S1", "S2", "S3"}.
 
 policy
-  # Keep separate records for intended overlaps such as こと and ことも.
+  # Without `resolve`, overlapping matches (こと, ことも) keep separate records.
   exclude @ている with: @NEG, relation: after, evidence: raw.
   exclude @される with: %aspect, relation: after, evidence: current.
   detach %trailing_copula with: @DA, relation: at_end, evidence: raw.
-  # The distance is measured after sentence-final punctuation is stripped.
   admit all terminal: {within: 5, anchor: propositional_end}.
   admit @という terminal: {exact: true, anchor: propositional_end}.
   require %s0_conditional with: %upper_layer, relation: in_sentence, evidence: current.

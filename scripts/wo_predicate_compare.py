@@ -2,23 +2,23 @@
 """Compare linear, token-dependency, and bunsetsu ヲ格名詞句–述語 attachments over one CoNLL-U corpus.
 
 Reads the match JSONL (``ling matches --json``) of
-``patterns/argument-structure/wo-predicate-dependency.lx`` together with the CoNLL-U file the
-matches came from, and counts distinct (を, predicate) attachments by the arms that found them.
-The existing linear/dependency comparison classifies each を case particle:
+``patterns/argument-structure/wo-predicate-dependency.lx`` together with the source CoNLL-U
+file, and counts distinct (を, predicate) attachments by the arms that found them.
+The linear/dependency comparison classifies each を case particle:
 
-* ``both_same``      — both arms found it and named the same predicate token
-* ``both_differ``    — both found it, different predicate tokens
-* ``dep_only``       — only the dependency arm found it
-* ``linear_only``    — only the linear arm found it
-* ``neither``        — a を case particle no arm attached (the oracle still
+* ``both_same``      — both arms matched the same predicate token
+* ``both_differ``    — both arms matched, with different predicate tokens
+* ``dep_only``       — only the dependency arm matched
+* ``linear_only``    — only the linear arm matched
+* ``neither``        — a を case particle that no arm attached (the oracle still
                        records the parser's head for it)
 
 An independent token-dependency oracle is computed directly from the CoNLL-U columns:
 for every ``を`` with ``xpos`` starting ``助詞-格助詞`` and ``deprel=case``,
-its head is the nominal it marks, and that nominal's head is the predicate.
-The oracle is what any head-sharing query could express, free of lingrep patterns's
-capture and adjacency requirements; ``dep_vs_oracle`` reports how much of it
-the dependency catalog reaches and why it misses (nominal not adjacent to を,
+its head is the nominal that it marks, and that nominal's head is the predicate.
+The oracle is what any head-sharing query could express, free of the pattern
+language's capture and adjacency requirements; ``dep_vs_oracle`` reports how much
+of it the dependency catalog reaches and why it misses (nominal not adjacent to を,
 head not a VERB, relation outside the catalog's set).
 
 Outputs, under ``--out-dir``:
@@ -172,7 +172,7 @@ def sha256(path: Path) -> str:
 
 
 def linear_blocker(s: Sentence, wo: int, head: int) -> str:
-    """Name the first reason the linear rule could not reach the parser's head."""
+    """Return the first reason that the linear rule did not reach the parser's head."""
     if wo == 0 or not (s.xpos[wo - 1].startswith(("名詞", "代名詞", "接尾辞-名詞的"))):
         return "nominal_shape"
     if head < wo:
@@ -337,7 +337,6 @@ def main(argv: list[str] | None = None) -> int:
                 if dh is not None:
                     dep_vs_oracle["same" if dep_head == pred else "different_head"] += 1
                 else:
-                    # Why did the catalog not reach what the oracle expresses?
                     if nominal != i - 1:
                         dep_vs_oracle["miss:nominal_not_adjacent_to_wo"] += 1
                     elif s.upos[nominal] not in {"NOUN", "PROPN", "PRON", "NUM"}:

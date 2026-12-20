@@ -83,7 +83,7 @@ class RunHandshake:
     def verify_implementation(self, revision: str) -> None:
         if self._header["implementation_digest"] != adapter_semantics_digest(revision):
             raise ValueError(
-                "run_header implementation digest does not name adapter semantics "
+                "run_header implementation digest does not match adapter semantics "
                 f"{revision}; use the lingrep release that prepared this analyzer"
             )
 

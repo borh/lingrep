@@ -26,7 +26,7 @@ class BindingsTest(unittest.TestCase):
         self.assertEqual(tok.tokenize("猫が眠る。"), ["猫", "が", "眠る", "。"])
         self.assertEqual(tok.tokenize(""), [])
 
-    def test_sentence_tokens_read_the_attributes_the_sentence_carries(self):
+    def test_sentence_tokens_return_attributes_carried_by_the_sentence(self):
         tok = Tokenizer()
         sentence = tok.analyze("🍣 猫 が眠る。")
         cat = sentence[1]
@@ -50,7 +50,7 @@ class BindingsTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             tok.analyze("猫", attributes=["bogus"])
 
-    def test_objects_describe_themselves(self):
+    def test_objects_format_repr(self):
         tok = Tokenizer()
         sentence = tok.analyze("猫が")
         self.assertEqual(repr(sentence), 'Sentence("猫が", 2 tokens)')
@@ -147,7 +147,7 @@ with ling.search(query, text="猫") as results:
         self.assertEqual(error.exception.returncode, 2)
         self.assertEqual(error.exception.stderr, diagnostic + "\n")
 
-    def test_search_collects_the_warnings_ling_reports(self):
+    def test_search_collects_warnings_reported_by_ling(self):
         with self.assertWarnsRegex(UserWarning, "attribute_unavailable"):
             with Ling().search("[dep.rel=nsubj].", text="猫") as run:
                 self.assertEqual(list(run), [])
@@ -217,7 +217,7 @@ with ling.search(query, text="猫") as results:
         self.assertEqual([hit["span"] for hit in expected], [span(0, 1)])
         for attributes in (["upos"], ["lemma", "upos"], ["upos", "unidic.cform"]):
             self.assertEqual(nouns.find_matches(tok.analyze(text, attributes=attributes)), expected)
-        with self.assertRaisesRegex(ValueError, "lacks attributes the query reads: upos"):
+        with self.assertRaisesRegex(ValueError, "lacks attributes that the query reads: upos"):
             nouns.find_matches(tok.analyze(text, attributes=["lemma"]))
 
     def test_columns_and_batch_search(self):

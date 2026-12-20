@@ -1,16 +1,12 @@
 name: Fuzz Testing
 
 on:
-  # Run on push to main (quick regression)
   push:
     branches: [main]
-  # Run on PRs (quick regression)
   pull_request:
     branches: [main]
-  # Nightly extended fuzzing
   schedule:
-    - cron: '0 2 * * *'  # 2 AM UTC every day
-  # Manual trigger
+    - cron: '0 2 * * *'
   workflow_dispatch:
 
 env:
@@ -18,7 +14,6 @@ env:
   RUST_BACKTRACE: 1
 
 jobs:
-  # Quick regression fuzzing for PRs and pushes
   fuzz-regression:
     name: Fuzz Regression (30s per fuzzer)
     runs-on: ubuntu-latest
@@ -58,7 +53,6 @@ jobs:
           LINGREP_FUZZ_SANITIZER: none
         run: scripts/run_fuzz_smoke.sh
 
-  # Extended fuzzing for nightly builds
   fuzz-nightly:
     name: Fuzz Nightly (10min per fuzzer)
     runs-on: ubuntu-latest
@@ -67,8 +61,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      # AddressSanitizer is enabled with `-Zsanitizer`, which only nightly
-      # accepts, so this lane overrides `rust-toolchain.toml`.
+      # `-Zsanitizer=address` is a nightly-only rustc flag, so this job
+      # overrides `rust-toolchain.toml`.
       - name: Install Rust toolchain
         run: |
           rustup toolchain install nightly --profile minimal

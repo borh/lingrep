@@ -376,7 +376,7 @@ def main():
     parser.add_argument("--record-runs", type=int, default=3, help="sampled runs to merge")
     parser.add_argument("--frequency", type=int, default=1999, help="sampling frequency in Hz")
     parser.add_argument("--call-graph", choices=("fp", "dwarf"), default="fp",
-                        help="unwind with frame pointers (default; needs the profiling build) or DWARF")
+                        help="unwind with frame pointers (default; requires the profiling build) or DWARF")
     parser.add_argument("--stack-bytes", type=int, default=65528,
                         help="user stack bytes copied per sample for DWARF unwinding")
     parser.add_argument("--tokens", type=int, help="workload token count; otherwise use JSON query counters when available")

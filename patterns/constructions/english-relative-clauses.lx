@@ -1,7 +1,7 @@
-# English nominal relatives. Compare the role of a relative word in HEAD
-# with the role of the antecedent in DEPS. The two series can overlap.
-# Absence of a relative word alone cannot identify a zero relative.
-# Restrict both series to nominal antecedents and verbal clause heads.
+# English nominal relative clauses: `overt` patterns record the role of a
+# relative word in `HEAD`, and `enhanced` patterns record the role of the
+# antecedent in `DEPS`. The two series can overlap, and absence of an overt
+# relative word alone does not identify a zero relative.
 
 defaults
   status: "experimental"

@@ -5,10 +5,8 @@
 
 set -euo pipefail
 
-# The checkout this script belongs to, from its own location. `git rev-parse
-# --show-toplevel` would name whichever repository the caller happens to be
-# standing in, so a worktree's copy run from elsewhere would check the wrong
-# tree and report a clean result for a file it never read.
+# Resolve the checkout from BASH_SOURCE[0]; `git rev-parse --show-toplevel`
+# would target the caller's working directory instead of a worktree copy.
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 
 python3 -I - "$repo_root/.cargo/config.toml" <<'PY'

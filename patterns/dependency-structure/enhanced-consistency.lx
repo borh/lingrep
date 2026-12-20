@@ -1,7 +1,7 @@
-# Basic-to-enhanced dependency consistency checks. Because enhanced graphs
-# replace basic endpoints in relative clauses (`ref`) and gapping (empty
-# nodes), missing basic endpoints are paired with those replacement classes
-# rather than treated unconditionally as errors.
+# Consistency checks between basic and enhanced dependencies. Because enhanced
+# graphs replace basic endpoints in relative clauses (`ref`) and gapping
+# (empty nodes), the catalog pairs missing basic endpoints with those
+# replacement classes rather than treating every absence as an error.
 
 defaults
   status: "experimental"

@@ -105,8 +105,8 @@ jobs:
         with:
           ref: ${{ inputs.ref || github.sha }}
 
-      # rustup installs the toolchain `rust-toolchain.toml` names, the same one
-      # the dev shells use, so a newer release cannot change this job's lints.
+      # rustup installs the toolchain pinned in `rust-toolchain.toml`, matching
+      # the dev shells so newer Rust releases do not change lints.
       - name: Install the pinned toolchain
         run: rustup toolchain install
 
@@ -124,8 +124,8 @@ jobs:
       - name: Build
         run: cargo build -p lingrep
 
-      # The runner has Homebrew libraries a user's Mac may not; a link
-      # against one passes every other step here.
+      # The runner has Homebrew libraries that user Macs may lack; linking
+      # against them passes every other step.
       - name: Check the binary loads only system libraries
         run: scripts/check-release-linkage.sh target/debug/ling
 
@@ -155,10 +155,8 @@ jobs:
           python3 scripts/student-scenario.py target/release/ling "$RUNNER_TEMP/scenario" \
             --downloads "$HOME/.cache/student-scenario"
 
-      # Packaging is worth running here because it is the only place the shell
-      # script, `ling manpages` and the notices generator execute on a Mac, and
-      # the release workflow would otherwise discover a macOS-only failure at
-      # publication time.
+      # Exercise `package-release.sh`, `ling manpages`, and third-party notice
+      # generation on macOS before a release tag runs.
       - name: Package and smoke the archive
         env:
           PROFILE_DIR: target/debug

@@ -6,9 +6,8 @@
 # Reads the binary from $PROFILE_DIR (default target/release) and writes
 # dist/ling-<version>-<target>/ together with its .tar.gz and .sha256.
 #
-# The version is taken from the binary itself rather than from a manifest, so an
-# archive can never be named for a version the binary does not report. The
-# workflow that calls this additionally pins it to the git tag.
+# Read the version from the binary rather than a manifest so the archive name
+# matches `ling --version`; the release workflow also checks it against the git tag.
 #
 # No dictionary ships in the archive. The bytes here are code under the
 # repository's MIT license plus generated third-party notices; a dictionary is
@@ -53,8 +52,7 @@ install -m 644 "$repo_root/lingrep-web/labels/soranoha-catalog.json" "$out/share
 "$out/bin/ling" completions zsh > "$out/share/zsh/site-functions/_ling"
 "$out/bin/ling" completions fish > "$out/share/fish/vendor_completions.d/ling.fish"
 
-# `ling manpages` creates the directory it writes into and refuses an existing
-# one, so it is handed a path that does not exist yet.
+# `ling manpages` creates its output directory and rejects an existing path.
 man_stage="$out/man-pages"
 "$out/bin/ling" manpages --output "$man_stage" > /dev/null
 cp "$man_stage"/*.1 "$out/share/man/man1/"
@@ -64,9 +62,6 @@ cp "$repo_root/LICENSE" "$out/LICENSE"
 python3 "$repo_root/scripts/third-party-notices.py" --target "$target" \
     > "$out/THIRD-PARTY-NOTICES.md"
 
-# Everything the packaging step wrote must be non-empty: an empty completion or
-# a man page set that silently wrote nothing fails here rather than in a user's
-# shell.
 for required in \
     "$out/bin/ling" \
     "$out/share/bash-completion/completions/ling" \

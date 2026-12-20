@@ -49,8 +49,7 @@ impl Schema {
         format!("Schema({})", key_list(self.0.keys()))
     }
 
-    /// `fields` pairs each key with whether it holds a string set, in the order
-    /// the adapter lays out a token's values.
+    /// Pairs each key with a string-set flag in the adapter's token-value order.
     #[staticmethod]
     #[pyo3(name = "_from_fields")]
     fn from_fields(fields: Vec<(String, bool)>) -> PyResult<Self> {
@@ -116,7 +115,7 @@ impl Sentence {
         ))
     }
 
-    /// The source text a token covers, for sentences that do not project `surface`.
+    /// Source text covered by token `index` when the sentence does not project `surface`.
     fn source_surface(&self, index: usize) -> Option<&str> {
         let span = self.words.char_span(index)?;
         let offsets = self.byte_offsets.get_or_init(|| {
@@ -189,7 +188,7 @@ impl Sentence {
         Schema(self.schema.clone())
     }
 
-    /// The attributes this sentence carries, a subset of its schema's.
+    /// Attributes carried by this sentence, a subset of its schema.
     #[getter]
     fn attributes(&self) -> Vec<&str> {
         self.projection
@@ -392,16 +391,16 @@ impl Token {
 pub struct CompiledQuery {
     catalog: CompiledCatalog,
     schema: Arc<TokenSchema>,
-    /// Bound to the attributes the query reads and no others.
+    /// Catalog bound only to the attributes that the query reads.
     minimal: Arc<BoundCatalog>,
-    /// The binding for the most recent other projection `find_matches` saw.
+    /// Cached binding for the most recent non-minimal projection passed to `find_matches`.
     recent: Mutex<Option<Arc<BoundCatalog>>>,
     #[pyo3(get)]
     diagnostics: Vec<String>,
 }
 
 impl CompiledQuery {
-    /// Returns the catalog bound to exactly the attributes `projection` lays out.
+    /// Returns the catalog bound to the exact attributes in `projection`, or errors if any queried attribute is missing.
     fn bound_for(&self, projection: &BoundProjection) -> PyResult<Arc<BoundCatalog>> {
         if projection.schema_digest() != self.schema.digest() {
             return Err(invalid("query was compiled for a different token schema"));
@@ -428,7 +427,7 @@ impl CompiledQuery {
                 .cloned()
                 .collect::<Vec<_>>();
             return Err(invalid(format!(
-                "sentence lacks attributes the query reads: {}",
+                "sentence lacks attributes that the query reads: {}",
                 key_list(&missing)
             )));
         }
@@ -524,7 +523,7 @@ impl CompiledQuery {
         Schema(self.schema.clone())
     }
 
-    /// The schema attributes the query reads.
+    /// Schema attributes that the query reads.
     #[getter]
     fn attributes(&self) -> Vec<&str> {
         self.minimal

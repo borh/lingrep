@@ -1,8 +1,7 @@
-# Japanese preverbal argument order. Compare head positions, allowing
-# intervening material. The suffix names the subject particle first in
-# both orders. A particle must be a case dependent of its own nominal.
-# Each subject/object pair is an observation. は marks a comparison group,
-# not a claim about discourse status or a movement derivation.
+# Japanese preverbal argument order by head position. In both orders, the
+# pattern suffix lists the subject particle before the object particle. Each
+# subject-object pair emits one observation; `は` defines a comparison group
+# and does not encode discourse status or movement derivation.
 
 defaults
   status: "experimental"

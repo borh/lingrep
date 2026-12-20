@@ -34,7 +34,7 @@ def _comment(lines: list[str], prefix: str) -> str | None:
 def annotated_conllu(
     executable: str | PathLike[str], corpus: str | PathLike[str], annotations: Iterable[Annotation]
 ) -> Iterator[str]:
-    """Yield CoNLL-U sentences, preserving existing span IDs and appending labels and links."""
+    """Yield CoNLL-U sentences with existing span IDs preserved and labels and links appended."""
     probe = subprocess.check_output([executable, "--json", "tokenize", "--limit", "1", "--corpus", corpus])
     identity = Identity.from_event(json.loads(probe.splitlines()[0])["data"])
     labels: dict[int, list[Annotation]] = {}
@@ -47,7 +47,7 @@ def annotated_conllu(
             labels.setdefault(item.span.sentence, []).append(item)
         else:
             if item.name not in _LAYERS or not isinstance(item.value, str):
-                raise ValueError("a native relation needs a supported layer and string label")
+                raise ValueError("a native relation requires a supported layer and string label")
             links.setdefault(item.span.sentence, []).append(item)
             for endpoint in (item.span, item.target):
                 endpoints.setdefault(endpoint.sentence, {})[endpoint, _LAYERS[item.name]] = -1

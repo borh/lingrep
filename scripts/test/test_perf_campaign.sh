@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 #
 # What is decidable about the campaign orchestrator without spending twenty
-# minutes of measurement: its refusals, its balancing, and the pins that make
-# a measurement legitimate.
+# minutes of measurement: its rejections, its balancing, and the pins that
+# keep a measurement valid.
 
 set -euo pipefail
 
@@ -11,7 +11,7 @@ script="$repo_root/scripts/perf_campaign.sh"
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 
-expect_refusal() {
+expect_rejection() {
     local expected_message=$1
     shift
     local output status
@@ -32,46 +32,45 @@ expect_refusal() {
 }
 
 # A bare invocation prints usage rather than doing something.
-expect_refusal "perf_campaign.sh new" "$script"
+expect_rejection "perf_campaign.sh new" "$script"
 
-expect_refusal "--dir is required" "$script" new --campaign x
-expect_refusal "--baseline REF is required" "$script" new --dir "$scratch/c" --campaign x
-expect_refusal "--corpus ARTIFACT or --input FILE is required" \
+expect_rejection "--dir is required" "$script" new --campaign x
+expect_rejection "--baseline REF is required" "$script" new --dir "$scratch/c" --campaign x
+expect_rejection "--corpus ARTIFACT or --input FILE is required" \
     "$script" new --dir "$scratch/c" --campaign x --baseline HEAD
 
 # Per-catalog prepared artifacts are sealed overrides of a required default.
-# Refuse malformed and ambiguous declarations before building either arm.
+# Reject malformed and ambiguous declarations before building either arm.
 mkdir -p "$scratch/default.lingcorpus" "$scratch/dependency.lingcorpus"
-expect_refusal "--corpus and --input select different workload kinds" \
+expect_rejection "--corpus and --input select different workload kinds" \
     "$script" new --dir "$scratch/both" --campaign x --baseline HEAD \
     --corpus "$scratch/default.lingcorpus" --input "$scratch/input.jsonl"
-expect_refusal "overrides require a default --corpus" \
+expect_rejection "overrides require a default --corpus" \
     "$script" new --dir "$scratch/direct-override" --campaign x --baseline HEAD \
     --input "$scratch/input.jsonl" \
     --catalog-corpus "patterns/dependency-structure/basic-dependencies.lx=$scratch/dependency.lingcorpus"
-expect_refusal "takes CATALOG=ARTIFACT" \
+expect_rejection "takes CATALOG=ARTIFACT" \
     "$script" new --dir "$scratch/malformed" --campaign x --baseline HEAD \
     --corpus "$scratch/default.lingcorpus" --catalog-corpus broken
-expect_refusal "non-empty CATALOG=ARTIFACT" \
+expect_rejection "non-empty CATALOG=ARTIFACT" \
     "$script" new --dir "$scratch/empty-catalog" --campaign x --baseline HEAD \
     --corpus "$scratch/default.lingcorpus" --catalog-corpus "=$scratch/dependency.lingcorpus"
-expect_refusal "names patterns/dependency-structure/basic-dependencies.lx more than once" \
+expect_rejection "names patterns/dependency-structure/basic-dependencies.lx more than once" \
     "$script" new --dir "$scratch/duplicate" --campaign x --baseline HEAD \
     --corpus "$scratch/default.lingcorpus" \
     --catalog-corpus "patterns/dependency-structure/basic-dependencies.lx=$scratch/dependency.lingcorpus" \
     --catalog-corpus "patterns/dependency-structure/basic-dependencies.lx=$scratch/default.lingcorpus"
-expect_refusal "catalog corpus $scratch/missing.lingcorpus does not exist" \
+expect_rejection "catalog corpus $scratch/missing.lingcorpus does not exist" \
     "$script" new --dir "$scratch/missing" --campaign x --baseline HEAD \
     --corpus "$scratch/default.lingcorpus" \
     --catalog-corpus "patterns/dependency-structure/basic-dependencies.lx=$scratch/missing.lingcorpus"
-expect_refusal "default corpus $scratch/no-default.lingcorpus does not exist" \
+expect_rejection "default corpus $scratch/no-default.lingcorpus does not exist" \
     "$script" new --dir "$scratch/missing-default" --campaign x --baseline HEAD \
     --corpus "$scratch/no-default.lingcorpus"
 
 # Explicit CPU affinity requires taskset before either arm is built.
-# Simulated by dropping every PATH entry that supplies taskset -- every one,
-# because `command -v` reports only the first and the refusal must not be
-# satisfied by a later duplicate.
+# Drop every PATH entry that supplies taskset because `command -v` reports only
+# the first and a later duplicate would bypass the rejection.
 path_without_taskset=$(
     while IFS= read -r entry; do
         [ -x "$entry/taskset" ] || printf '%s\n' "$entry"
@@ -79,10 +78,10 @@ path_without_taskset=$(
 )
 [ -z "$(PATH=$path_without_taskset command -v taskset 2>/dev/null)" ] ||
     { echo "test bug: taskset still reachable on the filtered PATH" >&2; exit 1; }
-expect_refusal "--affinity requires taskset" \
+expect_rejection "--affinity requires taskset" \
     env PATH="$path_without_taskset" "$script" new --dir "$scratch/no-taskset" \
     --campaign x --baseline HEAD --corpus "$scratch/default.lingcorpus" --affinity 0-7
-expect_refusal "--digest-affinity requires taskset" \
+expect_rejection "--digest-affinity requires taskset" \
     env PATH="$path_without_taskset" "$script" new --dir "$scratch/no-taskset-digest" \
     --campaign x --baseline HEAD --corpus "$scratch/default.lingcorpus" \
     --affinity '' --digest-affinity 0-3
@@ -90,24 +89,24 @@ expect_refusal "--digest-affinity requires taskset" \
 # A campaign directory is created once. Re-declaring in place is re-declaring
 # after the numbers are in.
 mkdir -p "$scratch/existing"
-expect_refusal "already exists" \
+expect_rejection "already exists" \
     "$script" new --dir "$scratch/existing" --campaign x --baseline HEAD --corpus a.vp
 
-expect_refusal "--dir is required" "$script" run --catalog patterns/discourse/sentence-final-expressions.lx --blocks 3
-expect_refusal "--blocks N or --screen is required" \
+expect_rejection "--dir is required" "$script" run --catalog patterns/discourse/sentence-final-expressions.lx --blocks 3
+expect_rejection "--blocks N or --screen is required" \
     "$script" run --dir "$scratch/nope" --catalog patterns/discourse/sentence-final-expressions.lx
-expect_refusal "is not a campaign directory" \
+expect_rejection "is not a campaign directory" \
     "$script" run --dir "$scratch/nope" --catalog patterns/discourse/sentence-final-expressions.lx --blocks 3
-expect_refusal "--dir is required" "$script" verdict
+expect_rejection "--dir is required" "$script" verdict
 
 mkdir -p "$scratch/legacy"
 touch "$scratch/legacy/campaign.json"
-expect_refusal "campaign has no frozen measurement helper" \
+expect_rejection "campaign has no frozen measurement helper" \
     "$script" run --dir "$scratch/legacy" --catalog patterns/discourse/sentence-final-expressions.lx --blocks 3
 
 cp "$repo_root/scripts/perf_measure.py" "$scratch/legacy/measure.py"
 printf '%s\n' '{}' > "$scratch/legacy/host.json"
-expect_refusal "measurement backend changed" \
+expect_rejection "measurement backend changed" \
     "$script" run --dir "$scratch/legacy" --catalog patterns/discourse/sentence-final-expressions.lx --blocks 3
 
 # Balancing. Always starting with A leaves the first position confounded with
@@ -124,7 +123,7 @@ test "$(block_arms 3)" = "b a a b"
     build_tool() { :; }
     tool=failed_planner
     failed_planner() { return 1; }
-    expect_refusal "planning failed" cmd_suite --dir "$scratch/planning"
+    expect_rejection "planning failed" cmd_suite --dir "$scratch/planning"
     tool=finished_planner
     finished_planner() { return 0; }
     cmd_suite --dir "$scratch/planning"
@@ -166,33 +165,28 @@ test "$(block_arms 3)" = "b a a b"
     test "$(grep -Fxc "$ARM_A" "$scratch/calibration-declare")" = 2
 )
 
-# Pins a legitimate measurement depends on. Each of these silently changes
-# what is being measured if it is dropped.
+# Invariants that a valid measurement depends on. Dropping any of these changes
+# what is measured.
 grep -qF -- '--limit all' "$script"       # a truncated run measures the limit
 grep -qF -- '--progress never' "$script"  # progress writes to the measured process
 grep -qF -- 'taskset -c' "$script"        # the two CCDs have different caches
 grep -qF -- 'CARGO_TARGET_DIR="$tool_target"' "$script"
 
-# The tool is built into its own target directory. Sharing one with the arms
-# would rebuild `ling` on every alternation at `lto = "fat"`, and is how
-# an instrumented binary ends up being measured.
+# Build the tool into its own target directory so Cargo feature unification
+# does not rebuild `ling` with `bench-instrumentation` enabled.
 grep -qF -- 'cargo build --release -p lingrep-perf --features screen' "$script"
 grep -qF -- 'cargo build --release -p lingrep' "$script"
 
-# The shell holds no model of block layout. It once did, and the two models
-# disagreed: a screen at block 0 is two runs and a promoted block is four, so
-# the shell wrote four runs where the recorder counted two and the third was
-# refused as out of sequence. Every position now comes from the planner.
+# Block widths and positions come from `lingrep-perf plan`, not shell arithmetic.
 grep -qF -- 'next_block next_order next_width' "$script"
 grep -qF -- 'plan --campaign' "$script"
 if grep -qE '^\s*(local )?width=[0-9]' "$script"; then
-    echo "the orchestrator must not compute a block width; ask the planner" >&2
+    echo "the orchestrator must not compute a block width; read it from lingrep-perf plan" >&2
     exit 1
 fi
 
-# The shell script does not construct or model the command, for the same reason: every
-# argument comes from the sealed template, not from a flag list in
-# `workload.env`, which the manifest digest does not cover.
+# Arguments come from the sealed manifest template rather than workload.env,
+# which the manifest digest does not cover.
 grep -qF -- 'template --campaign' "$script"
 grep -qF -- 'command_template+=(--corpus "{corpus}")' "$script"
 grep -qF -- '--default-corpus "$corpus"' "$script"

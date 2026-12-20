@@ -21,8 +21,8 @@
 # does the same matching and publication without that cost, so a change to the
 # read or match path is not diluted by output the change never touches.
 #
-# `suite` runs every catalog to the coverage its tier requires, which is what
-# `lingrep-perf plan --outstanding` says. Drive one catalog by hand with:
+# `suite` runs every catalog to the coverage that its tier requires, as
+# reported by `lingrep-perf plan --outstanding`. Drive one catalog by hand with:
 #
 #   scripts/perf_campaign.sh run --dir CAMPAIGN --catalog patterns/argument-structure/double-wo.lx --blocks 8
 #
@@ -31,22 +31,15 @@
 
 set -euo pipefail
 
-# The checkout this script belongs to, from its own location rather than from
-# `git rev-parse --show-toplevel`. The two differ exactly when it matters: run
-# a worktree's copy from anywhere else and `--show-toplevel` names the *other*
-# repository, so the arms would be built from one tree and measured against
-# another tree's catalogs.
+# Resolve the checkout from BASH_SOURCE[0]; `git rev-parse --show-toplevel`
+# would target the caller's working directory instead of a worktree copy.
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 
-# Resolve every relative campaign and catalog path from the repository root.
 cd "$repo_root"
 
-# `lingrep-perf --features screen` links `lingrep-core` with `bench-instrumentation`, and
-# Cargo unifies features across one build. Sharing a target directory with the
-# arms would therefore rebuild `ling` on every alternation — at
-# `lto = "fat"`, minutes each way — and is the kind of setup that produces an
-# instrumented binary nobody meant to measure. A separate directory removes the
-# question entirely.
+# Isolate `lingrep-perf --features screen` from the arm target directory: Cargo
+# unifies `lingrep-core/bench-instrumentation` across shared builds and would
+# rebuild `ling` with instrumentation enabled.
 tool_target="$repo_root/target/perf-tool"
 tool="$tool_target/release/lingrep-perf"
 
@@ -72,15 +65,8 @@ find_time_bin() {
     printf '%s\n' "$candidate"
 }
 
-# ABBA on even blocks, BAAB on odd. Alternating matters: always starting with
-# A leaves the first position confounded with the arm, which is the one thing
-# balancing exists to remove.
-# The CPUs `--affinity` leaves free, when that is answerable.
-#
-# Only the simple `low-high` form starting at 0, which is what a campaign on
-# this box uses: `0-7` is CCD0 with its V-Cache, and the complement is CCD1.
-# Anything else prints nothing rather than guessing, because pinning the hasher
-# *onto* the measured cores is worse than not pinning it at all.
+# Print the CPU range outside a `0-N` `--affinity` mask, or nothing for other
+# forms so the output hasher is never pinned onto measured cores.
 complement_affinity() {
     local affinity=$1 total
     total=$(nproc --all)
@@ -91,6 +77,7 @@ complement_affinity() {
     fi
 }
 
+# Alternate ABBA and BAAB across blocks so arm order is balanced across positions.
 block_arms() {
     local block=$1
     if [ $((block % 2)) -eq 0 ]; then
@@ -100,13 +87,8 @@ block_arms() {
     fi
 }
 
-# --------------------------------------------------------------------- new
-
-# Content addressing is the point: thirteen frozen binaries at mutable paths,
-# indistinguishable from each other, is one of the failure modes this tooling
-# exists to prevent. The digest comes from `lingrep-perf`, which is also what
-# rehashes the arm before every run, so a frozen arm's name and its recorded
-# identity cannot disagree.
+# Copy a built binary to a content-addressed path named by `lingrep-perf digest`
+# so the frozen filename matches the digest that `record` verifies on each run.
 freeze_arm() {
     local source_binary=$1 arms_dir=$2
     local digest frozen
@@ -143,29 +125,19 @@ cmd_new() {
             --calibration-wall-tolerance-pct=*)
                 calibration=1; declare_args+=("$1"); shift ;;
             --corpus) corpus=$2; shift 2 ;;
-            # Override the default prepared artifact for one catalog. The
-            # mapping is repeatable and reaches the sealed manifest; `run`
-            # asks Rust to resolve both holes and never carries this map in
-            # mutable shell state.
+            # Repeatable CATALOG=ARTIFACT override sealed into the manifest and
+            # resolved by `lingrep-perf`.
             --catalog-corpus) catalog_corpora+=("$2"); shift 2 ;;
             --input) input=$2; shift 2 ;;
             --affinity) affinity=$2; shift 2 ;;
             --workers) workers=$2; shift 2 ;;
-            # `record` verifies each run's arguments against the template
-            # saved by `new`.
             --target-flag) target_flags+=("$2"); shift 2 ;;
-            # Which `ling` subcommand every run executes: `matches`
-            # (default) or `summarize`. Sealed into the command template, so
-            # two campaigns measuring different commands cannot share a digest.
+            # Subcommand sealed into the command template (`matches` or `summarize`).
             --template) template=$2; shift 2 ;;
-            # Hash the output as it streams when a full result file would
-            # exceed the available disk space.
+            # Hash output as it streams instead of writing a temporary output file.
             --stream-output) stream_output=1; shift ;;
-            # Where the hasher runs. Defaults to the complement of --affinity
-            # when that is a simple `low-high` range starting at 0, so the
-            # consumer sits off the measured cores. Pinning does not remove
-            # memory-bandwidth or shared-I/O coupling, which is what the
-            # calibration measures rather than assumes.
+            # CPU mask for the streaming output hasher; defaults to the
+            # complement of `0-N` `--affinity` so the consumer stays off measured cores.
             --digest-affinity) digest_affinity=$2; shift 2 ;;
             *) declare_args+=("$1"); shift ;;
         esac
@@ -189,11 +161,8 @@ cmd_new() {
         die "--catalog-corpus overrides require a default --corpus ARTIFACT"
     fi
 
-    # Validate the map before either release build. A malformed or duplicate
-    # catalog entry is a declaration error, not a reason to spend minutes
-    # compiling two arms. Artifact contents are authenticated below with the
-    # candidate arm; this cheap check only establishes that every named path
-    # exists and every catalog has one unambiguous override.
+    # Validate catalog overrides before building arms; artifact contents are
+    # verified below once the candidate arm is built.
     local -A corpus_for_catalog=()
     local entry catalog_path artifact_path
     for entry in "${catalog_corpora[@]}"; do
@@ -231,8 +200,8 @@ cmd_new() {
     python3 "$dir/measure.py" host > "$dir/host.json"
     cp "$(find_time_bin)" "$dir/gnu-time"
 
-    # Arm B first, from the working tree, because that is the change under
-    # test and its build failing is the common case.
+    # Build arm B (working tree) first so compile errors fail before creating
+    # the baseline worktree.
     echo "perf_campaign: building the candidate arm from the working tree" >&2
     (cd "$repo_root" && cargo build --release -p lingrep --quiet)
     local candidate_source="$repo_root/target/release/ling"
@@ -263,15 +232,12 @@ cmd_new() {
         trap - EXIT
     fi
 
-    # The workload's identity, established once and sealed into the manifest.
-    # A path is not an identity: a different valid artifact moved into place
-    # between arms would otherwise pass every check.
+    # Verify and seal workload identities into the manifest rather than relying
+    # on mutable paths.
     local -a workload_flags=()
     if [ -n "$corpus" ]; then
-        # Full component hashing paid once, here, where the cost is
-        # affordable. Per run, `record` rereads the artifact's own recorded
-        # identity — component digests, dictionary, token schema, inventory —
-        # which costs a manifest parse and no hashing.
+        # Verify full component digests once at declare time; `record` re-reads
+        # the artifact manifest per run.
         local -A verified_corpora=()
         local candidate_corpus
         local -a corpora_in_authored_order=("$corpus")
@@ -309,28 +275,8 @@ STREAM_OUTPUT=$stream_output
 DIGEST_AFFINITY=$digest_affinity
 ENV
 
-    # The command itself, sealed into the manifest rather than reassembled at
-    # `run` time. `{catalog}` is always a hole; a prepared command also carries
-    # `{corpus}`, resolved from the default plus the catalog-specific overrides
-    # sealed in the manifest. A flag list in `workload.env` would be a mutable
-    # file the digest does not cover, so two campaigns measuring different
-    # things could carry the same seal.
-    #
-    # `--template` picks the subcommand. `matches` is the default and is what
-    # an end-to-end record-emitting run costs; `summarize` runs the same
-    # matching and publication and aggregates instead of serializing every
-    # record, so it isolates a change to the read or match path from the price
-    # of writing the results out.
-    #
-    # That difference is large enough to change a verdict. On the decode
-    # owner-cursor campaign `sfe` reads 0.7388 under `matches --json`, which
-    # writes 2.49 GB the change does not touch, and 0.401 under `summarize`.
-    # Both are correct measurements of different commands; picking the wrong
-    # one measures the serializer.
-    #
-    # Both emit `lingrep.query/v2`, so output parity is the same check
-    # either way — `summarize --json` carries `run_id` and `elapsed_millis`
-    # and nothing else that varies per run.
+    # Seal the command template with `{catalog}` (and `{corpus}` for prepared
+    # workloads) into the manifest so `run` cannot drift from the declared command.
     local -a command_template=("$template" --patterns "{catalog}")
     if [ -n "$corpus" ]; then
         command_template+=(--corpus "{corpus}")
@@ -340,8 +286,7 @@ ENV
     command_template+=(
         ${target_flags[@]+"${target_flags[@]}"}
     )
-    # `--limit` is a `matches` flag; `summarize` aggregates everything it
-    # matches and has no such control.
+    # `--limit` applies only to `matches`; `summarize` aggregates all matches.
     if [ "$template" = matches ]; then
         command_template+=(--limit all)
     fi
@@ -349,8 +294,8 @@ ENV
         --json
         --progress never
     )
-    # An `if`, not `[ … ] && …`: under `set -e` the short form makes a campaign
-    # that declares no worker count exit 1 here, before it declares anything.
+    # Guard with `if` rather than `[ ... ] && ...` so `set -e` does not exit
+    # when `workers` is empty.
     if [ -n "$workers" ]; then
         command_template+=(--workers "$workers")
     fi
@@ -363,9 +308,7 @@ ENV
         fi
     fi
 
-    # Sealed as a number as well as a literal in the template: occupancy is
-    # `user / (wall x workers)`, and the arithmetic needs the count rather
-    # than the two argv words that carry it.
+    # Seal the worker count numerically for occupancy (`user / (wall * workers)`).
     local -a workers_flag=()
     if [ -n "$workers" ]; then
         workers_flag=(--workers "$workers")
@@ -387,14 +330,7 @@ ENV
     echo "perf_campaign: declared. Next: $0 run --dir $dir --catalog <path> --blocks N" >&2
 }
 
-# --------------------------------------------------------------------- run
-
-# Run the whole suite to the coverage its tier requires.
-#
-# The tier rules are the coverage table, and `lingrep-perf plan` is where they
-# live. An operator holding twelve catalogs and three coverage rules in their
-# head is an operator who measures four and publishes a short campaign, which
-# is exactly what the 2026-08-18 assertion-frontier report did.
+# Run all outstanding catalogs reported by `lingrep-perf plan --outstanding`.
 cmd_suite() {
     local dir=""
     while [ $# -gt 0 ]; do
@@ -407,15 +343,8 @@ cmd_suite() {
     [ -f "$dir/campaign.json" ] || die "$dir is not a campaign directory; run new first"
     build_tool
 
-    # Looped, because escalation is discovered rather than known in advance:
-    # a catalog that reaches its tier minimum may then adjudicate to
-    # `unresolved-guardrail`, and the next rung only becomes owed once that is
-    # true. One pass would stop at minimum coverage and leave the advertised
-    # 3 -> 8 -> 20 escalation to be driven by hand.
-    #
-    # It terminates because every pass either records runs or reports nothing
-    # outstanding, and the ladder is finite. The bound is a backstop against a
-    # planning bug, not a real limit.
+    # Loop because completing a catalog can trigger tier escalation on the next
+    # plan pass; 20 passes is an upper bound against non-termination.
     local pass=0
     while [ "$pass" -lt 20 ]; do
         local plan
@@ -489,15 +418,8 @@ PYRIG
 
     [ -n "${LINGREP_DICTIONARY_PATH:-}" ] || die "LINGREP_DICTIONARY_PATH is unset; run inside \`nix develop\`"
 
-    # The command comes from the seal, once per catalog. Reassembling it here
-    # would be a second copy of the command that can drift from the manifest,
-    # which is the whole failure the seal exists to prevent — and `record`
-    # would then refuse every run rather than the drift being visible here.
-    #
-    # Nothing about the workload is passed: a prepared artifact's identity is
-    # reread by `record` from the artifact's own manifest before every run,
-    # and a `File` entry is rehashed there too. Naming it again would claim
-    # one identity in two places.
+    # Resolve the sealed command from the manifest; `record` verifies each run
+    # against it and re-reads workload identities.
     local sealed_command
     sealed_command=$("$tool" template --campaign "$dir/campaign.json" --catalog "$catalog") ||
         die "$dir seals no command for $catalog; it was declared before the command was sealed \
@@ -505,11 +427,8 @@ and its runs cannot be reproduced from it"
     [ -n "$sealed_command" ] || die "the sealed command for $catalog is empty"
     mapfile -t CAMPAIGN_ARGV <<< "$sealed_command"
 
-    # Every question about layout is the planner's. The screen at block 0 is
-    # two runs and a promoted block is four; duplicating that arithmetic here
-    # is how promotion came to be impossible to finish — the shell wrote four
-    # runs while the recorder counted two, and the third was refused as out of
-    # sequence.
+    # Read block widths and positions from `lingrep-perf plan` (2 runs for a
+    # screen block, 4 for a promoted block).
     local plan_row kind required complete partial next_block next_order next_width
     local guard=0 warmed=0
     while true; do
@@ -519,16 +438,14 @@ and its runs cannot be reproduced from it"
         [ -n "$plan_row" ] || die "$catalog is not in this campaign's suite"
         IFS=$'\t' read -r _ kind required complete partial next_block next_order next_width _ \
             <<< "$plan_row"
-        # A stale tool binary emitting a narrower row would otherwise be read
-        # as garbage positions and produce nonsense arithmetic rather than an
-        # error. Found exactly that way.
+        # Reject rows without 9 tab-separated fields so a stale `lingrep-perf`
+        # binary fails immediately.
         [ "$(awk -F'\t' '{print NF}' <<< "$plan_row")" -eq 9 ] ||
             die "the plan row for $catalog has $(awk -F'\t' '{print NF}' <<< "$plan_row") \
 fields, not 9; the lingrep-perf build in $tool_target is stale"
 
-        # `--blocks N` and `--screen` are what the caller asked for; the plan
-        # says what the campaign owes. Take the larger, so a caller can
-        # escalate ahead of the verdict but never below the tier minimum.
+        # Take the larger of the tier minimum from `plan` and the caller's
+        # `--blocks` so a caller can escalate but not drop below the tier minimum.
         local wanted=$required
         if [ "$screen" -eq 0 ] && [ -n "$blocks" ] && [ "$blocks" -gt "$wanted" ]; then
             wanted=$blocks
@@ -616,9 +533,7 @@ run_one() {
     trap 'stop_measurement 143' TERM
     trap 'stop_measurement 129' HUP
 
-    # Exactly what the manifest seals, read once by the caller. `record`
-    # reconstructs it independently and refuses a mismatch, so a wrapper that
-    # mangles this is caught rather than measured.
+    # Must match the manifest template verified independently by `record`.
     local -a argv=("${CAMPAIGN_ARGV[@]}")
 
     local -a pin=()
@@ -629,9 +544,8 @@ run_one() {
     local ok=1
     local -a output_flag=()
     if [ "${STREAM_OUTPUT:-0}" -eq 1 ]; then
-        # Fresh per run, and read only once both statuses are zero: a stale
-        # digest from an earlier run recorded against this one would make the
-        # two arms compare equal on output they never produced.
+        # Write each run's digest to a fresh temporary file so a failed run
+        # cannot reuse a prior digest.
         local digest_file
         digest_file=$(mktemp "$CAMPAIGN_RUN_TMP/digest.XXXXXX")
         local -a digest_flags=(--digest-tool "$tool")
@@ -648,10 +562,8 @@ run_one() {
         if [ "$ok" -eq 1 ]; then
             output_flag=(--output-digest "$(cat "$digest_file")")
         else
-            # Never the digest of a failed run. `record --failed` needs some
-            # output identity and this one is not evidence of anything, so it
-            # is named as the placeholder it is; the observation is refused at
-            # adjudication regardless.
+            # Placeholder digest for `record --failed`; adjudication rejects
+            # failed observations.
             output_flag=(--output-digest "blake3:$(printf '0%.0s' {1..64})")
         fi
         rm -f "$digest_file"
@@ -695,10 +607,8 @@ PYMETA
     [ -n "$mode" ] && extra+=(--mode "$mode")
     [ -n "$WORKERS" ] && extra+=(--workers "$WORKERS")
 
-    # The dictionary is not rehashed. It lives in the Nix store, whose paths
-    # are already content-addressed, so the allowlisted environment entry is
-    # its identity — and hashing hundreds of megabytes before every run would
-    # cost more than the measurement it protects.
+    # Identify the dictionary by its Nix store path via `--env` instead of
+    # rehashing it per run.
     local recorded=0
     "$tool" record \
         --campaign "$dir/campaign.json" \
@@ -712,9 +622,6 @@ PYMETA
         -- "${argv[@]}" || recorded=1
 
     if [ "$ok" -eq 0 ]; then
-        # Kept, and pointed at. A campaign whose runs failed is undiagnosable
-        # if the reason was discarded, and this is where a harness path bug
-        # shows up — the one that silently produced 0.00s rows.
         local kept="$dir/failed"
         mkdir -p "$kept"
         cp "$errors" "$kept/$(basename "$catalog")-block$block-order$order.stderr"
@@ -723,17 +630,13 @@ PYMETA
     fi
     rm -rf -- "$CAMPAIGN_RUN_TMP"
     CAMPAIGN_RUN_TMP=""
-    # `set -e` does not apply inside a function invoked as an `if` condition,
-    # so a refused `record` would otherwise be swallowed and the block
-    # reported complete. It refuses precisely when the run must not be
-    # counted, which makes silence the worst possible handling.
+    # Bash disables `set -e` inside an `if` condition, so return non-zero
+    # explicitly when `record` fails.
     if [ "$recorded" -ne 0 ]; then
         return 1
     fi
     return "$((1 - ok))"
 }
-
-# ----------------------------------------------------------------- verdict
 
 cmd_plan() {
     local dir=""
@@ -763,8 +666,7 @@ cmd_verdict() {
     "$tool" adjudicate --campaign "$dir/campaign.json"
 }
 
-# Sourced by the self-test, which checks the pieces that are decidable without
-# spending twenty minutes of measurement.
+# Allow sourcing by tests without dispatching subcommands.
 if [ "${PERF_CAMPAIGN_LIB_ONLY:-}" = "1" ]; then
     return 0
 fi

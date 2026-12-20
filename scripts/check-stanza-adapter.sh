@@ -11,12 +11,8 @@ export PYTHONPYCACHEPREFIX=$python_cache
 
 uv lock --project "$project" --check
 
-# stanza depends on torch directly, so there is no torch-free environment to
-# run these in and the no-extra resolution picks a variant on its own -- it
-# chose +rocm7.2, which installs on linux/x86_64 and has no wheel anywhere
-# else. Naming the extra makes the choice the script's rather than a
-# resolver tiebreak, and these checks are model-free: which torch is present
-# is exactly what they do not test.
+# stanza depends on torch directly, so `--extra cpu` pins the CPU wheel across
+# platforms instead of relying on uv's extra-free resolver tiebreak.
 run_model_free_checks() {
     uv run --project "$project" --frozen --extra cpu python -m compileall -q \
         "$project/src" "$repo_root/python/adapter-protocol/src" "$project/tests" "$project/tools"
@@ -32,10 +28,6 @@ case "$mode" in
     run_model_free_checks
     ;;
   full)
-    # The model-free unittest run that stood here is gone with the base
-    # environment it distinguished: it re-ran the same discovery under the cpu
-    # extra, which is now what run_model_free_checks itself uses. Same command,
-    # same interpreter, immediately after -- coverage is unchanged.
     run_model_free_checks
 
     model_stage=$(mktemp -d)

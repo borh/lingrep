@@ -230,7 +230,7 @@ class BundleTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "alignment policy"):
                     load_profile(root)
 
-    def test_prepare_rejects_packages_that_omit_the_mwt_stanza_loads(self) -> None:
+    def test_prepare_rejects_packages_that_omit_mwt_loaded_by_stanza(self) -> None:
         for packages in (
             {"tokenize": "gsd"},
             {"tokenize": "gsd", "pos": "gsd_nocharlm", "lemma": "gsd_nocharlm"},

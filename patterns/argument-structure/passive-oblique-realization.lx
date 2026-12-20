@@ -1,9 +1,9 @@
 # Oblique-candidate realization on passively marked verbal predicates.
-# A predicate with several nominal `obl`/`obl:agent` dependents publishes one
-# record per candidate; a predicate with none publishes its head once. The
-# three passive-evidence arms (`Voice=Pass`, `aux:pass`, Japanese `aux`
-# `れる`/`られる`) are mutually exclusive so a predicate carrying several
-# markers is counted once.
+# The catalog publishes one record per nominal `obl` or `obl:agent` dependent
+# on a predicate, and publishes the predicate head once when none is present.
+# The three passive-evidence arms (`Voice=Pass`, `aux:pass`, Japanese `aux`
+# `れる`/`られる`) are mutually exclusive so a predicate with multiple markers
+# is counted once.
 
 defaults
   status: "experimental"

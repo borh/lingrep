@@ -76,7 +76,7 @@ class AdapterTest(unittest.TestCase):
             kytea_sentence("猫/ネコ", True)
         self.assertEqual(kytea_sentence(r"\  猫", False)[0][0], {"text": " "})
 
-    def test_knp_keeps_layers_separate_and_does_not_guess_heads(self):
+    def test_knp_keeps_layers_separate_and_leaves_unmarked_heads_none(self):
         records = list(
             knp_records(
                 io.BytesIO(

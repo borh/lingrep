@@ -12,7 +12,8 @@ with each side's analysis of the role words.
 
 The two files must hold the same `sent_id` values, each once, and the same
 ID, FORM and UPOS sequence in every sentence. Every stream must be a complete,
-unsampled run over its side's file. Anything else exits with status 2.
+unsampled run over its side's file. The script exits with status 2 for any
+other input.
 """
 
 from __future__ import annotations
@@ -130,7 +131,7 @@ def unit(record: dict[str, Any], compared: list[str], label: str) -> tuple[str, 
 
 def analysis(conllu: dict[str, Any], sent_id: str, record: dict[str, Any] | None,
              compared: list[str], positions: tuple[str, ...]) -> str:
-    """Format matched roles, falling back to compared roles when there is no record."""
+    """Format matched roles, or the compared roles when `record` is `None`."""
     words = conllu["sentences"][conllu["by_id"][sent_id]]["words"]
     if record is None:
         named = [(int(position), role) for role, position in zip(compared, positions)
@@ -145,8 +146,8 @@ def analysis(conllu: dict[str, Any], sent_id: str, record: dict[str, Any] | None
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--a-conllu", required=True, help="the CoNLL-U file the A run read")
-    parser.add_argument("--b-conllu", required=True, help="the CoNLL-U file the B runs read")
+    parser.add_argument("--a-conllu", required=True, help="the CoNLL-U file that the A run read")
+    parser.add_argument("--b-conllu", required=True, help="the CoNLL-U file that the B runs read")
     parser.add_argument("--a", required=True, help="`ling --json matches --evidence` stream over A")
     parser.add_argument("--b", required=True, action="append",
                         help="stream over B; repeat to pool several patterns' records")

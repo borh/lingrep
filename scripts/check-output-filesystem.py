@@ -5,7 +5,7 @@ Usage: check-output-filesystem.py OUTPUT_DIR LING
 
 OUTPUT_DIR must be a new or empty directory on the filesystem under test. ling
 finds its dictionary through --dict-path's usual fallbacks: LINGREP_DICTIONARY_PATH
-or the dictionary `ling dictionary install` installed.
+or the dictionary installed by `ling dictionary install`.
 """
 
 import ctypes
@@ -29,7 +29,7 @@ TEXT = "猫の名前はまだない。\n犬が庭の中を走る。\n"
 PATTERN = "particle := [text=の].\n"
 SYMLINK_ERROR = "cannot create symbolic links in"
 DESTINATION_EXISTS = "the destination already exists and was left unchanged"
-# The errno values lingrep_corpus::fs_capability::Capability::unsupported_by
+# The errno values that lingrep_corpus::fs_capability::Capability::unsupported_by
 # treats as missing support. ENOTSUP and EOPNOTSUPP are one value on Linux.
 UNSUPPORTED = {
     "rename_noreplace": {errno.ENOSYS, errno.EINVAL, errno.EOPNOTSUPP, errno.ENOTSUP},
@@ -91,7 +91,7 @@ def sqlite_wal(path, exclusive):
 
 
 def probe(directory):
-    """Print and return what the filesystem returns for each operation ling's fallbacks
+    """Print and return what the filesystem returns for each operation that ling's fallbacks
     depend on: None for success, the errno for an OS error, or a message."""
     directory.mkdir()
     (directory / "target").touch()

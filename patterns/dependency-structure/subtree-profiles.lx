@@ -1,7 +1,7 @@
-# Three-node UD basic-dependency subtree profiles (`dep.head`, `dep.rel`),
-# after Krsnik & Dobrovoljc 2025: `two_dependents` (one head with two
-# dependents across all three surface placements of the head) and
-# `dependency_chain` (a directed head -> middle -> leaf chain).
+# Three-node subtree profiles over UD basic dependencies (`dep.head`,
+# `dep.rel`), after Krsnik & Dobrovoljc 2025: `two_dependents` (one head with
+# two dependents across all three surface placements of the head) and
+# `dependency_chain` (a directed `head -> middle -> leaf` chain).
 
 defaults
   status: "experimental"

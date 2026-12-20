@@ -19,8 +19,8 @@ end
 
 # Distinctive collexeme analysis (Gries & Stefanowitsch 2004): competing
 # constructions over one slot, tagged by `alternation:` and `member:`.
-# UniDic makes 読める one token with `lemma=読む`, and 食べられる has the same
-# token shape as the passive, so no potential family is included.
+# UniDic tokenizes 読める as one token with `lemma=読む`, and 食べられる has the
+# same token shape as the passive, so no potential family is included.
 
 role: "helper"
 fragment al_wo := [unidic.orthbase=を & unidic.pos1=助詞 & unidic.pos2=格助詞].

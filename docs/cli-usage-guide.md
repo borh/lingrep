@@ -1887,7 +1887,7 @@ sentences, so use the map to explore differences.
 
 Select **Full screen** to enlarge the map. Hover, tap or focus a point to see
 its name and coordinates. Use the arrow keys to move between points. The map
-labels up to 12 points of each kind, starting with those farthest from the
+labels up to 12 points of each kind, ordered from those farthest from the
 origin.
 
 The two trees use the displayed counts in different ways.
@@ -1951,7 +1951,7 @@ token count and feature values.
 
 [Cosine Delta](https://doi.org/10.1093/llc/fqx023) standardizes each feature
 across complete works, then subtracts the cosine similarity from one.
-Distances range from 0 to 2. The calculation needs at least two varying
+Distances range from 0 to 2. The calculation requires at least two varying
 features and no all-zero standardized profiles. Each row shows one nearest
 work, with ties broken by document order.
 

@@ -1,14 +1,12 @@
 name: Release
 
-# Builds the downloadable `ling` archives for one tagged release and publishes
-# them with their checksums. The tag is the release: `v0.3.0` requires
-# docs/release-notes/v0.3.0.md and a binary that reports 0.3.0, and neither is
-# discovered here.
+# Builds and publishes `ling` release archives, wheels, and checksums for a
+# release tag. Each tag (for example `v0.3.0`) requires matching
+# `docs/release-notes/<tag>.md` and `ling --version` output.
 #
-# No dictionary is built or attached. `ling` tokenizes nothing without one, and
-# a dictionary is licensed data with its own acquisition paths (README,
-# DICTIONARIES.md); the archives carry MIT-licensed code and the generated
-# third-party notices only.
+# Release archives include only MIT-licensed code and generated third-party
+# notices; dictionaries are distributed separately (see README.md and
+# DICTIONARIES.md).
 
 on:
   push:
@@ -19,7 +17,6 @@ on:
         description: Existing tag to build; empty builds the dispatched branch
         required: false
         type: string
-      # Tag pushes qualify for publication after all release checks pass.
       publish:
         description: Publish the release when every gate passes
         required: false
@@ -62,14 +59,10 @@ jobs:
           # oldest still-supported Ubuntu runner.
           - target: x86_64-unknown-linux-gnu
             os: ubuntu-22.04
-          # GitHub-hosted arm64 Linux runners. If the label moves, this line is
-          # the only one that changes.
           - target: aarch64-unknown-linux-gnu
             os: ubuntu-24.04-arm
           - target: aarch64-apple-darwin
             os: macos-15
-          # Intel Macs. GitHub's Intel macOS image; the linkage check below
-          # applies to it as to the Apple silicon build.
           - target: x86_64-apple-darwin
             os: macos-15-intel
     steps:
@@ -77,14 +70,13 @@ jobs:
         with:
           ref: ${{ inputs.tag || github.sha }}
 
-      # The toolchain is the one `rust-toolchain.toml` names.
       - name: Install the pinned toolchain
         run: rustup toolchain install && rustup target add ${{ matrix.target }}
 
-      # A tag reads the cache that release-cache.yml saves for main. A cache
-      # saved for a tag is readable only by that tag.
       - run: npm install --global typescript@7.0.2
 
+      # A tag reads the cache that release-cache.yml saves for main. A cache
+      # saved for a tag is readable only by that tag.
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
@@ -97,9 +89,6 @@ jobs:
         env:
           CARGO_PROFILE_RELEASE_STRIP: symbols
 
-      # The smoke gate requires no dictionary, so it runs on every target before
-      # anything is packaged. A binary that cannot answer `--version` or parse
-      # a tracked catalog fails the release here rather than in a user's shell.
       - name: Smoke the binary
         run: |
           binary="target/${{ matrix.target }}/release/ling"
@@ -317,9 +306,6 @@ jobs:
           path: dist
           merge-multiple: true
 
-      # The release notes are part of the tree, reviewed with the code, and
-      # named by the tag. A tag without them is refused rather than published
-      # with an empty body.
       - name: Collect notes and checksums
         run: |
           tag="${{ inputs.tag || github.ref_name }}"
@@ -330,8 +316,6 @@ jobs:
           fi
           mkdir -p release
           cp "$notes" release/notes.md
-          # The installer installs this release by default, and SHA256SUMS
-          # lists it with the archives.
           scripts/render-installer.sh "${tag#v}" dist/install.sh
           cd dist
           if command -v sha256sum > /dev/null; then

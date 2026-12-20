@@ -2,13 +2,13 @@
 """Compare two patterns' occurrences from complete `ling matches --json --evidence` streams.
 
 An occurrence is identified by its sentence (source name, document ordinal,
-document sentence ordinal) and the words its named roles occupy: capture
+document sentence ordinal) and the words that its named roles occupy: capture
 names, graph-node names and named edges. Two records with the same sentence
 and the same word for every compared role are the same occurrence, whatever
 their spans. The output is one TSV row per occurrence, marked `shared`,
 `a_only` or `b_only`, with both sides' record counts, the role words and the
 sentence. Both streams must be complete, unsampled runs over the same
-analysis; anything else exits with status 2.
+analysis; the script exits with status 2 for any other input.
 """
 
 from __future__ import annotations
@@ -103,7 +103,7 @@ def unit(record: dict[str, Any], compared: list[str], label: str) -> tuple[Any, 
     if missing:
         raise InputError(
             f"{label}: record {record['sequence']} has no role {', '.join(missing)}; "
-            "name the roles both patterns bind with --roles"
+            "use --roles to name the roles that both patterns bind"
         )
     return (
         record["source_name"],
@@ -167,7 +167,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("b", help="second stream; may be the same file")
     parser.add_argument("--a-pattern", help="pattern to read from A (default: its only pattern)")
     parser.add_argument("--b-pattern", help="pattern to read from B (default: its only pattern)")
-    parser.add_argument("--roles", help="comma-separated roles to compare (default: those every record binds)")
+    parser.add_argument("--roles", help="comma-separated roles to compare (default: roles that every record binds)")
     arguments = parser.parse_args(argv)
     compared = arguments.roles.split(",") if arguments.roles else None
     try:

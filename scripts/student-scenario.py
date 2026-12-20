@@ -11,7 +11,7 @@ absent or empty. The Soranoha author archives are downloaded into
 SHA-256 is already there.
 
 The expected counts are in student-scenario.expected.json. --write-expected
-replaces them with the counts this binary produces, runs every later step
+replaces them with the counts that this binary produces, runs every later step
 against the new counts, and rewrites the file only if every step passes. Review
 the difference before committing it.
 """
@@ -40,7 +40,7 @@ TEXTS = {
     "mori": "soranoha-Mori_Ogai-000129-plaintext.zip",
 }
 
-# The soft limit a macOS login shell starts with (`launchctl limit maxfiles`).
+# Soft open-file limit of a macOS login shell (`launchctl limit maxfiles`).
 MACOS_DEFAULT_OPEN_FILES = 256
 
 # The class 6 catalog's definitions that bind to the Vibrato/UniDic token
@@ -178,7 +178,7 @@ def prepare(binary, work, archives, write_expected):
 class Server:
     def __init__(self, binary, work):
         self.work = work
-        # A prepared corpus needs no dictionary, so none is reachable.
+        # A prepared corpus requires no dictionary, so keep none reachable.
         environment = dict(os.environ, XDG_DATA_HOME=str(work / "no-dictionary"))
         environment.pop("LINGREP_DICTIONARY_PATH", None)
         command = [binary, "serve", "--host", "127.0.0.1", "--port", "0"]

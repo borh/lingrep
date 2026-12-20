@@ -70,7 +70,7 @@ def main():
             if (ROOT / cited).exists():
                 continue
             where = relocated(pathlib.Path(cited).name)
-            hint = f"now at {', '.join(where)}" if where else "gone entirely; do not repoint it, say so"
+            hint = f"now at {', '.join(where)}" if where else "gone entirely; do not repoint it, state that it was removed"
             failures.append(f"{rel}: cites `{cited}` — {hint}")
 
         for command in TEST_COMMAND.finditer(text.replace("\\\n", " ")):

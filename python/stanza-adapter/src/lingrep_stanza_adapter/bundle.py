@@ -338,7 +338,7 @@ def _validate_language(value: Any) -> None:
 
 def _validate_packages(value: Any) -> dict[str, str]:
     if not isinstance(value, Mapping) or not value or "tokenize" not in value:
-        raise ValueError("Stanza packages must name the tokenize processor")
+        raise ValueError("Stanza packages must include the tokenize processor")
     result: dict[str, str] = {}
     for name, package in value.items():
         if name not in PROCESSOR_ORDER or not isinstance(package, str) or not package:
@@ -346,8 +346,8 @@ def _validate_packages(value: Any) -> dict[str, str]:
         result[name] = package
     if set(result) - {"mwt"} not in ({"tokenize"}, {"tokenize", "pos", "lemma"}):
         raise ValueError(
-            "Stanza packages must name tokenize, optionally with pos and lemma, "
-            "and include mwt when the tokenize package uses it"
+            "Stanza packages must include tokenize, optionally with pos and lemma, "
+            "and mwt when the tokenize package uses it"
         )
     return result
 

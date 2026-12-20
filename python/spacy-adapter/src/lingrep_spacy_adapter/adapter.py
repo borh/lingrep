@@ -49,12 +49,11 @@ PipelineLoader = Callable[[str, str, str, str], "LoadedPipeline"]
 PORTABLE_KEYS = ("text", "lemma", "norm", "upos", "xpos")
 DEPENDENCY_KEYS = ("dep.head", "dep.rel", "dep.enhanced")
 
-# UD v2 feature names accepted by the adapter. This is the base-name inventory
-# in UniversalDependencies/docs `_u-feat` at 26c65669, plus `Variant`, which is
-# retained in language feature inventories. Hyphenated relationship suffixes
-# in the documentation are represented by spaCy as layers (for example,
-# `Gender[psor]`) and therefore share their base entry here. Names outside this
-# pinned registry remain visible under the provider namespace.
+# UD v2 feature base names from UniversalDependencies/docs `_u-feat` at
+# 26c65669, plus `Variant` from language feature inventories. Hyphenated
+# relationship suffixes are represented by spaCy as layers (for example,
+# `Gender[psor]`) and share their base entry here. Names outside this registry
+# stay under the provider namespace.
 UD_FEATURE_NAMES = frozenset(
     {
         "Abbr",
@@ -137,7 +136,7 @@ class DocLike(Protocol):
 
 
 def morph_attribute_key(name: str) -> str:
-    """Maps one spaCy morphology field into the canonical V8 namespace."""
+    """Maps one spaCy morphology field into the canonical attribute namespace."""
 
     base, layer = _split_layer(name)
     if base in UD_FEATURE_NAMES:
@@ -415,7 +414,7 @@ def default_spacy_backend(
     machine: str,
     mps_available: Callable[[], bool] = _torch_mps_available,
 ) -> Backend:
-    """Returns the backend setup seals when `--backend` is not given.
+    """Returns the default backend selected by setup when `--backend` is omitted.
 
     `system` and `machine` are `platform.system()` and `platform.machine()`.
     """
@@ -537,7 +536,7 @@ def _validate_projection(projection: Sequence[ProjectionAttribute]) -> None:
         projection, key=lambda attribute: _projection_order(attribute.key)
     )
     if list(projection) != canonical:
-        raise ValueError("projection keys are not in canonical V8 order")
+        raise ValueError("projection keys are not in canonical order")
 
 
 def _projection_order(key: str) -> tuple[int, int, bytes]:

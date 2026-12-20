@@ -1,7 +1,7 @@
-# English agreement environments, one record per subject and intervening noun.
-# A case-marked nmod approximates a PP inside the subject. The finite word
-# can be the predicate or its auxiliary or copula. These are exposure counts,
-# not judgments of agreement or evidence that attraction occurred.
+# English agreement environments: one record per subject and intervening noun.
+# A case-marked `nmod` approximates a PP inside the subject. The catalog
+# records exposure counts rather than judgments of agreement or evidence of
+# attraction.
 
 defaults
   status: "experimental"

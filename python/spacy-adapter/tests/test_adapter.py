@@ -226,7 +226,7 @@ class AdapterMappingTests(unittest.TestCase):
         )[0]
         self.assertEqual(sentence["surface_ranges"], [[0, 4], [4, 7]])
 
-    def test_sentence_mapping_refuses_values_above_its_residency_bound(self) -> None:
+    def test_sentence_mapping_rejects_values_above_its_residency_bound(self) -> None:
         token = FakeToken("x", 0, lemma_="y" * 1024, morph=FakeMorph({}))
         doc = FakeDoc("x", [token], [FakeSpan((token,), 0, 1)])
         with self.assertRaisesRegex(ValueError, "residency bound"):
@@ -413,7 +413,7 @@ class AdapterProtocolTests(unittest.TestCase):
     @unittest.skipUnless(
         REAL_SPACY, "requires LINGREP_SPACY_TEST_REAL=1 and the spacy extra"
     )
-    def test_cli_loads_a_real_saved_pipeline_and_speaks_current_protocol(self) -> None:
+    def test_cli_loads_a_real_saved_pipeline_and_uses_current_protocol(self) -> None:
         import spacy
 
         zero = "00" * 32
@@ -463,7 +463,7 @@ class AdapterProtocolTests(unittest.TestCase):
             rejected = run(zero)
             result = run(adapter_semantics_digest(ADAPTER_SEMANTICS_REVISION))
         self.assertEqual(rejected.returncode, 1)
-        self.assertIn(b"does not name adapter semantics", rejected.stderr)
+        self.assertIn(b"does not match adapter semantics", rejected.stderr)
         self.assertEqual(rejected.stdout, b"")
         self.assertEqual(result.returncode, 0, result.stderr.decode())
         output = [json.loads(line) for line in result.stdout.splitlines()]
@@ -517,7 +517,7 @@ class AdapterProtocolTests(unittest.TestCase):
         self.assertEqual(output[1]["values"][6], ["Plur", "Sing"])
         self.assertEqual(output[2]["sentence_counts"], [1])
 
-    def test_ready_declares_complete_schema_and_refuses_unavailable_subset(
+    def test_ready_declares_complete_schema_and_rejects_unavailable_subset(
         self,
     ) -> None:
         zero = "00" * 32
@@ -696,7 +696,7 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(backend[4], "7.2")
         self.assertEqual(backend[5], "cupy-rocm-7-0")
 
-    def test_rocm_refuses_a_non_hip_torch_before_importing_spacy(self) -> None:
+    def test_rocm_rejects_a_non_hip_torch_before_importing_spacy(self) -> None:
         imported = []
         torch = SimpleNamespace(
             cuda=SimpleNamespace(is_available=lambda: True),
@@ -879,7 +879,7 @@ class ModelBundleTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "multiple boundary producers"):
                 prepare_model_bundle(model, probe_text="One. Two.")
 
-    def test_hub_transformers_are_refused_unless_pinned_and_downloadable(
+    def test_hub_transformers_are_rejected_unless_pinned_and_downloadable(
         self,
     ) -> None:
         import spacy
@@ -965,7 +965,7 @@ class ModelBundleTests(unittest.TestCase):
 
             requests = []
 
-            def refuse(session, method, url, *args, **kwargs):
+            def reject_request(session, method, url, *args, **kwargs):
                 requests.append(url)
                 raise ConnectionError(f"Hugging Face Hub request: {url}")
 
@@ -981,7 +981,7 @@ class ModelBundleTests(unittest.TestCase):
                     self.subTest(complete=complete),
                     patch.dict(HUB_REVISIONS, {repository: "0" * 40}),
                     patch("huggingface_hub.snapshot_download", download),
-                    patch("requests.sessions.Session.request", refuse),
+                    patch("requests.sessions.Session.request", reject_request),
                 ):
                     if complete:
                         save_model(str(source), destination)
@@ -992,7 +992,7 @@ class ModelBundleTests(unittest.TestCase):
                             save_model(str(source), destination)
                     self.assertEqual(requests, [])
 
-    def test_blank_model_does_not_advertise_morphology(self) -> None:
+    def test_blank_model_omits_morphology_selections(self) -> None:
         import spacy
 
         with tempfile.TemporaryDirectory() as directory:
@@ -1241,7 +1241,8 @@ class GiNzaModelTests(unittest.TestCase):
         )
 
     def test_real_ginza_model_produces_source_aligned_portable_morphology(self) -> None:
-        """The saved model analyzes offline, from its own files, like the original."""
+        """Verify that the saved model matches the original offline without Hub
+        access."""
 
         import spacy
 

@@ -53,7 +53,7 @@ def from_spacy(doc: "Doc", *, attributes: Sequence[str] = SPACY_ATTRIBUTES) -> I
 
 
 def from_stanza(doc: "Document", *, attributes: Sequence[str] = STANZA_ATTRIBUTES) -> Iterator[Sentence]:
-    """Project Stanza words, preserving the enclosing surface range of each multiword token."""
+    """Project Stanza words and retain the enclosing surface range of each multiword token."""
     stanza = adapter("lingrep_stanza_adapter", "lingrep-stanza-adapter")
     projection = stanza.document_projection(attributes)
     return _sentences(doc.text or "", projection, stanza.iter_document_sentences(doc, projection))

@@ -81,7 +81,7 @@ class Tokenizer:
         return (tokens for batch in _batches(sentences) for tokens in self._engine.surfaces(batch))
 
     def analyze(self, text: str, *, attributes: Sequence[str] | None = None) -> Sentence:
-        """Keep one sentence's analysis; `attributes` narrows it from every schema attribute."""
+        """Analyze one sentence; `attributes` restricts the retained fields to a subset of the schema."""
         return next(self.analyze_pipe([text], attributes=attributes))
 
     def analyze_pipe(
@@ -96,7 +96,7 @@ class Tokenizer:
     def match_pipe(
         self, sentences: Iterable[str], query: str | Query | CompiledQuery
     ) -> Iterator[list[RawMatch]]:
-        """Yield one list of raw matches per sentence, analyzing only the attributes the query reads."""
+        """Yield one list of raw matches per sentence; analyze only the attributes that the query reads."""
         _reject_single_string(sentences)
         compiled = self._compile_query(query)
         return (hits for batch in _batches(sentences) for hits in compiled._batch(self._engine, batch))

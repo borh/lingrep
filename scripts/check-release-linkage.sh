@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# scripts/check-release-linkage.sh — refuse a binary that loads a shared
-# library a stock system does not have.
+# scripts/check-release-linkage.sh — reject a binary that loads a shared
+# library outside the base system.
 #
 #   scripts/check-release-linkage.sh <binary>
 #

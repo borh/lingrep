@@ -54,7 +54,7 @@ pkgs.testers.nixosTest {
 
       environment.etc."lingrep-web/dummy.dic".source = pkgs.writeText "lingrep-web-dummy.dic" "";
 
-      # A two-line JSONL corpus. Enough to prove format inference at startup.
+      # Minimal JSONL corpus to verify format inference at startup.
       environment.etc."lingrep-web/corpora/main.jsonl".text = ''
         {"text": "hello"}
         {"text": "world"}
@@ -80,8 +80,7 @@ pkgs.testers.nixosTest {
         settings.basePath = "/mounted";
       };
 
-      # lingrep-web binds loopback by default; Caddy/Nginx would front it for any
-      # real deployment. The test curls directly from inside the VM.
+      # The test curls loopback inside the VM directly without a reverse proxy.
       virtualisation.forwardPorts = [
         {
           from = "host";

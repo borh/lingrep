@@ -58,8 +58,8 @@ def prepared_token_batches(
 ) -> Iterator["RecordBatch"]:
     """Stream selected token columns from a prepared corpus.
 
-    Pass a CLI sentence exclusion file to skip listed sentences or mark their
-    rows with a boolean `sentence_excluded` column in flag mode.
+    Pass a sentence-exclusion file from the CLI to skip listed sentences or
+    mark their rows with a boolean `sentence_excluded` column in flag mode.
 
     Token attributes can carry corpus text. The caller controls where batches are kept or sent.
     """

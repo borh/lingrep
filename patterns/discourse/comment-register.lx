@@ -11,7 +11,7 @@ schema
   status: string required in {"experimental"}
 end
 
-# stanza marks a gerund `VerbForm=Ger`; spaCy marks it `VerbForm=Part` with
+# Stanza tags a gerund `VerbForm=Ger`; spaCy tags it `VerbForm=Part` with
 # `Tense=Pres`.
 key: [lemma]
 layer: "narration"

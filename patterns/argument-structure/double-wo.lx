@@ -5,9 +5,10 @@ end
 
 # Classifies を X … を Y sequences with at most eight gap tokens. Every
 # `double_wo_exclude_*` pattern publishes the same (start, end) as the raw
-# shape and adds evidence only before the variable gap, because evidence at
-# the second anchor or in the gap can move the greedy endpoint; such matches
-# stay in `double_wo_candidate`.
+# shape; apart from `double_wo_exclude_fragment_boundary`, each adds evidence
+# only before the variable gap because evidence in the gap or at the second
+# anchor can move the greedy endpoint. Matches that require gap or
+# second-anchor evidence stay in `double_wo_candidate`.
 set DOUBLE_WO_NON_CONTENT := {動詞, 助動詞, 補助記号}.
 
 set DOUBLE_WO_ADVERBIAL_ANCHORS := {

@@ -67,7 +67,7 @@ class HuggingFaceDatasetAdapterTests(unittest.TestCase):
         self.assertEqual(record["splits"], ["train", "test"])
         self.assertEqual(record["features"]["translation"]["languages"], ["en", "ja"])
 
-    def test_inspection_of_many_configs_requests_a_focus_without_loading_one(self):
+    def test_inspection_of_many_configs_returns_config_hint_without_loading_one(self):
         arguments = HF.parser().parse_args(["owner/dataset", "--inspect"])
 
         record = HF.inspect_dataset(
@@ -147,7 +147,7 @@ class HuggingFaceDatasetAdapterTests(unittest.TestCase):
         encoder.assert_called_once_with(row, None)
         self.assertTrue(output.getvalue().startswith("# sent_id = test-1"))
 
-    def test_conllu_schema_errors_name_the_row_and_invalid_column(self):
+    def test_conllu_schema_errors_report_the_row_and_invalid_column(self):
         missing = self.ud_row()
         del missing["head"]
         mismatched = self.ud_row()
@@ -209,7 +209,7 @@ class HuggingFaceDatasetAdapterTests(unittest.TestCase):
         self.assertIs(writer.call_args.args[0], rows)
         self.assertEqual(writer.call_args.kwargs["limit"], 2)
 
-    def test_materialization_is_atomic_and_refuses_replacement(self):
+    def test_materialization_is_atomic_and_rejects_replacement(self):
         arguments = HF.parser().parse_args(
             ["owner/dataset", "--split", "train", "--output", "unused.jsonl"]
         )
@@ -311,7 +311,7 @@ class HuggingFaceDatasetAdapterTests(unittest.TestCase):
                     self.assertEqual(failure.exception.errno, number)
                 self.assertEqual(list(Path(directory).iterdir()), [])
 
-    def test_missing_or_non_string_text_names_the_row_and_field(self):
+    def test_missing_or_non_string_text_reports_the_row_and_field(self):
         for row, message in [
             ({}, "row 3: field 'text' is missing"),
             ({"text": ["猫。"]}, "row 3: text field 'text' must be a string"),

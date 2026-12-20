@@ -41,7 +41,7 @@ def compare_block(arms, flags, word, timing, order, expected):
 def ratio_interval(ratios):
     logs = [math.log(value) for value in ratios]
     mean = statistics.mean(logs)
-    # Two-sided Student t interval over five independent block log ratios.
+    # Two-sided 95% Student t interval (df=4, t=2.776) over five independent block log-ratios.
     margin = 2.776 * statistics.stdev(logs) / math.sqrt(len(logs))
     return tuple(math.exp(value) for value in (mean, mean - margin, mean + margin))
 

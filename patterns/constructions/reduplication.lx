@@ -2,10 +2,10 @@ defaults
   status: "experimental"
 end
 
-# Reduplication and V-に-V emphatic repetition. In UniDic-CWJ 202512, the
-# V-に-V first slot is tagged 動詞 only where a deverbal noun is not
-# lexicalized: 泣きに泣いた and 待ちに待った tag their first element as 名詞
-# (`orthbase` 泣き/待ち rather than 泣く/待つ).
+# Reduplication and V-に-V emphatic repetition. UniDic-CWJ 202512 tags the
+# first slot of V-に-V as 動詞 only where a deverbal noun is not lexicalized;
+# in 泣きに泣いた and 待ちに待った, the first token is tagged 名詞 (`orthbase`
+# 泣き/待ち rather than 泣く/待つ).
 
 category: "重複・強調"
 examples: ["もっともっと知りたい", "ずっとずっと待っていた"]

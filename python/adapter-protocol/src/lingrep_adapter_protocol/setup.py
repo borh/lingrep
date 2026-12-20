@@ -127,7 +127,7 @@ def setup(kind: str, argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--offline",
         action="store_true",
-        help="download nothing: use an installed spaCy model that needs no "
+        help="do not download files: use an installed spaCy model that requires no "
         "Hugging Face weights, or a local Stanza resource root",
     )
     if kind == "spacy":

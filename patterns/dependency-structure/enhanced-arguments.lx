@@ -1,6 +1,6 @@
-# Enhanced dependency argument assignments, including elided predicates.
-# CoNLL-U permits parallel enhanced labels between the same nodes, so the edge
-# is bound as `$role` to keep each label as a distinct row.
+# Argument assignments in enhanced dependencies, including elided predicates.
+# CoNLL-U permits parallel enhanced labels between the same nodes, so each
+# pattern binds the edge as `$role` to publish each label as a distinct row.
 
 defaults
   status: "experimental"

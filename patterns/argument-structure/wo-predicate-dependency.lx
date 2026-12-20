@@ -1,7 +1,8 @@
-# ヲ格名詞句と述語の共起 over GiNZA CoNLL-U. The linear rule restates
-# `sketch_wo_predicate` (sketch-grammar.lx) over XPOS. The comparison joins
-# all three rules on the を and predicate tokens. On CoNLL-U without bunsetsu
-# annotations, only the linear and token-dependency rules can contribute.
+# ヲ格名詞句と述語の共起 over GiNZA CoNLL-U. `wo_predicate_linear` restates
+# `sketch_wo_predicate` (`patterns/lexicon/sketch-grammar.lx`) over XPOS.
+# `scripts/wo_predicate_compare.py` joins all three rules on the を and
+# predicate tokens. On CoNLL-U without bunsetsu annotations, only
+# `wo_predicate_linear` and `wo_predicate_dep` match.
 
 defaults
   source: "research query, ヲ格名詞句と述語の共起 dependency criterion"
@@ -21,7 +22,7 @@ fragment wo_lin_nominal :=
 role: "helper"
 fragment wo_lin_wo := [text=を & xpos ~ /\A助詞-格助詞/].
 
-# Unlike `sk_gap`, excludes a サ変 stem; otherwise 発見した keys on する.
+# Unlike `sk_gap`, `wo_lin_gap` excludes a サ変 stem; otherwise 発見した keys on する.
 role: "helper"
 fragment wo_lin_gap :=
   [xpos !~ /\A(動詞|助動詞|補助記号)/

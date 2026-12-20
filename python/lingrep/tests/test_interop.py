@@ -424,6 +424,6 @@ class InteropTest(unittest.TestCase):
             Matcher("[text=猫].", attributes=["text", "surface"])
 
     @unittest.skipIf(available("lingrep_stanza_adapter"), "requires the Stanza adapter to be absent")
-    def test_missing_adapter_names_the_distribution_to_install(self):
+    def test_missing_adapter_identifies_the_distribution_to_install(self):
         with self.assertRaisesRegex(ModuleNotFoundError, "lingrep-stanza-adapter wheel"):
             list(from_stanza(object()))

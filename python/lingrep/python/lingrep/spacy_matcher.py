@@ -16,7 +16,6 @@ class Match(NamedTuple):
 
 
 def _span(doc: Doc, indices: list[int], words: TokenRange, label: str) -> Span:
-    """The Doc span from the first matched word through the last, or an empty span at its position."""
     start, end = words["start"], words["end"]
     if start < len(indices):
         first = indices[start]

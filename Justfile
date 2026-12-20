@@ -4,7 +4,7 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 clean-dry-run:
     cargo clean --workspace --profile dev --dry-run
 
-# Remove workspace debug artifacts, keeping dependencies and release builds.
+# Remove workspace debug artifacts without removing dependencies or release builds.
 clean:
     cargo clean --workspace --profile dev
 
@@ -48,13 +48,12 @@ perf-work *args:
 profile *args:
     python3 scripts/profile_cpu.py "$@"
 
-# Run a paired campaign. `new` declares it, `suite` measures every catalog to
-# the coverage its tier requires, `verdict` adjudicates.
+# Run a paired campaign (`new` initializes, `suite` measures each catalog to its tier coverage, `verdict` adjudicates).
 [positional-arguments]
 perf-campaign *args:
     scripts/perf_campaign.sh "$@"
 
-# What each catalog in a campaign still owes.
+# Show remaining measurements required for each catalog in a campaign.
 [positional-arguments]
 perf-plan dir:
     scripts/perf_campaign.sh plan --dir "$1"

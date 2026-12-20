@@ -1,6 +1,4 @@
 # Passive-agent candidates by dependency relation (`dep.head`, `dep.rel`).
-# Plain `obl` is kept separate from `obl:agent` in the key, and the two
-# head-final orders share one `output_name`.
 
 defaults
   status: "experimental"

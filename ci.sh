@@ -230,10 +230,7 @@ run_full_tests_and_extras() {
     echo "Running lingrep-web browser layout checks"
     scripts/run_lingrep_web_layout_e2e.sh
 
-    # The orchestrator's own refusals and its ABBA balancing. No timing — this
-    # runs in about a second and never measures anything, which is what makes
-    # it admissible here at all. Without it the shell half of the tooling is
-    # the only part with no lane, and it is the part that rots.
+    # Exercises orchestrator validation rejections and ABBA ordering without timing measurements.
     echo "Running the performance campaign orchestrator self-test"
     scripts/test/test_perf_campaign.sh
 

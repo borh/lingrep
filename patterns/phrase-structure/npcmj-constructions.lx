@@ -1,7 +1,7 @@
 # Japanese constructions over NPCMJ phrase structure, imported with
 # `adapter.py import-npcmj`. Each phrase is an `npcmj.phrase` span whose
-# governor is its parent phrase. docs/cli-usage-guide.md, Import NPCMJ
-# treebank trees, defines the `category=`, `function=` and `covert=` features
+# governor is its parent phrase. `docs/cli-usage-guide.md` ("Import NPCMJ
+# treebank trees") defines the `category=`, `function=`, and `covert=` features
 # and the head. Of two matching phrases that share a start, a definition
 # publishes only the longer, so a nested conjunct of left-branching
 # coordination is not counted.
@@ -56,9 +56,6 @@ key: [$phrase.last.text]
 pattern causee_marking := (?<phrase> []+)
   where span(npcmj.phrase, $phrase.whole[feature="category=PP" & feature="function=CZZ"]).
 
-# The head word of each clause with an empty subject or object, by the
-# empty category's referent.
-
 construction: "null-argument"
 key: [$predicate.text]
 pattern null_subject_pro := predicate:[]
@@ -84,9 +81,6 @@ key: [$predicate.text]
 pattern null_object_pro := predicate:[]
   where span(npcmj.phrase, $predicate.head[feature="covert=NP-OB1 *pro*"]).
 
-# The head noun modified by a relative clause, by the relativized position
-# that the clause's `*T*` trace occupies.
-
 construction: "relative-clause"
 key: [$noun.text]
 pattern relative_subject_gap := predicate:[] []* noun:[]
@@ -102,7 +96,7 @@ key: [$noun.text]
 pattern relative_location_gap := predicate:[] []* noun:[]
   where span(npcmj.phrase, $noun.head[feature="category=NP"] -> $predicate.head[feature="category=IP-REL" & feature="covert=NP-LOC *T*"]).
 
-# The predicate taking a と or か clause as its object.
+# NPCMJ marks と complement clauses as `CP-THT` and か clauses as `CP-QUE`.
 
 construction: "complementation"
 key: [$predicate.text]
@@ -114,8 +108,8 @@ key: [$predicate.text]
 pattern question_complement := complement:[] []* predicate:[]
   where span(npcmj.phrase, $predicate.head -> $complement.head[feature="category=CP-QUE" & feature="function=OB1"]).
 
-# A quantifier phrase separated from the subject or object it quantifies,
-# which NPCMJ marks with the sort `*SBJ*` or `*OB1*`.
+# NPCMJ marks floating quantifiers with the sort `*SBJ*` (subject) or `*OB1*`
+# (object) in `memo`.
 
 construction: "floating-quantifier"
 key: [$quantifier.span.text]

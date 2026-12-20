@@ -3,8 +3,8 @@
 # `double-wo.lx`.
 #
 # An elided shared predicate (何を青臭いことを) has no head token, and the
-# `where` clause filters the capture assignment the body already chose rather
-# than searching for one that satisfies it.
+# `where` clause filters the capture assignment that the pattern body binds
+# rather than searching for a satisfying assignment.
 
 defaults
   source: "research query, 2重を格 dependency criterion"

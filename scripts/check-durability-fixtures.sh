@@ -1,17 +1,14 @@
 #!/usr/bin/env bash
 # Durability retirement gate.
 #
-# The rule is: a generation-and-scheme this package reads keeps a stored
-# fixture, and retiring one requires the same change to add a migration test.
-# "Unless the same change adds a migration test" cannot be enforced from a diff
-# without a naming convention, so there is one:
+# Each generation-and-scheme that this package reads retains a stored fixture:
 #
 #   lingrep-corpus/tests/fixtures/durability/g<generation>-<scheme>/
-#   lingrep-corpus/tests/suite/migration_g<generation>_<scheme>.rs
 #
-# Removing the fixture directory without adding the correspondingly named
-# module fails. That is the whole gate: it makes the promise checkable rather
-# than aspirational.
+# Removing a fixture directory requires adding the corresponding migration test
+# in the same change:
+#
+#   lingrep-corpus/tests/suite/migration_g<generation>_<scheme>.rs
 set -euo pipefail
 
 workspace_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
@@ -33,7 +30,7 @@ failures = []
 if not fixtures.is_dir():
     failures.append(
         f"{fixtures} does not exist. At least one durable generation must be "
-        "retained; an empty set is a retirement, not a clean slate."
+        "retained; an empty directory retires all generations."
     )
     present = set()
 else:
@@ -53,13 +50,10 @@ else:
                           "provenance.sqlite"):
             if not (entry / component).is_file():
                 failures.append(
-                    f"durability fixture {entry.name} is missing {component}; "
-                    "a fixture that cannot be opened proves nothing"
+                    f"durability fixture {entry.name} is missing {component}"
                 )
 
-# What the previous commit retained. Comparing against HEAD is what turns this
-# from an inventory check into a *retirement* check: a fixture that was never
-# there is not a retirement, and one that disappeared is.
+# Compare against HEAD so removed fixtures trigger the migration-test check.
 try:
     listing = subprocess.run(
         ["git", "ls-tree", "--name-only", "HEAD",

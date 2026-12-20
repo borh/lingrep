@@ -1,6 +1,6 @@
 # Positive UD valency frames for Japanese head-final clauses (`dep.head`,
-# `dep.rel`). Each pattern inventories attested edges without asserting that
-# no other arguments are attached to the predicate.
+# `dep.rel`). Each pattern records attested edges without excluding
+# additional arguments on the predicate.
 
 defaults
   status: "experimental"

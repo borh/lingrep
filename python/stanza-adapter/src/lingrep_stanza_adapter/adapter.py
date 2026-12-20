@@ -55,7 +55,7 @@ def analyze_text(
     """Invokes Stanza only after provider-specific input admission."""
 
     if segmentation == "input" and ("\r" in text or "\n" in text):
-        raise ValueError("Stanza input segmentation refuses CR or LF")
+        raise ValueError("Stanza input segmentation rejects CR or LF")
     document = pipeline(text)
     if getattr(document, "text", text) != text:
         raise ValueError("Stanza changed the admitted document text")
@@ -79,7 +79,7 @@ def iter_analyzed_sentences(
     segmentation: Segmentation,
     resident_limit: int | None = None,
 ) -> Iterable[dict[str, Any]]:
-    """Projects Stanza surface tokens and morphology words without fake offsets."""
+    """Projects Stanza surface tokens and words without synthesizing word offsets."""
 
     _validate_projection(projection)
     if profile not in ("tokenize", "morphology"):
@@ -239,7 +239,7 @@ def serve(
 
 def _validate_input_text(text: str) -> None:
     if "\r" in text or "\n" in text:
-        raise ValueError("Stanza input segmentation refuses CR or LF")
+        raise ValueError("Stanza input segmentation rejects CR or LF")
 
 
 def load_stanza_pipeline(

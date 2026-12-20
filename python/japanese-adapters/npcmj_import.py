@@ -1,15 +1,12 @@
 """Convert NPCMJ CorpusSearch `.psd` trees to words and `npcmj.phrase` spans.
 
-A leaf beginning with an ASCII asterisk is an empty category, an `*ICH*-N`
-trace, or an annotator-inserted word (NPCMJ annotation manual, 2020-05-01), so
-it is not a source token. `COMMENT` nodes hold annotator notes and are skipped.
-`IP` and `CP` labels name their clause type in the second segment; the other
-segments after the category are function tags.
-
-A phrase's head is a content word, following KNP's `<文節主辞>`: its rightmost
-direct child word outside `FUNCTION_TAGS`, else the head of its rightmost child
-phrase without a function tag other than `PRD`. The head is `食べ` in
-`食べていた`, `学生` in `学生だ`, `実施` in `実施する`, and `なる` in `なるんだ`.
+Per the NPCMJ annotation manual (2020-05-01), leaves starting with `*` mark
+empty categories, `*ICH*-N` traces, or annotator-inserted words rather than
+source tokens, and `COMMENT` nodes hold annotator notes. In `IP` and `CP`
+labels, the second segment gives the clause type and later segments are
+function tags. Phrase heads follow KNP's `<文節主辞>`: the rightmost direct
+child word outside `FUNCTION_TAGS`, or else the head of the rightmost child
+phrase whose function tags are empty or `{PRD}`.
 """
 
 import re
@@ -89,7 +86,6 @@ def sentence(tree):
     displaced, traces = defaultdict(list), defaultdict(list)
 
     def visit(node, parent):
-        """Append the node's words and spans; return its head word index or `None`."""
         label, children = node
         if label is None or label == "COMMENT":
             return None
@@ -142,8 +138,8 @@ def sentence(tree):
         spans[index] = (span, parent)
         return head
 
-    # The release has trees whose wrapper holds a stray sibling of the root,
-    # or carries the root label itself; both keep every word.
+    # NPCMJ release trees can place a sibling beside the root or put the root
+    # label on the wrapper.
     for root in [(label, roots)] if label is not None else roots:
         visit(root, None)
     for number in sorted(displaced.keys() | traces.keys()):
@@ -153,7 +149,7 @@ def sentence(tree):
         for index in displaced[number]:
             features = spans[index][0]["annotations"]["features"]
             features.extend(f"ich={name}" for name in traces[number])
-    # Ancestors of a kept phrase contain its tokens, so they are kept too.
+    # Every ancestor of a kept phrase spans that phrase's tokens and is also kept.
     kept = [i for i, entry in enumerate(spans) if entry]
     renumber = {old: new for new, old in enumerate(kept)}
     linked = []

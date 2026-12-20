@@ -1,7 +1,6 @@
 #!/bin/bash
-# Simple wrapper to run command with GNU time memory measurement
+# Run a command under GNU time and print its maximum RSS.
 
-# Get GNU time from nix
 TIME_BIN=$(nix-shell -p time --command 'which time' 2>/dev/null | tr -d '\n')
 
 if [ -z "$TIME_BIN" ]; then
@@ -9,10 +8,8 @@ if [ -z "$TIME_BIN" ]; then
     exit 1
 fi
 
-# Build command string
 CMD_STR=""
 for arg in "$@"; do
-    # Escape arguments with spaces
     if [[ "$arg" =~ \  ]]; then
         CMD_STR="$CMD_STR \"$arg\""
     else
@@ -20,5 +17,4 @@ for arg in "$@"; do
     fi
 done
 
-# Run command with time measurement
 eval "\"$TIME_BIN\" -f \"Max RSS: %M KB\" $CMD_STR"

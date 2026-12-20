@@ -48,7 +48,7 @@ def convert(events, binding, corpus, catalog, vocabulary, exit_code):
     for block in corpus.decode("utf-8").strip().split("\n\n"):
         texts = [line[len("# text = "):] for line in block.splitlines() if line.startswith("# text = ")]
         if len(texts) != 1:
-            raise ValueError("each source sentence needs exactly one # text")
+            raise ValueError("each source sentence must have exactly one # text")
         supplied_texts.extend(texts)
     sentences = binding["sentences"]
     if [sentence["text"] for sentence in sentences] != supplied_texts:
@@ -94,9 +94,9 @@ def convert(events, binding, corpus, catalog, vocabulary, exit_code):
     if not run["char_offsets"]:
         raise ValueError("offset publication was unavailable for this run")
     if completion and sum(match.get("char_span") is None for match in matches) != completion["counters"].get("offsets_omitted", 0):
-        raise ValueError("offset omission count disagrees with records")
+        raise ValueError("offset omission count does not match records")
     if completion and completion["counters"]["records_emitted"] != len(matches):
-        raise ValueError("match stream count disagrees with completion")
+        raise ValueError("match stream count does not match completion")
     identity = stable({"run": run, "complete": completion})
     features = {"lingrep": canonical(identity)}
     records = []

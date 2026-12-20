@@ -16,7 +16,6 @@ from .records import PublishedMatch
 
 
 def _diagnostics(stderr: str) -> tuple[list[dict[str, Any]], list[str]]:
-    """Split `ling --json` stderr into diagnostic records and one summary line for each."""
     records, summaries = [], []
     for line in stderr.splitlines():
         try:
@@ -34,7 +33,7 @@ def _diagnostics(stderr: str) -> tuple[list[dict[str, Any]], list[str]]:
 
 
 class SearchError(subprocess.CalledProcessError):
-    """`ling` exited with a failure; `stderr` holds what it reported."""
+    """`ling` exited with a nonzero status; `stderr` holds its stderr output."""
 
     def __str__(self) -> str:
         stderr = self.stderr

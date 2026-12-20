@@ -19,20 +19,14 @@
   outputs =
     inputs:
     inputs.flake-parts.lib.mkFlake { inherit inputs; } {
-      # Darwin is a supported development platform; Linux is the deployment
-      # one. Several dev-shell packages and two checks are Linux-only in
-      # substance, and an unsupported package throws during *evaluation* rather
-      # than at build time, so each is gated explicitly below rather than left
-      # to `meta.platforms`.
+      # Darwin is supported for development and Linux for development and
+      # deployment. Linux-only packages throw at evaluation time if referenced on
+      # darwin, so they are gated with `isLinux` below instead of `meta.platforms`.
       systems = [
         "x86_64-linux"
         "aarch64-darwin"
       ];
 
-      # Cross-cutting outputs that are not per-system live here. The lingrep-web
-      # NixOS module imports the option schema and the activator; the smoke
-      # test sits under `checks.x86_64-linux.lingrep-web-nixos-smoke` below so
-      # `nix flake check --no-build` reaches every new gate.
       flake = {
         nixosModules.lingrep-web = {
           imports = [
@@ -60,8 +54,7 @@
             openssl
             typescript
           ];
-          # Available on both platforms. `util-linux` stays here because it is
-          # what supplies `flock(1)`, which the ling test harness spawns.
+          # `util-linux` provides `flock(1)` for the `ling` test harness.
           portableDevDeps = with pkgs; [
             bash-completion
             bashInteractive
@@ -81,12 +74,9 @@
             just
             zsh
           ];
-          # Each of these throws on evaluation for darwin — `meta.unsupported`
-          # for perf/chromium/ROCm — or has no working macOS backend. `mold` is
-          # the exception that still *evaluates*: nixpkgs lists darwin in its
-          # platforms, but upstream withdrew Mach-O support, so selecting it
-          # would fail at link time instead. ROCm has no Apple Silicon analogue
-          # at all.
+          # Packages that throw `meta.unsupported` on darwin (perf, chromium, ROCm)
+          # or lack a working macOS backend (`mold` evaluates on darwin in nixpkgs,
+          # but upstream removed Mach-O support, so linking fails).
           linuxOnlyDevDeps = with pkgs; [
             gdb
             perf
@@ -128,14 +118,13 @@
                 isBrowserSource = lib.hasPrefix "${toString ./lingrep-web/browser}/" (toString path);
                 isWebAsset = lib.hasPrefix "${toString ./lingrep-web/assets}/" (toString path);
                 isQuestionAsset = lib.hasPrefix "${toString ./lingrep-web/question-ui}/" (toString path);
-                # lingrep-web's sqlx::query_as macros compile against this committed
-                # offline cache; filterCargoSources drops it, breaking any
-                # hermetic build of lingrep-web.
+                # `lingrep-web`'s `sqlx::query_as` macros require the committed
+                # `.sqlx` offline cache, which `filterCargoSources` omits.
                 isSqlxCache = lib.hasPrefix "${toString ./.sqlx}/" (toString path);
                 isWebLabels = lib.hasPrefix "${toString ./lingrep-web/labels}/" (toString path);
                 isDictionaryLicense = lib.hasPrefix "${toString ./nix/dictionary-licenses}/" (toString path);
-                # `ling analyzer` include_str!s the hash-locked adapter runtime
-                # requirements.
+                # `ling analyzer` embeds these hash-locked adapter runtime
+                # requirements with `include_str!`.
                 isAnalyzerRequirements = lib.elem (toString path) [
                   (toString ./python/spacy-adapter/requirements-ginza.txt)
                   (toString ./python/stanza-adapter/requirements-cpu.txt)
@@ -183,7 +172,7 @@
             je_cv_strerror_r_returns_char_with_gnu_source = "yes";
             GIT_FETCH_WITH_CLI = "true";
 
-            # openssl-sys (transitive dep) needs these in the Nix sandbox
+            # Required by `openssl-sys` in the Nix build sandbox.
             OPENSSL_DIR = "${pkgs.openssl.dev}";
             OPENSSL_LIB_DIR = "${pkgs.openssl.out}/lib";
 
@@ -219,32 +208,22 @@
               }
             );
 
-          # The toolchain must be threaded through `overrideToolchain`, not just
-          # appended to `packages`. `craneLib.devShell` puts its own toolchain in
-          # `nativeBuildInputs`, which precede `packages` on PATH, so a toolchain
-          # added to `packages` is shadowed: every shell silently served the
-          # nixpkgs rustc and `.#nightly` was indistinguishable from
-          # `.#stable`.
+          # Pass the toolchain via `overrideToolchain` rather than `packages`:
+          # `craneLib.devShell` puts its toolchain in `nativeBuildInputs`, which
+          # precedes `packages` on `PATH` and would shadow a toolchain in `packages`.
           mkDevShellWith =
             {
               rustToolchain,
               packages,
-              # ROCm is a profiling extra: it is multi-gigabyte and nothing in
-              # `./ci.sh --fast` links against it. Its exports are interpolated
-              # only when this is set, because forcing a ROCm derivation during
-              # evaluation is what threw on darwin before they were gated.
+              # Gate multi-gigabyte ROCm packages and exports; CI does not use
+              # them, and evaluating ROCm derivations throws on darwin.
               profilingExtras ? true,
               fullSudachiDictionaries ? true,
             }:
             (craneLib.overrideToolchain rustToolchain).devShell (
-              # `version` is dropped deliberately. stdenv turns a derivation's
-              # `version` attribute into a shell variable, so `nix print-dev-env`
-              # emitted `version='0.1.0'` and direnv applied it to the caller's
-              # shell. In fish `$version` is the read-only interpreter version,
-              # so every direnv entry failed with `set: Tried to change the
-              # read-only variable 'version'`. Nothing in a dev shell reads it;
-              # the package builds that do still take it from `commonArgs`.
-              # Cargo resolves dependencies from the checkout's own manifests.
+              # Omit `version` because stdenv exports it to `nix print-dev-env`,
+              # which fails in fish where `$version` is read-only. Omit `src` and
+              # `cargoVendorDir` so Cargo resolves from the local checkout.
               (builtins.removeAttrs commonArgs [
                 "version"
                 "src"
@@ -253,28 +232,20 @@
               // {
                 inherit packages;
 
-                # Single dictionary path for the whole workspace: the CLI's
-                # --dict-path default, the test helper `lingrep_core::testing::
-                # dictionary_path()`, and the real-workload benchmarks all read
-                # this one variable, so nothing needs a manual export in-shell.
+                # Default dictionary path read by `--dict-path`,
+                # `lingrep_core::testing::dictionary_path()`, and benchmarks.
                 LINGREP_DICTIONARY_PATH = "${vibratoDictCwj}/share/vibrato/unidic-cwj-202512.dic";
                 LINGREP_SUDACHI_RESOURCES = "${sudachiRs}/share/sudachi/resources";
                 LINGREP_SUDACHI_DICT_CORE = "${sudachiDictCore}/share/sudachi/system_core.dic";
                 LINGREP_BASH_COMPLETION_PATH = "${pkgs.bash-completion}/share/bash-completion/bash_completion";
                 LINGREP_FISH_PATH = "${pkgs.fish}/bin/fish";
 
-                # mold replaces GNU ld. Rebuilds were link-bound, not compute-
-                # bound: sys 3m22 vs user 2m28 on a full test-binary rebuild.
-                # darwin keeps the default ld64: mold never gained a Mach-O
-                # backend that survived, and ld64 is already the fast linker
-                # there. `scripts/check-build-env.sh` enforces the same split.
+                # Use `mold` on Linux and default `ld64` on darwin (upstream `mold`
+                # does not support Mach-O); `scripts/check-build-env.sh` checks this split.
                 RUSTFLAGS = lib.optionalString isLinux "-C link-arg=-fuse-ld=mold";
 
-                # Incremental compilation, deliberately overriding the
-                # CARGO_INCREMENTAL=0 and RUSTC_WRAPPER=sccache that arrive from
-                # the systemd user environment. sccache cannot cache incremental
-                # builds, and its measured hit rate here was 24.4%. The global
-                # settings are left alone; this override is repo-local.
+                # Clear `RUSTC_WRAPPER` and enable incremental builds locally;
+                # `sccache` does not cache incremental Rust compilation.
                 CARGO_INCREMENTAL = "1";
                 RUSTC_WRAPPER = "";
 
@@ -290,15 +261,10 @@
                   # shell's selected toolchain.
                   export RUST_SRC_PATH=${rustToolchain}/lib/rustlib/src/rust/library
                 ''
-                # Every export below names a Linux-only store path, so the
-                # interpolations must sit *inside* the conditional: forcing a
-                # ROCm derivation on darwin throws during evaluation, which
-                # gating only `devDeps` would not have prevented.
-                #
-                # `je_cv_…` is a jemalloc autoconf cache variable about glibc's
-                # GNU strerror_r, and LD_LIBRARY_PATH has no darwin meaning —
-                # DYLD_LIBRARY_PATH is not a substitute, since SIP strips it
-                # from system binaries.
+                # Interpolate Linux-only store paths inside the `isLinux` guard
+                # so darwin evaluation does not force Linux derivations.
+                # `je_cv_*` targets glibc `strerror_r`, and macOS SIP strips
+                # `DYLD_LIBRARY_PATH` from system binaries.
                 + lib.optionalString isLinux ''
                   export je_cv_strerror_r_returns_char_with_gnu_source=yes
                   export LD_LIBRARY_PATH=${
@@ -327,9 +293,7 @@
             ++ runtimeDeps
             ++ devDeps
             ++ [ pkgs.cargo-fuzz ]
-            # valgrind is marked broken on aarch64-darwin — there is no
-            # working arm64-macOS port — so it joins the gated set rather
-            # than the common one.
+            # `valgrind` is marked broken on `aarch64-darwin` in nixpkgs.
             ++ lib.optionals isLinux [ pkgs.valgrind ];
           mkDevShell =
             rustToolchain:
@@ -342,7 +306,8 @@
           # release and Nix package builds; rustup reads the same file outside Nix.
           pinnedToolchain = pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml;
 
-          # GitHub runners need room for the dictionary and Cargo artifacts.
+          # Minimal CI shell omitting `sqlx-cli`, profiling extras, and extra
+          # Sudachi dictionaries to reduce runner disk use.
           mkCiShell =
             extra:
             mkDevShellWith {
@@ -413,23 +378,9 @@
                   "$out/share/licenses/unidic-${lib.removePrefix "unidic-" name}-202512/"
                 target="$out/share/vibrato/${name}-202512.dic"
 
-                # Ship the dictionary uncompressed.
-                #
-                # A compressed dictionary does not replace its decompressed
-                # form, it *adds* to it: the loader expands the archive into
-                # `~/.cache/vibrato-rkyv` on first use and memory-maps that
-                # copy from then on. So compressing costs the archive *plus*
-                # the expansion — for cwj, 419 MB plus 1.31 GB against 1.31 GB
-                # of bytes — and buys a decompression, a cache directory, and
-                # the ways both can fail. Uncompressed is 24% less disk and a
-                # cold load falls from 0.91 s to 0.48 s with the page cache
-                # evicted too. It costs a larger store: 17.3 GB across the
-                # seven against 5.3 GB, which is the wrong trade only for a
-                # dictionary that is built and never loaded.
-                #
-                # A NAR is compressed for transfer, so this costs roughly the
-                # archive's bytes to substitute either way; what changes is
-                # local store size.
+                # Ship the decompressed `.dic` directly: `vibrato-rkyv` expands
+                # compressed `.dic.zst` inputs into `~/.cache/vibrato-rkyv` on
+                # first use instead of memory-mapping them in place.
                 mecab-dic-converter build-vibrato \
                   --dictionary-root ${unidicSrc} \
                   --output built.dic.zst
@@ -437,10 +388,8 @@
                 zstd -q -d -c built.dic.zst > "$target"
                 rm -f built.dic.zst
 
-                # The digest of these bytes reaches every prepared artifact's
-                # analysis identity, and the loader refuses anything whose
-                # magic it does not recognize. Check both here rather than at
-                # first use, where the failure is a user's query.
+                # Fail the build if the decompressed dictionary lacks the
+                # `vibrato-rkyv` magic header required by the loader.
                 magic=$(head -c 24 "$target")
                 if [ "$magic" != "VibratoTokenizerRkyv 0.6" ]; then
                   echo "unexpected dictionary magic: $magic" >&2
@@ -899,17 +848,13 @@
 
           formatter = pkgs.nixfmt;
 
-          # One merged definition rather than scattered `packages.<name> =`
-          # bindings, because the Linux-only entries at the end have to be
-          # *absent* on darwin: `lib.mkIf` leaves a flake-parts option declared
-          # but undefined, which errors on access instead of dropping the
-          # attribute.
+          # Merge Linux-only attributes with `lib.optionalAttrs` rather than
+          # `lib.mkIf`, which leaves flake-parts attributes declared but
+          # undefined on darwin.
           packages = {
             default = self'.packages.lingrep;
 
-            # The public package deliberately installs the one supported CLI.
-            # Other workspace binaries remain development targets, not part of
-            # the published command surface.
+            # Install only the `ling` CLI; other workspace binaries are internal development targets.
             lingrep =
               (mkLingrepPackage {
                 cargoExtraArgs = "--package lingrep";
@@ -974,8 +919,6 @@
             stanza-model-fr-gsd-morphology = stanzaModelFrGsdMorphology;
             stanza-model-ja-gsd-morphology = stanzaModelJaGsdMorphology;
           }
-          # The OCI images stuff host `pkgs` into a Linux image, so on darwin
-          # they would package Mach-O binaries rather than cross-compile.
           // lib.optionalAttrs isLinux {
           };
 
@@ -1028,19 +971,12 @@
             stanza-model-fr-gsd-morphology = stanzaModelSmoke;
           }
           // lib.optionalAttrs isLinux {
-            # The standard-shell smoke needs bubblewrap, which is Linux-only
-            # by construction (user namespaces).
-
-            # Smoke test for the NixOS module. Buildable in any sandbox; boot
-            # needs KVM. CI runs `nix flake check --no-build`, which reaches
-            # the driver build but skips the VM boot; on a machine with KVM
-            # the test runs end-to-end via `nix build .#checks.x86_64-linux
-            # .lingrep-web-nixos-smoke.driver && ./result/bin/nixos-test-driver`.
-            #
-            # `nixosTest` does not throw on darwin — it evaluates and then
-            # fails deep inside qemu — and the `meta.platforms` at
-            # test.nix:22 is documentation that excludes nothing, so dropping
-            # the attribute is the only thing that actually gates it.
+            # NixOS module smoke test. Building the driver works in any Linux
+            # sandbox, while booting the VM requires KVM (`nix build
+            # .#checks.x86_64-linux.lingrep-web-nixos-smoke.driver &&
+            # ./result/bin/nixos-test-driver`). Gated with `isLinux` because
+            # `nixosTest` evaluates on darwin and `meta.platforms` in `test.nix`
+            # does not exclude it from `nix flake check`.
             lingrep-web-nixos-smoke = import ./nix/modules/lingrep-web/test.nix {
               inherit pkgs;
               package = self'.packages.lingrep-web;
@@ -1048,9 +984,8 @@
               dictionary = vibratoDictCwj;
             };
 
-            # The corpus link naming rule, by evaluation rather than by boot,
-            # so `nix flake check --no-build` reaches it where it reaches only
-            # the smoke test's driver.
+            # Pure-evaluation corpus symlink naming check; runs under
+            # `nix flake check --no-build` without KVM.
             lingrep-web-corpus-link-naming = import ./nix/modules/lingrep-web/link-naming-test.nix {
               inherit pkgs;
               package = self'.packages.lingrep-web;

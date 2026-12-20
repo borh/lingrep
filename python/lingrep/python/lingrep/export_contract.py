@@ -12,7 +12,7 @@ def require_complete(
     allow_sample: bool = False,
     emitted: int | None = None,
 ) -> None:
-    """Require all results in the selected scope. Sampling needs explicit consent."""
+    """Require full coverage of the selected scope unless `allow_sample` is true."""
     if complete is None:
         raise ValueError("missing complete event")
     if complete.get("coverage") != "full" or complete.get("termination") != "eof":

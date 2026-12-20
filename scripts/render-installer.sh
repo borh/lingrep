@@ -3,8 +3,7 @@
 #
 #   scripts/render-installer.sh <version> <output>
 #
-# Fills in the version the published installer installs by default. The
-# release workflow attaches the output to the release as install.sh.
+# Substitutes RELEASE_VERSION for the release asset attached as install.sh.
 set -euo pipefail
 
 version=${1:?usage: scripts/render-installer.sh <version> <output>}

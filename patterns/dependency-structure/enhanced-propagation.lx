@@ -1,6 +1,7 @@
-# Enhanced dependency propagation and reconstruction motifs over CoNLL-U DEPS.
-# The consuming body anchors on a word node, so root-attached empty predicates
-# without a word-node anchor are outside `elided_predicate_argument`.
+# Propagation and reconstruction motifs in CoNLL-U enhanced dependencies
+# (`DEPS`). Each pattern body matches an overt word token, so root-attached
+# empty predicates with no overt word-node governor are excluded from
+# `elided_predicate_argument` and `nested_elided_predicate_argument`.
 
 defaults
   status: "experimental"

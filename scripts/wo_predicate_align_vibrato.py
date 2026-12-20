@@ -1,19 +1,16 @@
 #!/usr/bin/env python3
 """Align the tracked Vibrato/UniDic ヲ格 rule with the GiNZA dependency arm.
 
-The primary comparison in ``wo_predicate_compare.py`` keeps one token set. This
-script measures the *tracked* instrument — ``sketch_wo_predicate`` in
-``patterns/lexicon/sketch-grammar.lx`` over a Vibrato/UniDic analysis of the same
-JSONL — against ``wo_predicate_dep`` over the GiNZA CoNLL-U, so the number the
-proposal cites is about the catalog the reader can run.
+Compares ``sketch_wo_predicate`` in ``patterns/lexicon/sketch-grammar.lx`` over a
+Vibrato/UniDic analysis of the exported JSONL against ``wo_predicate_dep`` over
+the GiNZA CoNLL-U parse of the same sentences.
 
-The two tokenizations differ, so the join key is the character position of
-the を particle in the sentence text, which both agree on. Vibrato records
-carry no character offsets (``supplies_char_offsets`` is false for JSONL), so
-they are rebuilt here from ``ling tokenize --tsv``: each sentence's token
-surfaces are aligned left to right into the sentence text, skipping whitespace
-the analyzer dropped. A sentence whose surfaces cannot be aligned is counted
-and excluded rather than guessed.
+Because the two tokenizations differ, matches are joined by the character offset
+of the を particle in the sentence text. Vibrato JSONL records carry no character
+offsets (``supplies_char_offsets`` is false), so offsets are reconstructed from
+``ling tokenize --tsv`` by aligning token surfaces left to right while skipping
+whitespace that the analyzer dropped. Sentences whose surfaces do not align are
+counted and excluded.
 
 Inputs:
 
@@ -87,7 +84,6 @@ def main(argv: list[str] | None = None) -> int:
             key = (data["document_ordinal"], data["document_sentence_ordinal"], captures["w"]["start"])
             dep[key] = captures["head"]["start"]
 
-    # Sentence texts by (doc, sent).
     texts: dict[tuple[int, int], str] = {}
     with args.jsonl.open(encoding="utf-8") as handle:
         for doc, line in enumerate(handle):
@@ -95,7 +91,6 @@ def main(argv: list[str] | None = None) -> int:
                 if (doc, sent) in vib:
                     texts[(doc, sent)] = text
 
-    # Token surfaces for sentences that have Vibrato matches, then alignment.
     surfaces: dict[tuple[int, int], list[tuple[int, str]]] = collections.defaultdict(list)
     with args.tokens_tsv.open(encoding="utf-8", newline="") as handle:
         for row in csv.reader(handle, delimiter="\t"):

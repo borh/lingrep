@@ -187,8 +187,7 @@ install_file() { # source destination mode
     mv -f "$slot/next" "$2"
 }
 
-# Copies the manual pages and completions an archive carries; older archives
-# without them install the binary alone.
+# Copy any manual pages, completions, and license files present in the archive.
 install_data() { # unpacked archive, data directory
     for page in "$1"/share/man/man1/*.1; do
         [ -f "$page" ] && install_file "$page" "$2/man/man1/${page##*/}" 644

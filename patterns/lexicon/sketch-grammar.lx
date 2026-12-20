@@ -8,10 +8,8 @@ analyzer: { family: "vibrato", resource: "unidic-csj", segmentation: ["input", "
 # Japanese sketch grammar from JpWaC (Srdanović Erjavec, Erjavec & Kilgarriff
 # 2008), re-derived from ChaSen tags to UniDic-CWJ 202512.
 #
-# `key:` fields are ordered by capture name rather than declaration order, so
-# each `summarize` row reads `(collocate, head)`. Keys use `norm` because
-# `orthbase` separates 行う from 行なう and `lemma` carries UniDic's
-# disambiguator (`パネル-panel`).
+# Keys use `norm` because `orthbase` separates 行う from 行なう and `lemma`
+# carries UniDic's disambiguator (`パネル-panel`).
 #
 # Because these are bounded-gap linear rules rather than a parse, an argument
 # governed by an intervening nominal predicate (Nを対象にVを実施) attaches to
@@ -181,8 +179,8 @@ pattern sketch_wa_predicate :=
   (@sk_gap){0,5}
   (?<head> @sk_predicate).
 
-# The bare-compound branch of JpWaC's rule is omitted because UniDic makes
-# 読み直す a single token.
+# The bare-compound branch of JpWaC's rule is omitted because UniDic tokenizes
+# 読み直す as a single token.
 
 role: "research"
 relation: "V_te_bound"

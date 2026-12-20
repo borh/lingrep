@@ -44,7 +44,7 @@ def match_counts(rows):
                     raise TypeError("expected token text")
                 if tokens.setdefault(token["index"], attrs["text"]) != attrs["text"]:
                     raise ValueError(
-                        "overlapping match evidence disagrees on token text"
+                        "overlapping match evidence has conflicting token text"
                     )
         sentence = [tokens[i] for i in sorted(tokens)]
         words.update(sentence)

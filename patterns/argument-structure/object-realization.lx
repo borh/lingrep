@@ -1,7 +1,7 @@
-# Direct-object realization by verbal lemma and dependent class. Anonymous
-# dependency-edge existence (`_`) emits one record per verbal head even when a
-# head has several matching dependents, and requires a complete basic
-# dependency tree on the sentence.
+# Direct-object realization by verbal lemma and dependent class. Existential
+# dependency targets emit one record per verbal head even when a head has
+# several matching dependents, and the catalog requires a complete basic
+# dependency tree on each sentence.
 
 defaults
   status: "experimental"

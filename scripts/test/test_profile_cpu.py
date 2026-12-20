@@ -91,7 +91,7 @@ class AttributionTests(unittest.TestCase):
                 self.assertFalse(profile.is_truncated([("lingrep::main", LING), (root, LIBC)]))
         self.assertTrue(profile.is_truncated([("lingrep::main", LING), ("[unknown]", "[unknown]")]))
 
-    def test_leaf_library_names_c_symbols_and_rust_crates(self):
+    def test_leaf_library_identifies_c_symbols_and_rust_crates(self):
         self.assertEqual(profile.library_of("ZSTD_buildFSETable_body_bmi2", LING), "zstd")
         self.assertEqual(profile.library_of("<compact_str::CompactString>::new::<&str>", LING),
                          "compact_str")

@@ -60,7 +60,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             batch_size=args.batch_size,
             lock_digest=lock_digest,
         )
-    except Exception as error:  # The process boundary owns terminal diagnostics.
+    except Exception as error:
         print(f"lingrep-spacy-adapter: {error}", file=sys.stderr, flush=True)
         return 1
     return 0

@@ -1,13 +1,11 @@
-# The corpus link naming rule, checked by evaluation rather than by booting.
+# Pure-evaluation check for corpus symlink naming in the generated `ExecStart`.
 #
-# `nix/modules/lingrep-web/test.nix` proves the unit starts, but it needs KVM, so CI
-# reaches only its driver build. This check is pure evaluation: it reads the
-# generated `ExecStart` and asserts what the corpus arguments point at.
-#
-# What it guards is a silent failure. lingrep-web infers a source's reader from its
-# path extension, so a StateDirectory link named after the attrset key alone
-# handed a `.jsonl` corpus to the Markdown dialect — one file became one
-# document, one JSONL line became one sentence, and nothing errored. See
+# `nix/modules/lingrep-web/test.nix` requires KVM to boot the VM, so CI builds
+# only its driver; this check evaluates the module and verifies the corpus
+# arguments directly. `lingrep-web` infers a source's format from its path
+# extension (`lingrep_core::corpus::resolve_input_format`), so a StateDirectory
+# symlink must preserve the source extension instead of using the attrset key
+# alone.
 
 { pkgs, package, ... }:
 
@@ -22,8 +20,7 @@ let
         ./nixos.nix
       ];
 
-      # Enough of a system to evaluate. Nothing here is built or booted; the
-      # check reads one string off the generated unit.
+      # Minimal NixOS config required for module evaluation without building or booting.
       boot.loader.grub.enable = false;
       fileSystems."/" = {
         device = "/dev/null";
@@ -36,16 +33,12 @@ let
         package = package;
         dictionary = "/etc/lingrep-web/dummy.dic";
         corpora = {
-          # A source with an extension: the case that broke.
           default = {
             path = "/srv/corpora/papers-corpus.jsonl";
           };
-          # A source without one — a Markdown document directory, which is
-          # what an extensionless path already resolved to.
           notes = {
             path = "/srv/corpora/notes";
           };
-          # A prepared artifact, recognized structurally rather than by name.
           bccwj = {
             path = "/srv/corpora/bccwj.g1.a1.deadbeef.locally-executed.lingcorpus";
           };
@@ -55,25 +48,23 @@ let
     }
   );
 
-  # `escapeShellArgs` quotes any token carrying `=`, so a `--corpus NAME=PATH`
-  # argument arrives single-quoted and `--input PATH` does not. Strip the
-  # quotes rather than write two shapes of expectation, which would pin the
-  # escaping and not the naming.
+  # `lib.escapeShellArgs` single-quotes `--corpus NAME=PATH` tokens (because of `=`)
+  # but leaves `--input PATH` unquoted; strip single quotes to match paths uniformly.
   execStart = lib.replaceStrings [ "'" ] [ "" ] (
     toString system.config.systemd.services.lingrep-web.serviceConfig.ExecStart
   );
 
   expectations = [
     {
-      name = "a source keeps its extension, so format inference sees the corpus the operator declared";
+      name = "source with extension preserves its extension in the StateDirectory symlink";
       needle = "--input /var/lib/lingrep-web/corpora/default.jsonl";
     }
     {
-      name = "an extensionless source is linked under the bare key, unchanged";
+      name = "extensionless source is linked under the attrset key";
       needle = "--corpus notes=/var/lib/lingrep-web/corpora/notes";
     }
     {
-      name = "an artifact takes the same rule rather than a second one";
+      name = "prepared artifact preserves its .lingcorpus extension in the StateDirectory symlink";
       needle = "--corpus bccwj=/var/lib/lingrep-web/corpora/bccwj.lingcorpus";
     }
   ];

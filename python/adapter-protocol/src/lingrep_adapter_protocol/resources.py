@@ -12,8 +12,8 @@ RUNTIME_RECEIPT_FILE = "lingrep-runtime.json"
 RUNTIME_IDENTITY_FILE = "lingrep-runtime-identity.json"
 RUNTIME_IDENTITY_FORMAT = "lingrep.adapter-runtime-identity/v2"
 PLATFORM_KERNEL_DISTRIBUTIONS = frozenset({"thinc-apple-ops"})
-# The adapter semantics revision identifies the output of lingrep's own
-# adapter code, so their distribution versions stay out of the identity.
+# Adapter distribution versions are excluded from runtime identity because
+# ADAPTER_SEMANTICS_REVISION identifies adapter output.
 ADAPTER_DISTRIBUTIONS = frozenset(
     {"lingrep-adapter-protocol", "lingrep-spacy-adapter", "lingrep-stanza-adapter"}
 )
@@ -64,7 +64,7 @@ def resource_manifest_digest(
 def implementation_manifest_digest(
     manifest_root: Path, kind: Literal["spacy", "stanza"]
 ) -> str:
-    """Return the digest lingrep computes over a staged adapter's code files."""
+    """Return the digest that lingrep computes over a staged adapter's code files."""
 
     project = Path(f"{kind}-adapter")
     protocol = Path("adapter-protocol")

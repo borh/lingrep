@@ -76,7 +76,7 @@ def save_model(model: str, destination: Path, *, offline: bool = False) -> None:
         return
     if offline:
         raise ValueError(
-            f"{model} needs Hugging Face downloads; rerun setup without --offline"
+            f"{model} requires Hugging Face downloads; rerun setup without --offline"
         )
     import shutil
     import tempfile
@@ -168,7 +168,7 @@ def _drop_sudachitra_auto_map(path: Path) -> None:
     if auto_map is None:
         return
     if auto_map != {"AutoTokenizer": [SUDACHITRA_TOKENIZER, None]}:
-        raise ValueError(f"{path.parent.name} names tokenizer code lingrep lacks")
+        raise ValueError(f"{path.parent.name} references unsupported tokenizer code")
     path.write_text(json.dumps(value, ensure_ascii=False))
 
 
@@ -187,7 +187,9 @@ def _point_transformer_at(path: Path, repository: str, local: Path) -> None:
                 shims[index] = srsly.msgpack_dumps(shim)
                 replaced += 1
     if replaced != 1:
-        raise ValueError(f"{path} names {repository} in {replaced} shims, not one")
+        raise ValueError(
+            f"{path} references {repository} in {replaced} shims, expected 1"
+        )
     path.write_bytes(srsly.msgpack_dumps(value))
 
 

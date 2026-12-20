@@ -42,7 +42,8 @@ SELECT sentence, position AS id, w.word, try_cast(w.head AS BIGINT) AS parent, w
 FROM sentences, unnest(evidence.words) WITH ORDINALITY AS u(w, position);
 
 -- Governor IDs index all sentence annotations. Distance uses the surface rank
--- among bunsetsu alone. A null governor needs an observed word root in the span.
+-- among bunsetsu alone. A null governor resolves to root (0) only when its
+-- span contains an observed word root.
 CREATE TEMP TABLE bunsetsu AS
 SELECT sentence, span_index - 1 AS span_id, s.governor, s.start AS first_word,
        s.end AS past_end, word_count,

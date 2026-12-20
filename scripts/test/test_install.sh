@@ -50,7 +50,7 @@ for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu aarch64-apple-d
     make_archive "$target"
 done
 
-# curl: refuse anything but the HTTPS-only flags, then serve the release
+# curl: reject anything but the HTTPS-only flags, then serve the release
 # directory by file name and log the URL.
 cat >"$stubs/curl" <<'EOF'
 #!/usr/bin/env bash
@@ -175,10 +175,10 @@ for shell in "${shells[@]}"; do
     run 0 TEST_UNAME_S=Darwin TEST_UNAME_M=x86_64 TEST_TRANSLATED=1 && [[ $(requested "ling-$version-aarch64-apple-darwin") == 1 ]] || fail "Rosetta shell on Apple silicon"
     run 0 TEST_UNAME_S=Darwin TEST_UNAME_M=arm64 SHELL=/bin/zsh && [[ -f "$home/.zshrc" ]] || fail "zsh startup file"
 
-    # Refusals install nothing.
-    run 1 TEST_UNAME_S=MINGW64_NT-10.0 && [[ $out == *WSL* ]] || fail "Windows refusal names WSL"
-    run 1 TEST_GLIBC=2.31 && [[ $out == *"glibc 2.31 is too old"* ]] || fail "old glibc refusal"
-    run 1 TEST_LDD='musl libc (x86_64)' && [[ $out == *musl* ]] || fail "musl refusal"
+    # Rejections install nothing.
+    run 1 TEST_UNAME_S=MINGW64_NT-10.0 && [[ $out == *WSL* ]] || fail "Windows rejection reports WSL"
+    run 1 TEST_GLIBC=2.31 && [[ $out == *"glibc 2.31 is too old"* ]] || fail "old glibc rejection"
+    run 1 TEST_LDD='musl libc (x86_64)' && [[ $out == *musl* ]] || fail "musl rejection"
     run 1 LING_VERSION=latest && [[ $out == *"must look like"* ]] || fail "version validation"
     run 1 LING_INSTALL_DIR=relative/bin && [[ $out == *absolute* ]] || fail "relative install dir"
     run 0 LING_DOWNLOAD_BASE=https://mirror.example/lingrep/releases/download/ \
@@ -186,7 +186,7 @@ for shell in "${shells[@]}"; do
             && $(grep -c github.com "$temporary/curl.log") == 0 ]] || fail "LING_DOWNLOAD_BASE mirror"
     run 1 LING_DOWNLOAD_BASE=http://mirror.example/lingrep/releases/download \
         && [[ $out == *"must be an https:// URL"* && ! -e "$temporary/curl.log" ]] || fail "plain-HTTP download base"
-    [[ ! -e "$home/.local/bin/ling" ]] || fail "a refusal left a binary behind"
+    [[ ! -e "$home/.local/bin/ling" ]] || fail "a rejection left a binary behind"
     run 0 LING_DOWNLOAD_BASE=https://review-user:review-password@mirror.example/lingrep/releases/download/ \
         && [[ $(grep -c '^https://review-user:review-password@mirror.example/' "$temporary/curl.log") == 2 ]] || fail "authenticated mirror"
     run 1 TEST_CURL_FAIL=1 LING_DOWNLOAD_BASE=https://review-user:review-password@mirror.example/lingrep/releases/download/ \
@@ -249,12 +249,12 @@ for shell in "${shells[@]}"; do
     run 1 && [[ $out == *"checksum mismatch"* && ! -e "$home/.local/bin/ling" ]] || fail "checksum mismatch"
     cp "$temporary/good.tar.gz" "$release/ling-$version-x86_64-unknown-linux-gnu.tar.gz"
 
-    # An archive with an entry outside its top-level directory is refused.
+    # An archive with an entry outside its top-level directory is rejected.
     make_archive x86_64-unknown-linux-gnu stray-file
     run 1 && [[ $out == *"entries outside"* && ! -e "$home/.local/bin/ling" ]] || fail "stray archive entry"
     make_archive x86_64-unknown-linux-gnu
 
-    # A copy that is not from a release asks for LING_VERSION.
+    # An unpublished copy requires LING_VERSION.
     status=0
     out=$(env -i HOME="$temporary/home" PATH="$stubs:$PATH" TEST_UNAME_S=Linux TEST_UNAME_M=x86_64 \
         "$shell" "$repo_root/scripts/install.sh" 2>&1) || status=$?

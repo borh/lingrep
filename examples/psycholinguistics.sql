@@ -51,7 +51,7 @@ SELECT sentence, id.value::BIGINT AS bunsetsu_id, first_token, past_end, surface
 FROM hits, LATERAL json_each(bunsetsu_ids) id
 WHERE pattern = 'reading_bunsetsu'
 UNION ALL
--- Earlier query/v2 producers expose the IDs through the evidence array alone.
+-- Producers that omit whole_span_ids expose bunsetsu IDs only in evidence.spans.
 SELECT sentence, s.key::BIGINT, first_token, past_end, surface,
        (s.value->>'governor')::BIGINT
 FROM hits, LATERAL json_each(spans) s

@@ -1,18 +1,5 @@
-# Option schema for the lingrep-web NixOS module.
-#
-# An operator declares:
-#   * one dictionary path (a Vibrato `*.dic.zst` or `*.dic`);
-#   * an attrset of corpora keyed by name; the optional entry named
-#     `default` becomes the `--input` corpus and the others become
-#     repeated `--corpus NAME=PATH` (a server with only named corpora is
-#     valid, because `--input` is optional in the binary). Each entry is
-#     either a corpus *source* or a prepared `.lingcorpus` artifact, which
-#     is how a format lingrep-web has no reader for reaches the browser;
-#   * a list of pattern catalogs (each a directory containing `*.lx` files);
-#   * host/port/firewall settings;
-#   * logging environment.
-#
-# The activator lives in `nixos.nix`; this file is the option shape alone.
+# Option declarations for `services.lingrep-web`. Service configuration and
+# activation live in `nixos.nix`.
 
 { lib, ... }:
 
@@ -34,23 +21,23 @@
     user = lib.mkOption {
       type = lib.types.str;
       default = "lingrep-web";
-      description = "System user the lingrep-web process runs as.";
+      description = "System user that runs the lingrep-web process.";
     };
 
     group = lib.mkOption {
       type = lib.types.str;
       default = "lingrep-web";
-      description = "System group the lingrep-web process runs as.";
+      description = "System group for the lingrep-web process.";
     };
 
     dictionary = lib.mkOption {
       type = lib.types.path;
       description = ''
         Path to the Vibrato dictionary (`*.dic.zst` or `*.dic`). The flake's
-        `vibrato-dict-cwj` (and other `vibrato-dict-*` outputs) point at
-        suitable files; pass the result of `nix build .#vibrato-dict-cwj
-        --no-link --print-out-paths` joined with
-        `/share/vibrato/unidic-cwj-202512.dic.zst`.
+        `vibrato-dict-cwj` (and other `vibrato-dict-*` outputs) provide
+        uncompressed dictionaries; pass the result of `nix build
+        .#vibrato-dict-cwj --no-link --print-out-paths` joined with
+        `/share/vibrato/unidic-cwj-202512.dic`.
       '';
     };
 
@@ -61,23 +48,24 @@
             path = lib.mkOption {
               type = lib.types.path;
               description = ''
-                Filesystem path to the corpus. Either a **source** — a file
-                or a directory lingrep-web reads and prepares itself — or a
-                **prepared V8 artifact**, a directory carrying a
-                `manifest.json` (`lingrep_corpus::is_prepared_artifact` tells the
-                two apart structurally, so nothing declares which this is).
+                Filesystem path to the corpus: either a source file or
+                directory that `lingrep-web` reads and prepares, or a prepared
+                V1 artifact directory containing `manifest.json`
+                (`lingrep_corpus::is_prepared_artifact` distinguishes them
+                structurally).
 
-                A prepared artifact is producer-free: it records the reader
-                that built it, is read in place, and is never written to or
-                deleted. That is the supported route for a format lingrep-web has
-                no reader for — notably BCCWJ, whose C-XML reader lives in
-                `ling`. Passing a BCCWJ *distribution root* here is
-                refused at startup; prepare it first with
-                `ling corpus build --input-format bccwj <root>` and
-                declare the resulting `*.lingcorpus` directory.
+                A prepared artifact records the reader that built it, is read
+                in place, and is neither modified nor deleted. Prepared
+                artifacts are the supported route for formats without a
+                `lingrep-web` reader, such as BCCWJ (whose C-XML reader is in
+                `ling`). Passing a BCCWJ distribution root is rejected at
+                startup; prepare it first with
+                `ling corpus build --input-format bccwj <root>` and point
+                `path` to the resulting `*.lingcorpus` directory.
 
-                Write this as a Nix *string*, not a path literal: an
-                unquoted `/data/…` would copy the corpus into the store.
+                Write this value as a Nix string rather than a path literal;
+                an unquoted `/data/...` path copies the corpus into the Nix
+                store.
               '';
             };
             format = lib.mkOption {
@@ -90,22 +78,22 @@
               );
               default = null;
               description = ''
-                Override the inferred corpus format. Only meaningful on the
-                `default` corpus: lingrep-web forwards it as `--input-format`, a
-                single global override, and refuses it when more than one
-                corpus is declared. Setting `format` on a non-default entry
-                is a module-level error — drop the field there and let
-                lingrep-web infer per path.
+                Override the inferred corpus format. Valid only on the
+                `default` corpus when no other corpus is declared: the module
+                forwards this option as `--input-format`, a single global
+                override that `lingrep-web` rejects when multiple corpora are
+                configured. Setting `format` on a non-default entry fails
+                module evaluation; omit `format` so `lingrep-web` infers each
+                corpus format from its path.
 
-                There is deliberately no `bccwj` value: `--input-format
-                bccwj` is a ling format that lingrep-web refuses. Serve a
-                BCCWJ corpus as a prepared artifact instead (see `path`).
+                The enum omits `bccwj` because `lingrep-web` rejects
+                `--input-format bccwj`; serve a BCCWJ corpus as a prepared
+                artifact instead (see `path`).
 
-                Reader configuration reaches artifact identity, so lingrep-web
-                *refuses* `--input-format` for a prepared artifact rather
-                than ignoring it — a unit that passed both would fail to
-                start. The assertion in `nixos.nix` catches the case it can
-                see at eval time, a `path` ending in `.lingcorpus`.
+                Because reader configuration affects artifact identity,
+                `lingrep-web` rejects `--input-format` on a prepared artifact
+                at startup. `nixos.nix` checks for a `.lingcorpus` suffix at
+                evaluation time.
               '';
             };
           };
@@ -149,11 +137,12 @@
       example = [ "/var/lib/lingrep-tables/papers.reading" ];
       description = ''
         Reading sidecars written by `ling corpus render`, each passed as
-        `--reading-sidecar`. A sidecar shows the documents of the prepared
-        Markdown `.lingcorpus` artifact in `corpora` it was rendered from as
-        rendered Markdown; a corpus without one keeps the sentence reader. A
-        sidecar that matches no declared artifact, or was written by another
-        renderer revision, stops startup with an error naming the sidecar.
+        `--reading-sidecar`. Each sidecar enables rendered Markdown display
+        for the prepared Markdown `.lingcorpus` artifact in `corpora` from
+        which it was rendered; a corpus without a sidecar uses the sentence
+        reader. A sidecar that matches no declared artifact, or was written
+        by another renderer revision, stops startup with an error naming the
+        sidecar.
       '';
     };
 
@@ -197,8 +186,8 @@
         example = "patterns/patterns/discourse/sentence-final.lx";
         description = ''
           Path to the editor seed file, forwarded verbatim as `--patterns`
-          and so resolved against the unit's **working directory**
-          (`/var/lib/lingrep-web`) — not against `--pattern-root`.
+          and resolved against the unit's working directory
+          (`/var/lib/lingrep-web`), not against `--pattern-root`.
 
           The assembled root is `<state>/patterns/`, and the activation
           script puts each catalog under its own basename inside it, so a
@@ -220,14 +209,14 @@
         default = [ ];
         description =
           ""
-          + "Comma list of section labels to admit (`--md-include-sections`). "
-          + "Empty (the default) omits the flag, which admits every label; "
-          + "lingrep-web refuses the flag itself in its empty spelling.";
+          + "Comma-separated list of section labels to admit (`--md-include-sections`). "
+          + "When empty (the default), the module omits the flag to admit every label "
+          + "because `lingrep-web` rejects an empty `--md-include-sections` value.";
       };
       excludeSections = lib.mkOption {
         type = lib.types.listOf lib.types.str;
         default = [ "references" ];
-        description = "Comma list of section labels to reject (`--md-exclude-sections`).";
+        description = "Comma-separated list of section labels to exclude (`--md-exclude-sections`).";
       };
       selfLabels = lib.mkOption {
         type = lib.types.listOf lib.types.str;
@@ -241,10 +230,10 @@
         type = lib.types.str;
         default = "127.0.0.1";
         description = ''
-          Address to bind. Default loopback. Changing this is opt-in: lingrep-web
-          binds whatever the operator asks, but the recommended deployment is
-          "loopback + reverse proxy" so TLS and access control stay outside
-          lingrep-web.
+          Address to bind (`--host`). Defaults to loopback (`127.0.0.1`).
+          `lingrep-web` binds any configured address, but deploying on
+          loopback behind a reverse proxy keeps TLS and access control outside
+          `lingrep-web`.
         '';
       };
       port = lib.mkOption {
@@ -296,8 +285,7 @@
           Maximum bytes accepted for one physical input record
           (`--max-record-bytes`). The default mirrors
           `lingrep_core::execution::DEFAULT_MAX_INPUT_RECORD_BYTES` (1 MiB); raise
-          it when reading Markdown or JSONL documents that are known to
-          exceed the default.
+          it when reading Markdown or JSONL documents that exceed the default.
         '';
       };
     };

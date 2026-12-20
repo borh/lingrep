@@ -3,8 +3,8 @@ defaults
 end
 
 # Cost probes for unrolled counting constraints (`_x2`/`_x3`/`_x4` を
-# occurrences separated by `_n4`/`_n8`/`_n16` gap tokens), using a copy of
-# `double-wo.lx`'s particle, anchor, and gap predicates.
+# occurrences separated by `_n4`/`_n8`/`_n16` gap tokens). The particle,
+# anchor, and gap fragments are copied from `double-wo.lx`.
 
 set COUNTING_NON_CONTENT := {動詞, 助動詞, 補助記号}.
 

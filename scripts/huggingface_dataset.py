@@ -7,7 +7,7 @@
 # ]
 #
 # [tool.uv]
-# # Keep this here rather than in a user-global ~/.config/uv/uv.toml: the
+# # Keep `exclude-newer` here rather than in a user-global ~/.config/uv/uv.toml: the
 # # sidecar lock records `exclude-newer-span`, and uv re-resolves when the
 # # active value does not match what the lock recorded. Untracked,
 # # `uv lock --check --script` passes only on the machine that wrote it.
@@ -89,7 +89,6 @@ def write_rows(
     metadata_fields: list[str],
     limit: int | None,
 ) -> int:
-    """Write projected rows incrementally and return their count."""
     count = 0
     selected_rows = rows if limit is None else islice(rows, limit)
     for row_number, row in enumerate(selected_rows, start=1):
@@ -112,7 +111,6 @@ def write_rows(
 
 
 def validate_conllu_row(row: Mapping[str, Any], *, row_number: int) -> None:
-    """Validate the parallel word columns consumed by the CoNLL-U encoder."""
     for field in CONLLU_WORD_FIELDS:
         if field not in row:
             raise ProjectionError(
@@ -134,7 +132,6 @@ def validate_conllu_row(row: Mapping[str, Any], *, row_number: int) -> None:
 
 
 def encode_conllu_row(row: Mapping[str, Any], upos_names: list[str] | None) -> str:
-    """Encode one validated row with the maintained UD implementation."""
     from ud_hf_parquet_tools import example_to_conllu
 
     return example_to_conllu(row, upos_names)
@@ -147,7 +144,6 @@ def write_conllu_rows(
     limit: int | None,
     upos_names: list[str] | None,
 ) -> int:
-    """Stream canonical UD rows through the maintained CoNLL-U encoder."""
     count = 0
     selected_rows = rows if limit is None else islice(rows, limit)
     for row_number, row in enumerate(selected_rows, start=1):
@@ -235,7 +231,6 @@ def parser() -> argparse.ArgumentParser:
 
 
 def validate_projection_options(arguments: argparse.Namespace) -> None:
-    """Reject projection options that do not belong to the selected format."""
     if arguments.output_format != "conllu":
         return
     if arguments.text_field is not None:
@@ -245,7 +240,6 @@ def validate_projection_options(arguments: argparse.Namespace) -> None:
 
 
 def dataset_rows(arguments: argparse.Namespace) -> Iterable[Mapping[str, Any]]:
-    """Open the selected split with the maintained Hugging Face client."""
     from datasets import load_dataset
 
     options: dict[str, Any] = {
@@ -258,7 +252,6 @@ def dataset_rows(arguments: argparse.Namespace) -> Iterable[Mapping[str, Any]]:
 
 
 def conllu_upos_names(rows: Any) -> list[str] | None:
-    """Read optional ClassLabel names from a Hugging Face dataset schema."""
     features = getattr(rows, "features", None)
     if features is None:
         return None
@@ -273,7 +266,6 @@ def write_selected_rows(
     output: TextIO,
     arguments: argparse.Namespace,
 ) -> int:
-    """Write rows using the explicitly selected standard corpus projection."""
     if arguments.output_format == "conllu":
         return write_conllu_rows(
             rows,
@@ -363,7 +355,7 @@ def write_new_file(
     rows: Iterable[Mapping[str, Any]],
     arguments: argparse.Namespace,
 ) -> int:
-    """Publish a complete file atomically without replacing an existing source."""
+    """Publish a complete file atomically without replacing an existing destination."""
     destination = destination.absolute()
     parent = destination.parent
     if not parent.is_dir():

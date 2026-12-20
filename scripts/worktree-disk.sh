@@ -7,7 +7,7 @@
 #
 # Report mode (no args) is read-only and is the default. --clean-targets and
 # --remove-merged are gated: they print exactly what would be affected,
-# refuse any tree with a running cargo/rustc process, and prompt for
+# skip any tree with a running cargo/rustc process, and prompt for
 # confirmation unless --yes is given. The current tree and any dirty tree
 # are never acted on, under any flag combination.
 set -euo pipefail
@@ -29,7 +29,7 @@ Run without arguments for a read-only report of target/ sizes and worktree statu
   --yes             skip the confirmation prompt
 
 Never acts on the current tree or a tree with uncommitted changes (DIRTY),
-even with --yes. Refuses to act on a tree with a running cargo/rustc process.
+even with --yes. Skips any tree with a running cargo/rustc process.
 EOF
 }
 
@@ -61,10 +61,8 @@ if [ "$SHOW_EXTENTS" -eq 1 ] && { [ "$DO_CLEAN" -eq 1 ] || [ "$DO_REMOVE" -eq 1 
     exit 2
 fi
 
-# --- worktree enumeration -------------------------------------------------
-#
-# Enumerate from shared git metadata, not a ".worktrees/*" glob, so this
-# works from any worktree. The main checkout is always the first entry.
+# Enumerate from `git worktree list --porcelain` so enumeration works from any
+# worktree; the main checkout is always first.
 
 WT_PATH=()
 WT_BRANCH=() # empty string means detached HEAD
@@ -105,15 +103,11 @@ fi
 CURRENT_REAL="$(realpath "$(git rev-parse --show-toplevel)")"
 MAIN_TREE_REAL="$(realpath "${WT_PATH[0]}")"
 
-# Default branch, resolved but with a documented fallback: this repo's
-# default branch is "main"; if origin/HEAD isn't set up, assume "main".
 MAIN_BRANCH=""
 if ref="$(git symbolic-ref -q refs/remotes/origin/HEAD 2>/dev/null)"; then
     MAIN_BRANCH="${ref#refs/remotes/origin/}"
 fi
 [ -n "$MAIN_BRANCH" ] || MAIN_BRANCH="main"
-
-# --- per-tree helpers ------------------------------------------------------
 
 # An outer target directory already accounts for its nested target directories.
 target_dirs_for() {
@@ -121,15 +115,12 @@ target_dirs_for() {
     mapfile -t TARGET_DIRS < <(find "$tree" -name .worktrees -prune -o -name target -type d -print -prune 2>/dev/null)
 }
 
-# Sums the size (MB) of the dirs currently in TARGET_DIRS.
 sum_target_mb() {
     local total=0 t sz
     for t in "${TARGET_DIRS[@]}"; do
         [ -n "$t" ] || continue
-        # Guarded: `set -o pipefail` makes a bare assignment propagate du's
-        # exit status (e.g. a permission-denied subtree), and `set -e` would
-        # then kill the whole report with no output. The ${sz:-0} fallback
-        # alone is NOT enough -- it is unreachable once set -e fires.
+        # Guard with `if` because `set -eo pipefail` aborts on a non-zero `du`
+        # exit before `${sz:-0}` runs.
         if ! sz="$(du -sm "$t" 2>/dev/null | cut -f1)"; then
             sz=0
         fi
@@ -138,27 +129,23 @@ sum_target_mb() {
     printf '%s\n' "$total"
 }
 
-# Classifies a non-current, non-main tree as DIRTY, MERGED, or ACTIVE.
-# Detached HEAD or an unresolvable comparison against $MAIN_BRANCH must
-# never be classified MERGED -- deleting unmerged work is unrecoverable.
+# Classify a non-current, non-main tree as PRUNABLE, DIRTY, MERGED, or ACTIVE;
+# detached HEAD or an unresolvable comparison against $MAIN_BRANCH is never MERGED.
 classify_tree() {
     local tree="$1" branch="$2"
     local dirty unmerged
 
-    # A worktree whose directory no longer exists is still listed by
-    # `git worktree list --porcelain` (marked "prunable") -- exactly the state
-    # this tool exists to surface, and one --remove-merged can itself create if
-    # interrupted. Report it distinctly instead of dying.
+    # `git worktree list --porcelain` still lists prunable worktrees whose
+    # directories are gone.
     if [ ! -d "$tree" ]; then
         printf 'PRUNABLE\n'
         return
     fi
 
-    # Guarded for the same reason as sum_target_mb: under `set -o pipefail` a
-    # bare assignment propagates git's exit status and `set -e` kills the
-    # entire report, for every tree, with no output at all.
+    # Guard with `if` so `set -eo pipefail` does not abort the report on a git
+    # status failure.
     if ! dirty="$(git -C "$tree" status --porcelain 2>/dev/null | wc -l)"; then
-        printf 'DIRTY\n' # status unknown -> treat conservatively, never act
+        printf 'DIRTY\n'
         return
     fi
     if [ "$dirty" -gt 0 ]; then
@@ -167,12 +154,12 @@ classify_tree() {
     fi
 
     if [ -z "$branch" ]; then
-        printf 'ACTIVE\n' # detached HEAD: never MERGED
+        printf 'ACTIVE\n'
         return
     fi
 
     if ! unmerged="$(git -C "$tree" rev-list --count "$branch" "^$MAIN_BRANCH" 2>/dev/null)"; then
-        printf 'ACTIVE\n' # comparison against $MAIN_BRANCH not possible
+        printf 'ACTIVE\n'
         return
     fi
 
@@ -183,13 +170,8 @@ classify_tree() {
     fi
 }
 
-# Ignored files that are NOT build output, one per line (empty if none).
-#
-# This closes a hole that `git status --porcelain` cannot see and
-# `git worktree remove` will not stop: ignored files are excluded from
-# porcelain status, so a worktree holding a gitignored `.env`, local config, or
-# scratch dataset can appear clean and be removed. `target/` is excluded because
-# reclaiming build output is this tool's purpose.
+# List gitignored files outside `target/` because `git status --porcelain` omits
+# ignored files and `git worktree remove` deletes them without warning.
 ignored_keepers() {
     local tree="$1"
     git -C "$tree" status --porcelain --ignored 2>/dev/null \
@@ -207,8 +189,6 @@ action_for_class() {
         ACTIVE) printf 'clean target/ only\n' ;;
     esac
 }
-
-# --- classify every tree once ----------------------------------------------
 
 CLASS=()
 SIZE_MB=()
@@ -283,46 +263,37 @@ if [ "$DO_CLEAN" -eq 0 ] && [ "$DO_REMOVE" -eq 0 ]; then
     exit 0
 fi
 
-# --- action mode: gated -----------------------------------------------------
-
 print_report
 echo
 
 command -v pgrep >/dev/null || {
-    echo "error: pgrep not found; cannot verify no build is running, refusing to act" >&2
+    echo "error: pgrep not found; cannot verify no build is running, aborting" >&2
     exit 1
 }
 
-# Without procfs the cwd probe below cannot place any build in any tree, so
-# the gate would pass vacuously rather than fail -- deleting a target/ out
-# from under a live build. Probed by the operation the gate performs, since
-# per-pid an absent /proc is indistinguishable from a clean scan.
+# Verify /proc/<pid>/cwd is readable; without procfs, per-PID probes would miss
+# running builds.
 readlink -f /proc/self/cwd >/dev/null 2>&1 || {
-    echo "error: /proc is unavailable; cannot verify no build is running, refusing to act" >&2
+    echo "error: /proc is unavailable; cannot verify no build is running, aborting" >&2
     exit 1
 }
 
-# True if a live cargo/rustc process has its cwd inside $1 (realpath'd).
-# Any process whose cwd cannot be determined is treated as a potential
-# match against every tree -- refuse rather than guess.
+# Return 0 if a live cargo/rustc process has cwd under $1 or an unreadable cwd;
+# sets UNKNOWN_PROCESS_STATE=1 in the unreadable case.
 UNKNOWN_PROCESS_STATE=0
 running_build_in() {
     local tree_real="$1" pid cwd
-    # Reset per call: a stale 1 from an earlier tree would mislabel a later
-    # tree's genuine running-build refusal. Both cases refuse, so this only
-    # affects the diagnostic text -- but a wrong diagnostic is a wrong record.
+    # Reset per call so an unreadable-cwd result on one tree does not mislabel
+    # a later tree.
     UNKNOWN_PROCESS_STATE=0
     while IFS= read -r pid; do
         [ -n "$pid" ] || continue
-        # Exited, or live with an unreadable cwd? Opposite answers -- skip
-        # versus refuse -- and only the pid directory separates them: it
-        # survives the EACCES hiding another uid's cwd, and vanishes with the
-        # process. Test the cwd link instead and the two collapse into skip:
-        # `[ -e /proc/1/cwd ]` is false for a live root-owned build, and
-        # pgrep is not scoped to this uid.
+        # Check `/proc/$pid` rather than `/proc/$pid/cwd`: `[ -e /proc/$pid/cwd ]`
+        # is false on EACCES for another user's live process, whereas `/proc/$pid`
+        # exists until the process exits.
         [ -d "/proc/$pid" ] || continue
         if ! cwd="$(readlink -f "/proc/$pid/cwd" 2>/dev/null)"; then
-            # Re-test: an exit racing this window is still an exit.
+            # Re-check `/proc/$pid` in case the process exited after the first check.
             [ -d "/proc/$pid" ] || continue
             UNKNOWN_PROCESS_STATE=1
             return 0
@@ -391,14 +362,14 @@ for i in "${to_clean_idx[@]}"; do
     tree="${WT_PATH[$i]}"
     tree_real="$(realpath -e "$tree" 2>/dev/null || printf '%s' "$tree")"
     if [ "$tree_real" = "$CURRENT_REAL" ]; then
-        echo "refusing: ${tree} is the current tree" >&2
+        echo "skipping: ${tree} is the current tree" >&2
         continue
     fi
     if running_build_in "$tree_real"; then
         if [ "$UNKNOWN_PROCESS_STATE" -eq 1 ]; then
-            echo "refusing: could not determine process state for ${tree}; refusing to guess" >&2
+            echo "skipping: could not determine process state for ${tree}" >&2
         else
-            echo "refusing: a cargo/rustc process is running in ${tree}" >&2
+            echo "skipping: a cargo/rustc process is running in ${tree}" >&2
         fi
         continue
     fi
@@ -414,20 +385,20 @@ for i in "${to_remove_idx[@]}"; do
     tree="${WT_PATH[$i]}"
     tree_real="$(realpath -e "$tree" 2>/dev/null || printf '%s' "$tree")"
     if [ "$tree_real" = "$CURRENT_REAL" ]; then
-        echo "refusing: ${tree} is the current tree" >&2
+        echo "skipping: ${tree} is the current tree" >&2
         continue
     fi
     if running_build_in "$tree_real"; then
         if [ "$UNKNOWN_PROCESS_STATE" -eq 1 ]; then
-            echo "refusing: could not determine process state for ${tree}; refusing to guess" >&2
+            echo "skipping: could not determine process state for ${tree}" >&2
         else
-            echo "refusing: a cargo/rustc process is running in ${tree}" >&2
+            echo "skipping: a cargo/rustc process is running in ${tree}" >&2
         fi
         continue
     fi
     keepers="$(ignored_keepers "$tree")"
     if [ -n "$keepers" ]; then
-        echo "refusing: ${tree} holds ignored files that are not build output;" >&2
+        echo "skipping: ${tree} holds ignored files that are not build output;" >&2
         echo "          'git worktree remove' would delete these permanently:" >&2
         printf '            %s\n' $keepers >&2
         echo "          Move or delete them yourself, then re-run." >&2
