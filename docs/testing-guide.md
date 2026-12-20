@@ -42,6 +42,27 @@ directory entries. For a new proof, compare production code with an independent
 specification over the stated input domain. Use wider arithmetic to check
 overflow. Keep structural tests for mappings, layout, and checksums.
 
+### Anneal kernel proofs
+
+Run from the workspace root on x86-64 Linux.
+
+```bash
+just anneal                 # every unit under proofs/anneal
+just anneal byte_range      # one unit
+```
+
+Each unit under `proofs/anneal` names a dependency-free Rust file as its crate
+root and proves `Spec.lean` for the functions listed in `request.json`:
+`byte_range` covers `range_fits` in `lingrep-corpus/src/byte_range.rs`, and
+`descending_count` covers the three functions of
+`lingrep/src/descending_count.rs`. The recipe exits nonzero if any unit fails.
+
+The first run unpacks a 3.7 GB toolchain into
+`$XDG_CACHE_HOME/lingrep-anneal` (default `~/.cache/lingrep-anneal`); set
+`XDG_CACHE_HOME` to a disk with room. The recipe runs `cargo anneal` in a
+bubblewrap sandbox with Debian's glibc mounted at `/usr/lib`, because the
+tool rejects a loader or libc from the Nix store.
+
 ## Pre-Commit Validation
 
 `./ci.sh --fast` includes workspace unit tests, the core integration suite,
@@ -81,7 +102,7 @@ nix develop --command scripts/check-merge-smoke.sh main
 
 List the inventory with `cargo test --workspace --lib --bins --tests -- --ignored --list`.
 The full lane selects the browser, dictionary, adversarial input and real
-adapter cases. Three isolated workers run through their parent tests.
+adapter cases. Parent tests launch the isolated workers.
 Run individual local checks with
 `scripts/cargo-test-selected.py -p CRATE --test suite -- --ignored --exact NAME`
 (use `--lib` for library tests).

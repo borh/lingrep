@@ -23,6 +23,7 @@ mod prepared_source;
 pub mod presentation;
 pub mod protocol;
 use lingrep_cli_common::release_download;
+mod descending_count;
 mod section_diagnostics;
 mod soranoha_seam;
 mod standoff;

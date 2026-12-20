@@ -3,6 +3,7 @@
     nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
     flake-parts.url = "github:hercules-ci/flake-parts";
     rust-overlay.url = "github:oxalica/rust-overlay";
+    anneal.url = "github:google/anneal/694bbfacf0d2e21181de4801a125525951070bff";
     crane = {
       url = "github:ipetkov/crane/v0.24.0";
     };
@@ -918,6 +919,12 @@
             spacy-model-en-core-web-sm = spacyModelEnCoreWebSm;
             stanza-model-fr-gsd-morphology = stanzaModelFrGsdMorphology;
             stanza-model-ja-gsd-morphology = stanzaModelJaGsdMorphology;
+          }
+          // lib.optionalAttrs isLinux {
+            anneal-verify = import ./nix/anneal.nix {
+              inherit pkgs;
+              inherit (inputs) anneal;
+            };
           };
 
           devShells = {

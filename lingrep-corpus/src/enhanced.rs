@@ -17,6 +17,7 @@ use memmap2::{Mmap, MmapOptions};
 
 use lingrep_core::spill::TempBudget;
 
+use crate::byte_range::subslice;
 use crate::{AnalysisIdentity, CorpusError, TokenSchemaIdentity, scratch::BudgetedScratch};
 
 pub(crate) const ENHANCED_NAME: &str = "enhanced.v1.zst";
@@ -837,13 +838,7 @@ fn decode_directory_entry(bytes: &[u8]) -> Result<DirectoryEntry, CorpusError> {
 }
 
 fn slice(bytes: &[u8], offset: u64, len: u64) -> Result<&[u8], CorpusError> {
-    let start = usize::try_from(offset).map_err(|_| invalid("enhanced offset exceeds usize"))?;
-    let len = usize::try_from(len).map_err(|_| invalid("enhanced length exceeds usize"))?;
-    let end = start
-        .checked_add(len)
-        .filter(|end| *end <= bytes.len())
-        .ok_or_else(|| invalid("truncated enhanced component"))?;
-    Ok(&bytes[start..end])
+    subslice(bytes, offset, len).map_err(|_| invalid("truncated enhanced component"))
 }
 
 fn read_u32(bytes: &[u8], offset: u64) -> Result<u32, CorpusError> {
@@ -877,6 +872,32 @@ fn truncated(_actual: u64) -> CorpusError {
 mod tests {
     use super::*;
     use lingrep_core::corpus::conllu::Reader;
+
+    const RANGES: [(u64, u64, Option<usize>); 8] = [
+        (0, 8, Some(8)),
+        (8, 0, Some(0)),
+        (3, 2, Some(2)),
+        (0, 9, None),
+        (9, 0, None),
+        (u64::MAX, 0, None),
+        (u64::MAX, 1, None),
+        (1, u64::MAX, None),
+    ];
+
+    #[test]
+    fn a_range_outside_the_component_is_reported_as_truncated() {
+        let bytes = [7_u8; 8];
+        for (offset, len, expected) in RANGES {
+            match (slice(&bytes, offset, len), expected) {
+                (Ok(found), Some(expected)) => assert_eq!(found.len(), expected),
+                (Err(CorpusError::InvalidFormat { component, message }), None) => {
+                    assert_eq!(component, ENHANCED_NAME);
+                    assert_eq!(message, "truncated enhanced component");
+                }
+                (found, _) => panic!("{offset}+{len}: {found:?}"),
+            }
+        }
+    }
 
     const COMPLETE: &str = "# text = cannot\n1\tcan\tcan\tAUX\tMD\t_\t0\troot\t0:root\t_\n2\tnot\tnot\tPART\tRB\t_\t1\tadvmod\t1:advmod\t_\n2.1\treally\treally\tADV\tRB\tDegree=Pos\t_\t_\t1:advmod\tSpaceAfter=No\n\n";
 

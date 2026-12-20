@@ -53,6 +53,11 @@ profile *args:
 throughput *args:
     python3 scripts/throughput.py "$@"
 
+# Verify the Anneal proof units under proofs/anneal (all of them, or the named ones).
+[positional-arguments]
+anneal *units:
+    nix run .#anneal-verify -- "$@"
+
 # Run a paired campaign (`new` initializes, `suite` measures each catalog to its tier coverage, `verdict` adjudicates).
 [positional-arguments]
 perf-campaign *args:

@@ -385,3 +385,54 @@ fn full_integrity_verification_rejects_substituted_valid_utf8_name_offset() {
         })
     ));
 }
+
+const RANGES: [(u64, u64, Option<usize>); 8] = [
+    (0, 8, Some(8)),
+    (8, 0, Some(0)),
+    (3, 2, Some(2)),
+    (0, 9, None),
+    (9, 0, None),
+    (u64::MAX, 0, None),
+    (u64::MAX, 1, None),
+    (1, u64::MAX, None),
+];
+
+#[test]
+fn a_range_outside_the_component_names_overflow_or_the_truncated_offset() {
+    let bytes = [7_u8; 8];
+    for (offset, len, expected) in RANGES {
+        let checked = super::ensure_range(8, offset, len);
+        match (super::checked_subslice(&bytes, offset, len), expected) {
+            (Ok(found), Some(expected)) => {
+                assert_eq!(found.len(), expected);
+                assert!(checked.is_ok());
+            }
+            (Err(CorpusError::InvalidFormat { component, message }), None) => {
+                assert!(offset.checked_add(len).is_none(), "{offset}+{len}");
+                assert_eq!(
+                    (component, message.as_str()),
+                    (super::COMPONENT, "offset overflow")
+                );
+                assert_eq!(
+                    format!("{checked:?}"),
+                    format!("{:?}", Err::<(), _>(super::invalid("offset overflow")))
+                );
+            }
+            (
+                Err(CorpusError::Truncated {
+                    component,
+                    offset: at,
+                }),
+                None,
+            ) => {
+                assert!(offset.checked_add(len).is_some(), "{offset}+{len}");
+                assert_eq!((component, at), (super::COMPONENT, offset));
+                assert_eq!(
+                    format!("{checked:?}"),
+                    format!("{:?}", Err::<(), _>(super::truncated(offset)))
+                );
+            }
+            (found, _) => panic!("{offset}+{len}: {found:?}"),
+        }
+    }
+}

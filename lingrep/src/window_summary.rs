@@ -17,6 +17,7 @@ use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use tempfile::TempPath;
 
+use crate::descending_count::{descending_count, descending_high, descending_low};
 use crate::protocol::query::summary::{
     write_key_field_head, write_key_summary_head, write_key_summary_tail,
 };
@@ -490,8 +491,8 @@ impl WindowGroupTally {
             .drain_counts(pool, &self.patterns, unkeyed, |index, tokens, count| {
                 let mut record = [0_u32; ORDER_WORDS];
                 record[0] = self.patterns[index].ordinal;
-                record[1] = (!count >> 32) as u32;
-                record[2] = !count as u32;
+                record[1] = descending_high(count);
+                record[2] = descending_low(count);
                 for (slot, symbol) in record[3..].iter_mut().zip(tokens) {
                     *slot = ranks[*symbol as usize];
                 }
@@ -973,7 +974,7 @@ impl SummaryRows for FinalizedWindows {
                 partition: SummaryPartition::pattern(u64::from(pattern.ordinal)),
                 rank,
                 group: AggregationGroup::Key(fields),
-                count: !(u64::from(record[1]) << 32 | u64::from(record[2])),
+                count: descending_count(record[1], record[2]),
             })
             .map_err(VisitError::Visitor)?;
             emitted += 1;
@@ -1014,7 +1015,7 @@ impl SummaryRows for FinalizedWindows {
             write_key_summary_tail(
                 &mut lines,
                 SummaryPartition::pattern(u64::from(groups[gi].patterns[pi].ordinal)),
-                !(u64::from(record[1]) << 32 | u64::from(record[2])),
+                descending_count(record[1], record[2]),
                 rank,
             )
             .map_err(io::Error::from)?;

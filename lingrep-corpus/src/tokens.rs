@@ -1,5 +1,6 @@
 //! Typed, block-compressed V1 prepared morphology storage.
 
+use crate::byte_range::{RangeError, subslice};
 use crate::sentence_walk::{OrdinalError, OrdinalWalk, Packed, admits, pack, retain_candidates};
 #[cfg(feature = "bench-instrumentation")]
 use lingrep_core::pipeline_work::{self, Counter};
@@ -3462,19 +3463,10 @@ fn read_array<const N: usize>(bytes: &[u8], offset: u64) -> Result<[u8; N], Corp
         .map_err(|_| invalid("fixed field width"))
 }
 fn slice(bytes: &[u8], offset: u64, len: u64) -> Result<&[u8], CorpusError> {
-    let start = usize::try_from(offset).map_err(|_| invalid("offset exceeds usize"))?;
-    let len = usize::try_from(len).map_err(|_| invalid("length exceeds usize"))?;
-    bytes
-        .get(
-            start
-                ..start
-                    .checked_add(len)
-                    .ok_or_else(|| invalid("range overflow"))?,
-        )
-        .ok_or(CorpusError::Truncated {
-            component: COMPONENT,
-            offset,
-        })
+    subslice(bytes, offset, len).map_err(|error| match error {
+        RangeError::Overflow => invalid("range overflow"),
+        RangeError::OutOfBounds => truncated(offset),
+    })
 }
 fn scratch_path(path: &Path, suffix: &str) -> PathBuf {
     let mut name = path.as_os_str().to_os_string();
@@ -3538,6 +3530,42 @@ mod tests {
     };
 
     use super::*;
+
+    const RANGES: [(u64, u64, Option<usize>); 8] = [
+        (0, 8, Some(8)),
+        (8, 0, Some(0)),
+        (3, 2, Some(2)),
+        (0, 9, None),
+        (9, 0, None),
+        (u64::MAX, 0, None),
+        (u64::MAX, 1, None),
+        (1, u64::MAX, None),
+    ];
+
+    #[test]
+    fn a_range_outside_the_component_names_overflow_or_the_truncated_offset() {
+        let bytes = [7_u8; 8];
+        for (offset, len, expected) in RANGES {
+            match (slice(&bytes, offset, len), expected) {
+                (Ok(found), Some(expected)) => assert_eq!(found.len(), expected),
+                (Err(CorpusError::InvalidFormat { component, message }), None) => {
+                    assert!(offset.checked_add(len).is_none(), "{offset}+{len}");
+                    assert_eq!((component, message.as_str()), (COMPONENT, "range overflow"));
+                }
+                (
+                    Err(CorpusError::Truncated {
+                        component,
+                        offset: at,
+                    }),
+                    None,
+                ) => {
+                    assert!(offset.checked_add(len).is_some(), "{offset}+{len}");
+                    assert_eq!((component, at), (COMPONENT, offset));
+                }
+                (found, _) => panic!("{offset}+{len}: {found:?}"),
+            }
+        }
+    }
 
     fn plan<'a>(schema: &TokenSchema, projection: &'a BoundProjection) -> BlockProjection<'a> {
         BlockProjection::bind(schema, Cow::Borrowed(projection), false).unwrap()

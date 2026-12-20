@@ -11,6 +11,7 @@ use std::{
 use lingrep_core::spill::TempBudget;
 use memmap2::{Mmap, MmapOptions};
 
+use crate::byte_range::{RangeError, check_range, subslice};
 use crate::{
     AnalysisIdentity, CorpusError, DocumentId, SentenceLocation, scratch::BudgetedScratch,
 };
@@ -884,16 +885,18 @@ fn read_array(bytes: &[u8], offset: u64) -> Result<[u8; 32], CorpusError> {
 }
 
 fn checked_subslice(bytes: &[u8], offset: u64, len: u64) -> Result<&[u8], CorpusError> {
-    let start = checked_usize(offset)?;
-    let end = checked_usize(checked_add(offset, len)?)?;
-    bytes.get(start..end).ok_or_else(|| truncated(offset))
+    subslice(bytes, offset, len).map_err(|error| range_error(error, offset))
 }
 
 fn ensure_range(file_len: u64, offset: u64, len: u64) -> Result<(), CorpusError> {
-    if checked_add(offset, len)? > file_len {
-        return Err(truncated(offset));
+    check_range(file_len, offset, len).map_err(|error| range_error(error, offset))
+}
+
+fn range_error(error: RangeError, offset: u64) -> CorpusError {
+    match error {
+        RangeError::Overflow => invalid("offset overflow"),
+        RangeError::OutOfBounds => truncated(offset),
     }
-    Ok(())
 }
 
 fn record_offset(ordinal: u64) -> Result<u64, CorpusError> {
@@ -909,10 +912,6 @@ fn record_block(sentence_count: u64, ordinal: u64) -> Result<u64, CorpusError> {
 
 fn checked_u64(value: usize) -> Result<u64, CorpusError> {
     u64::try_from(value).map_err(|_| invalid("length does not fit u64"))
-}
-
-fn checked_usize(value: u64) -> Result<usize, CorpusError> {
-    usize::try_from(value).map_err(|_| invalid("offset does not fit usize"))
 }
 
 fn checked_add(left: u64, right: u64) -> Result<u64, CorpusError> {

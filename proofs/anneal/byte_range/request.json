@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "compilation": {
+    "source_root": "../../../lingrep-corpus/src",
+    "crate_root": "byte_range.rs",
+    "crate_name": "byte_range",
+    "source_files": ["byte_range.rs"]
+  },
+  "scope": { "kind": "selected_unit", "roots": ["range_fits"] },
+  "proof": {
+    "source_root": ".",
+    "sources": [
+      { "module": "Spec", "path": "Spec.lean", "role": "specification" },
+      { "module": "Proof", "path": "Proof.lean", "role": "proof" }
+    ]
+  }
+}

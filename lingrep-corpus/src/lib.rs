@@ -37,6 +37,7 @@ pub use document_relations::{DocumentAnnotationCoverage, RelationLayerCoverage};
 pub use lingrep_core::corpus::document_relations::StoredRelation;
 mod artifact;
 pub mod build_window;
+mod byte_range;
 mod count_table;
 mod mapped_index;
 pub mod mining;
