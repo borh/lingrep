@@ -918,8 +918,6 @@
             spacy-model-en-core-web-sm = spacyModelEnCoreWebSm;
             stanza-model-fr-gsd-morphology = stanzaModelFrGsdMorphology;
             stanza-model-ja-gsd-morphology = stanzaModelJaGsdMorphology;
-          }
-          // lib.optionalAttrs isLinux {
           };
 
           devShells = {

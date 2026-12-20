@@ -13,7 +13,7 @@ let
   lib = pkgs.lib;
 
   system = pkgs.nixos (
-    { ... }:
+    { options, ... }:
     {
       imports = [
         ./options.nix
@@ -32,13 +32,7 @@ let
         enable = true;
         package = package;
         dictionary = "/etc/lingrep-web/dummy.dic";
-        corpora = {
-          default = {
-            path = "/srv/corpora/papers-corpus.jsonl";
-          };
-          notes = {
-            path = "/srv/corpora/notes";
-          };
+        corpora = options.services.lingrep-web.corpora.example // {
           bccwj = {
             path = "/srv/corpora/bccwj.g1.a1.deadbeef.locally-executed.lingcorpus";
           };
@@ -61,7 +55,7 @@ let
     }
     {
       name = "extensionless source is linked under the attrset key";
-      needle = "--corpus notes=/var/lib/lingrep-web/corpora/notes";
+      needle = "--corpus sci=/var/lib/lingrep-web/corpora/sci";
     }
     {
       name = "prepared artifact preserves its .lingcorpus extension in the StateDirectory symlink";
@@ -71,6 +65,7 @@ let
 
   failures = lib.filter (expectation: !(lib.hasInfix expectation.needle execStart)) expectations;
 in
+assert lib.all (a: a.assertion) system.config.assertions;
 assert
   failures == [ ]
   || throw ''

@@ -108,12 +108,10 @@
         operator-side convention; lingrep-web rejects `--corpus default=PATH`
         while still serving `k=default` in permalinks.
       '';
-      example = lib.literalExpression ''
-        {
-          default = { path = "/var/lib/lingrep-web/corpora/main.jsonl"; };
-          sci = { path = "/var/lib/lingrep-web/corpora/science/"; format = "markdown"; };
-        }
-      '';
+      example = {
+        default.path = "/srv/corpora/main.jsonl";
+        sci.path = "/srv/corpora/science";
+      };
     };
 
     countTables = lib.mkOption {
